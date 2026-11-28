@@ -239,6 +239,43 @@ try {
     await waitFor(() => !files().includes(victim), "moved again");
   });
 
+  await step("git refuses a new note: it's kept, and a message says why", async () => {
+    await page.$$eval(".toast", (els) => els.forEach((e) => e.remove()));
+    const lock = path.join(desk, ".git", "index.lock");
+    await waitFor(() => !fs.existsSync(lock), "git idle");
+    fs.writeFileSync(lock, "");
+    try {
+      await page.keyboard.down("Alt");
+      await page.keyboard.press("KeyN");
+      await page.keyboard.up("Alt");
+      await page.waitForSelector(".new-input", { visible: true });
+      await page.type(".new-input", "Refused note");
+      await page.keyboard.press("Enter");
+      const made = await waitFor(() => files().find((f) => f.endsWith("-refused-note.md")), "note on disk");
+      await waitFor(async () => (await page.$eval(".pane.active .pane-title", (e) => e.textContent)) === "Refused note", "open");
+      await page.click(".sync .icon-btn");
+      await page.waitForSelector(".toast-error", { timeout: 20_000 });
+      const message = await page.$eval(".toast-error .toast-msg", (e) => e.textContent);
+      assert.match(message, /“Refused note” is saved on this device, but git refused to sync it\. Git is locked by a leftover lock file.*index\.lock/);
+      assert.match(await page.$eval(".sync-detail", (e) => e.textContent), /leftover lock file/);
+      await sleep(800); // let the toast and pane finish appearing
+      assert.match(await page.$eval(".pane.active .cm-content", (e) => e.innerText), /# Refused note/);
+      assert.ok(await page.$(".pane.active .pane-delete:not([hidden])"), "the note stays open and usable");
+      const right = await page.$eval(".pane.active", (e) => e.getBoundingClientRect().right);
+      assert.ok(right <= 1280, `a long message must not widen the window (pane ends at ${right})`);
+      await shot("10-git-refused");
+      assert.ok(fs.existsSync(path.join(desk, made)));
+    } finally {
+      fs.rmSync(lock, { force: true });
+    }
+    await page.click(".sync .icon-btn");
+    await waitFor(() => git(remote, "ls-tree", "-r", "--name-only", "main").includes("-refused-note.md"), "pushed once unlocked");
+    // Leave nothing open, as the next step expects.
+    await page.$$eval(".toast", (els) => els.forEach((e) => e.remove()));
+    await clickSafe(".pane.active .pane-delete:not([hidden])");
+    await waitFor(() => !files().some((f) => f.endsWith("-refused-note.md")), "tidied away");
+  });
+
   await step("narrow (phone) layout", async () => {
     await page.setViewport({ width: 390, height: 780, deviceScaleFactor: 2 });
     await sleep(400);

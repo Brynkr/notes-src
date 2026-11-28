@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { colorblindColors, contrast, THEMES } from "../../web/appearance/themes.ts";
+import { colorblindColors, contrast, SYNTAX_PALETTES, SYNTAX_ROLES, syntaxColors, THEMES, type SyntaxPalette } from "../../web/appearance/themes.ts";
 
 // WCAG: 4.5:1 for normal text, 3:1 for large text and UI parts.
 const RULES: [keyof (typeof THEMES)[number]["colors"], keyof (typeof THEMES)[number]["colors"], number][] = [
@@ -50,6 +50,29 @@ test("colour-blind option: blue / vermillion / purple, readable in every theme, 
       if (ratio < min) problems.push(`${t.id} (colour-blind): ${fg} on ${bg} = ${ratio.toFixed(2)} (needs ${min})`);
     }
     if (new Set([cb.ok, cb.bad, cb.warn]).size !== 3) problems.push(`${t.id}: colour-blind colours not distinct`);
+  }
+  assert.deepEqual(problems, []);
+});
+
+test("syntax palettes: readable on every theme, and the main roles stay apart", () => {
+  const problems: string[] = [];
+  for (const t of THEMES) {
+    for (const id of Object.keys(SYNTAX_PALETTES) as SyntaxPalette[]) {
+      const colors = syntaxColors(t, id);
+      if (id === "theme") {
+        assert.equal(colors, null, "Match theme leaves the theme's colours alone");
+        continue;
+      }
+      for (const role of SYNTAX_ROLES) {
+        const min = role === "comment" || role === "meta" ? 3 : 4.5;
+        for (const bg of [t.colors.bg, t.colors.panel]) {
+          const ratio = contrast(colors![role], bg);
+          if (ratio < min) problems.push(`${t.id}/${id}: ${role} on ${bg} = ${ratio.toFixed(2)} (needs ${min})`);
+        }
+      }
+      const main = [colors!.keyword, colors!.string, colors!.number, colors!.comment];
+      if (new Set(main).size !== main.length) problems.push(`${t.id}/${id}: keyword/string/number/comment not distinct: ${main.join(" ")}`);
+    }
   }
   assert.deepEqual(problems, []);
 });

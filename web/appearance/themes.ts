@@ -305,3 +305,63 @@ export function colorblindColors(t: Theme): Pick<ThemeColors, "ok" | "bad" | "wa
     warn: fit(320, t.dark ? 55 : 50, t.dark ? 70 : 45, [...bgs, c.warnBg], 4.6, t.dark),
   };
 }
+
+/** Roles that a syntax palette colours, in code and in Markdown notes. */
+export const SYNTAX_ROLES = ["keyword", "string", "number", "type", "function", "comment", "punct", "meta", "heading", "strong", "emphasis", "link", "url", "quote", "code"] as const;
+export type SyntaxRole = (typeof SYNTAX_ROLES)[number];
+
+/** Highlighting colour sets offered in Appearance, separate from the theme. "theme" follows the theme. */
+export const SYNTAX_PALETTES = {
+  theme: "Match theme",
+  vivid: "Vivid",
+  ocean: "Ocean",
+  sunset: "Sunset",
+  forest: "Forest",
+  berry: "Berry",
+  mono: "Greyscale",
+} as const;
+export type SyntaxPalette = keyof typeof SYNTAX_PALETTES;
+
+type Hue = [h: number, s: number];
+type Hues = Record<"keyword" | "string" | "number" | "type" | "function" | "heading" | "link" | "quiet", Hue>;
+
+const HUES: Record<Exclude<SyntaxPalette, "theme" | "mono">, Hues> = {
+  vivid: { keyword: [285, 80], string: [125, 70], number: [25, 95], type: [190, 90], function: [220, 90], heading: [335, 85], link: [210, 95], quiet: [255, 18] },
+  ocean: { keyword: [215, 80], string: [170, 70], number: [250, 65], type: [195, 85], function: [230, 55], heading: [205, 90], link: [180, 85], quiet: [210, 22] },
+  sunset: { keyword: [8, 80], string: [35, 90], number: [320, 65], type: [48, 90], function: [345, 70], heading: [18, 90], link: [330, 75], quiet: [20, 18] },
+  forest: { keyword: [140, 60], string: [75, 65], number: [30, 70], type: [165, 65], function: [100, 45], heading: [150, 70], link: [185, 70], quiet: [95, 14] },
+  berry: { keyword: [315, 65], string: [265, 60], number: [350, 75], type: [235, 65], function: [290, 55], heading: [335, 75], link: [275, 75], quiet: [300, 14] },
+};
+
+/** Greyscale: roles differ by the strength of the grey (starting lightness: light theme, dark theme). */
+const GREYS: Record<SyntaxRole, [number, number]> = {
+  keyword: [8, 96], heading: [4, 98], strong: [0, 100], function: [18, 88], type: [26, 82], link: [22, 85],
+  string: [36, 70], number: [30, 76], emphasis: [24, 84], code: [32, 74], quote: [40, 68],
+  url: [42, 66], punct: [40, 68], comment: [52, 54], meta: [52, 54],
+};
+
+const HUE_OF: Record<SyntaxRole, keyof Hues> = {
+  keyword: "keyword", string: "string", number: "number", type: "type", function: "function",
+  comment: "quiet", punct: "quiet", meta: "quiet", heading: "heading", strong: "keyword",
+  emphasis: "function", link: "link", url: "quiet", quote: "quiet", code: "string",
+};
+
+/**
+ * The colour a palette gives each role on a theme, fitted for contrast (text
+ * 4.5:1; comments and markup symbols, which stay quiet, 3:1). Null for
+ * "theme": the editor then uses the theme's own colours.
+ */
+export function syntaxColors(t: Theme, palette: SyntaxPalette): Record<SyntaxRole, string> | null {
+  if (palette === "theme") return null;
+  const bgs = [t.colors.bg, t.colors.panel];
+  const out = {} as Record<SyntaxRole, string>;
+  for (const role of SYNTAX_ROLES) {
+    const quiet = role === "comment" || role === "meta";
+    const [h, s] = palette === "mono" ? [0, 0] : HUES[palette][HUE_OF[role]];
+    // Light themes start darker, dark themes lighter; fit() nudges further if needed.
+    const muted = HUE_OF[role] === "quiet";
+    const l = palette === "mono" ? GREYS[role][t.dark ? 1 : 0] : quiet ? 55 : t.dark ? (muted ? 66 : 72) : muted ? 42 : 38;
+    out[role] = fit(h, s, l, bgs, quiet ? 3.2 : 4.6, t.dark);
+  }
+  return out;
+}

@@ -2,8 +2,8 @@
 // pop-out panel: themes first, then fonts, text, layout and editor options.
 // Every change applies immediately and is remembered on this device.
 
-import { CURSORS, FONTS, type Appearance, type CursorStyle, type AppearanceStore, type EditorFont } from "../appearance/prefs.ts";
-import { SYSTEM_THEME, THEMES, type Theme } from "../appearance/themes.ts";
+import { CURSORS, FONTS, HOVERS, type HoverLevel, type Appearance, type CursorStyle, type AppearanceStore, type EditorFont } from "../appearance/prefs.ts";
+import { SYNTAX_PALETTES, syntaxColors, SYSTEM_THEME, THEMES, type SyntaxPalette, type Theme } from "../appearance/themes.ts";
 import { h, icons, isMac, modKey } from "./dom.ts";
 
 const ZOOM_STEP = 0.1;
@@ -194,6 +194,7 @@ export class AppearancePanel {
           { value: "editor", label: "Same as notes" },
         ], (v) => this.store.set({ uiFont: v })),
       ),
+      this.section("Syntax colours", this.syntaxGrid(a.syntax)),
       this.section(
         "Text",
         this.segmented("Line spacing", a.lineHeight, [
@@ -234,6 +235,13 @@ export class AppearancePanel {
           { value: "soft", label: "Soft" },
           { value: "round", label: "Round" },
         ], (v) => this.store.set({ corners: v })),
+        this.segmented(
+          "Hover highlight",
+          a.hover,
+          (Object.keys(HOVERS) as HoverLevel[]).map((value) => ({ value, label: HOVERS[value] })),
+          (v) => this.store.set({ hover: v }),
+        ),
+        h("p", { class: "ap-hint" }, "How much the buttons of a pane you haven't selected light up under the pointer."),
         this.switchRow("Shadows", a.shadows, (v) => this.store.set({ shadows: v })),
         this.switchRow("Tinted highlights", a.tints, (v) => this.store.set({ tints: v })),
         this.switchRow("Capital-letter section labels", a.capsLabels, (v) => this.store.set({ capsLabels: v })),
@@ -289,6 +297,31 @@ export class AppearancePanel {
           h("span", { class: "ap-theme-name" }, t.name),
         ),
       ),
+    );
+  }
+
+  /** One button per highlighting palette, each sampling its colours on the current theme. */
+  private syntaxGrid(current: SyntaxPalette): HTMLElement {
+    const theme = this.store.resolvedTheme();
+    const c = theme.colors;
+    return h(
+      "div",
+      { class: "ap-syntax" },
+      ...(Object.keys(SYNTAX_PALETTES) as SyntaxPalette[]).map((id) => {
+        const s = syntaxColors(theme, id);
+        const sample: [string, string][] = [
+          ["# Title", s?.heading ?? c.ink],
+          ["if", s?.keyword ?? c.accent],
+          ['"text"', s?.string ?? c.string],
+          ["42", s?.number ?? c.ok],
+        ];
+        return h(
+          "button",
+          { class: "ap-syn", "aria-pressed": String(current === id), "data-syntax-id": id, onclick: () => this.store.set({ syntax: id }) },
+          h("span", { class: "ap-syn-name" }, SYNTAX_PALETTES[id]),
+          h("span", { class: "ap-syn-sample", "aria-hidden": "true" }, ...sample.map(([text, color]) => h("span", { style: `color:${color}` }, text))),
+        );
+      }),
     );
   }
 

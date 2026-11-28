@@ -12,7 +12,7 @@ import { crosshairCursor, drawSelection, EditorView, highlightActiveLine, highli
 import { tags as t } from "@lezer/highlight";
 import type { BufferStore, BufferView, NoteBuffer } from "../state/buffers.ts";
 import { isNotePath } from "../../shared/files.ts";
-import { codeHighlight } from "./highlight.ts";
+import { codeHighlight, syn } from "./highlight.ts";
 import { fenceLanguage, loadLanguageForPath } from "./lazylang.ts";
 import { jamaAtCursor, jamaLinks, openJama } from "./jama.ts";
 import { noteImages } from "./images.ts";
@@ -22,22 +22,23 @@ import { linkAtCursor, wikiLinks, type LinkHost } from "./wikilinks.ts";
 /** Marks transactions that replay another pane's edit, so they aren't echoed back. */
 const fromOtherPane = Annotation.define<boolean>();
 
+const heading = syn("heading", "inherit");
 const markdownHighlight = HighlightStyle.define([
-  { tag: t.heading1, fontSize: "1.55em", fontWeight: "700", lineHeight: "1.3" },
-  { tag: t.heading2, fontSize: "1.3em", fontWeight: "700" },
-  { tag: t.heading3, fontSize: "1.12em", fontWeight: "700" },
-  { tag: [t.heading4, t.heading5, t.heading6], fontWeight: "700" },
-  { tag: t.strong, fontWeight: "700" },
-  { tag: t.emphasis, fontStyle: "italic" },
+  { tag: t.heading1, color: heading, fontSize: "1.55em", fontWeight: "700", lineHeight: "1.3" },
+  { tag: t.heading2, color: heading, fontSize: "1.3em", fontWeight: "700" },
+  { tag: t.heading3, color: heading, fontSize: "1.12em", fontWeight: "700" },
+  { tag: [t.heading4, t.heading5, t.heading6], color: heading, fontWeight: "700" },
+  { tag: t.strong, color: syn("strong", "inherit"), fontWeight: "700" },
+  { tag: t.emphasis, color: syn("emphasis", "inherit"), fontStyle: "italic" },
   { tag: t.strikethrough, textDecoration: "line-through" },
-  { tag: t.link, color: "var(--accent)" },
-  { tag: t.url, color: "var(--muted)", textDecoration: "underline" },
-  { tag: t.monospace, fontFamily: "var(--mono)", fontSize: "0.9em", backgroundColor: "var(--code-bg)", borderRadius: "3px" },
-  { tag: t.quote, color: "var(--muted)", fontStyle: "italic" },
-  { tag: [t.processingInstruction, t.contentSeparator, t.meta], color: "var(--faint)" },
-  { tag: [t.keyword, t.atom, t.bool], color: "var(--accent)" },
-  { tag: [t.string, t.number], color: "var(--string)" },
-  { tag: t.comment, color: "var(--faint)", fontStyle: "italic" },
+  { tag: t.link, color: syn("link", "var(--accent)") },
+  { tag: t.url, color: syn("url", "var(--muted)"), textDecoration: "underline" },
+  { tag: t.monospace, color: syn("code", "inherit"), fontFamily: "var(--mono)", fontSize: "0.9em", backgroundColor: "var(--code-bg)", borderRadius: "3px" },
+  { tag: t.quote, color: syn("quote", "var(--muted)"), fontStyle: "italic" },
+  { tag: [t.processingInstruction, t.contentSeparator, t.meta], color: syn("meta", "var(--faint)") },
+  { tag: [t.keyword, t.atom, t.bool], color: syn("keyword", "var(--accent)") },
+  { tag: [t.string, t.number], color: syn("string", "var(--string)") },
+  { tag: t.comment, color: syn("comment", "var(--faint)"), fontStyle: "italic" },
 ]);
 
 const theme = EditorView.theme({
@@ -58,7 +59,7 @@ const theme = EditorView.theme({
   ".cm-textfield, .cm-button": { fontFamily: "var(--ui-font)" },
   ".cm-task": { display: "inline-block", verticalAlign: "-2px", marginRight: "1px" },
   ".cm-task-box": { width: "15px", height: "15px", margin: "0", accentColor: "var(--accent)", cursor: "pointer" },
-  ".cm-wikilink": { color: "var(--accent)", textDecoration: "underline", textDecorationColor: "var(--accent-soft)", textUnderlineOffset: "3px" },
+  ".cm-wikilink": { color: syn("link", "var(--accent)"), textDecoration: "underline", textDecorationColor: "var(--accent-soft)", textUnderlineOffset: "3px" },
   ".cm-wikilink-missing": { color: "var(--muted)", textDecorationStyle: "dashed", textDecorationColor: "var(--faint)" },
   ".cm-tooltip.cm-tooltip-autocomplete": {
     border: "1px solid var(--line)",

@@ -29,6 +29,26 @@ Create an **empty private repository** on GitHub, e.g. `notes` (<https://github.
 
 ## 2. Install
 
+### From the source folder (stays up to date)
+
+Clone this repository, then run one command. It pulls the latest version, builds it, installs it and opens it:
+
+```powershell
+.\update.cmd
+```
+
+(Windows PowerShell; you can also double-click `update.cmd`.) On macOS, Linux or the Pi:
+
+```sh
+./update.sh                      # first time on a home server: ./update.sh --server
+```
+
+The first install puts **Update Notes** on your desktop. Double-click it whenever there's a new version (after a `git pull`, or to pull and install in one go). `npm run update` does the same. It needs Git and Node.js 22.13+.
+
+It only fast-forwards: if files in the source folder have been edited, or there's no connection, it says so and installs what's already there. Options: `--no-pull`, `--no-install`; anything else is passed to the installer (e.g. `-NoStartup`).
+
+### From a release package
+
 Build the package (`npm install && npm run package` → `release/notes-app-<version>.zip`) and extract it on the machine you're installing on.
 
 ### Windows
@@ -116,6 +136,10 @@ Links point at a note's **title** (its first `# Heading`). Renaming a title does
 
 **Offline:** on the desktop, and on a phone using the Pi's `https://…ts.net` address, the app keeps working without a connection. It opens, shows your notes (it keeps a copy of each), and keeps what you type until it can save. Over plain `http://` on the home network, browsers don't allow this, so use the Tailscale address on your phone.
 
+**Appearance** (top right): themes, fonts, **Syntax colours** for code and Markdown (separate from the theme), layout, **Hover highlight** for the buttons of panes you haven't selected (off by default), and editor options. Saved per device.
+
+**If git refuses:** a note is always saved on this device first. If git won't commit or push it (a leftover lock file, a commit hook, sign-in, an ignore rule), a message says why and how to fix it.
+
 **Size limits:** a single note can be up to 2 MB. Files over 5 MB in the notes folder (videos, archives…) are never synced, so they can't bloat the repository; the status bar lists any it skipped.
 
 **Passwords:** after 5 wrong passwords from one device, that device has to wait 30 seconds, doubling with each further miss (up to 15 minutes).
@@ -156,6 +180,7 @@ node dist/server.js --repo /tmp/test-notes --no-sync --open
 npm run typecheck
 npm test                   # unit + sync scenarios with real git in temp repos
 npm run test:ui            # end-to-end in headless Chrome; screenshots in tests/ui/screenshots
+npm run update             # pull, build, install and launch this checkout
 npm run package            # release/*.zip and *.tar.gz with the installers
 npm run exe                # release/Notes.exe (on Windows) or release/notes: portable single executable
 npm run release            # bump the version, package + exe + test:exe, then commit and tag (run on Windows for Notes.exe)

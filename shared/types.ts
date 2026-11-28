@@ -82,8 +82,11 @@ export interface SyncStatusDto {
   /** Notes-root-relative paths of conflict copies. */
   conflicts: string[];
   ahead: number;
-  /** Files left out of sync because they're too big (repo-relative path, bytes). */
-  skipped: { path: string; size: number }[];
+  /**
+   * Files left out of sync (repo-relative path, bytes): too big, or, with
+   * reason "ignored", notes or folders (path ending "/") a git ignore rule hides.
+   */
+  skipped: { path: string; size: number; reason?: "ignored" }[];
 }
 
 export interface SearchHit {

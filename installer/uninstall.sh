@@ -40,6 +40,9 @@ else
   rm -f "${XDG_DATA_HOME:-$HOME/.local/share}/applications/notes-app.desktop"
 fi
 rm -f "$WRAPPER"
+DESKTOP_DIR="$HOME/Desktop"
+if command -v xdg-user-dir >/dev/null 2>&1; then DESKTOP_DIR="$(xdg-user-dir DESKTOP)"; fi
+rm -f "$DESKTOP_DIR/Update Notes.command" "$DESKTOP_DIR/notes-update.desktop"
 # Only the program files (and the private Node.js copy, if one was installed).
 rm -rf "$BASE/program" "$BASE/node"
 echo "Notes has been removed. Your notes and settings were left in place."

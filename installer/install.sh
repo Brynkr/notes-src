@@ -29,6 +29,12 @@ done
 HERE="$(cd "$(dirname "$0")" && pwd)"
 SRC="$HERE/app"
 [ -f "$SRC/server.js" ] || SRC="$(dirname "$HERE")/app"
+# Source checkout: the app is the build output in "dist".
+REPO=""
+if [ ! -f "$SRC/server.js" ] && [ -f "$(dirname "$HERE")/scripts/update.mjs" ]; then
+  REPO="$(dirname "$HERE")"
+  SRC="$REPO/dist"
+fi
 ASSETS="$HERE/installer/assets"
 [ -d "$ASSETS" ] || ASSETS="$HERE/assets"
 OS="$(uname -s)"
@@ -53,7 +59,10 @@ ask() {
   case "$reply" in ""|[Yy]*) return 0 ;; *) return 1 ;; esac
 }
 
-[ -f "$SRC/server.js" ] || die "Can't find the app files ($SRC). Extract the whole release archive first."
+if [ ! -f "$SRC/server.js" ]; then
+  [ -z "$REPO" ] || die "This is the source folder and the app isn't built yet. Run $REPO/update.sh instead: it builds, then installs."
+  die "Can't find the app files ($SRC). Extract the whole release archive first."
+fi
 
 printf '\nInstalling Notes (%s mode)\n' "$MODE"
 
@@ -126,6 +135,9 @@ fi
 mkdir -p "$PREFIX"
 rm -rf "${PREFIX:?}/web" "$PREFIX/server.js" "$PREFIX/server.js.map"
 cp -R "$SRC/." "$PREFIX/"
+# From a source checkout, dist/ also holds source maps; releases leave them out.
+[ -z "$REPO" ] || find "$PREFIX" -name '*.map' -type f -delete
+printf '%s\n' "$MODE" > "$PREFIX/install-mode"
 cp "$ASSETS/icon-512.png" "$PREFIX/icon.png"
 cp "$HERE/uninstall.sh" "$PREFIX/uninstall.sh" 2>/dev/null || cp "$HERE/installer/uninstall.sh" "$PREFIX/uninstall.sh" 2>/dev/null || true
 say "Installed to $PREFIX"
@@ -300,6 +312,38 @@ EOF
     command -v update-desktop-database >/dev/null 2>&1 && update-desktop-database "$APPS" >/dev/null 2>&1 || true
     say "Added Notes to your applications menu."
   fi
+fi
+
+# --- Desktop "Update Notes" (installs from a source checkout) -------------------------
+
+if [ -n "$REPO" ] && [ -f "$REPO/update.sh" ]; then
+  DESKTOP_DIR="$HOME/Desktop"
+  if command -v xdg-user-dir >/dev/null 2>&1; then DESKTOP_DIR="$(xdg-user-dir DESKTOP)"; fi
+  if [ -d "$DESKTOP_DIR" ] && [ "${DESKTOP_DIR%/}" != "${HOME%/}" ]; then
+    if [ "$OS" = "Darwin" ]; then
+      TARGET="$DESKTOP_DIR/Update Notes.command"
+      cat > "$TARGET" <<EOF
+#!/bin/sh
+exec bash "$REPO/update.sh" --pause-on-error
+EOF
+    else
+      TARGET="$DESKTOP_DIR/notes-update.desktop"
+      cat > "$TARGET" <<EOF
+[Desktop Entry]
+Type=Application
+Name=Update Notes
+Comment=Install and launch the latest version of Notes
+Exec=bash "$REPO/update.sh" --pause-on-error
+Icon=$PREFIX/icon.png
+Terminal=true
+EOF
+    fi
+    chmod +x "$TARGET"
+    # GNOME only runs desktop files it has been told to trust.
+    command -v gio >/dev/null 2>&1 && gio set "$TARGET" metadata::trusted true >/dev/null 2>&1 || true
+    say "Added \"Update Notes\" to the desktop: double-click it to get and open the latest version."
+  fi
+  say "Or from a terminal:  $REPO/update.sh"
 fi
 
 printf '\nDone. Notes %s is installed.\n' "$("$WRAPPER" version)"
