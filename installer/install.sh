@@ -169,9 +169,14 @@ if [ "$MODE" = server ]; then
     TS_NAME="$(tailscale status --json 2>/dev/null | "$NODE" -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>{try{console.log(JSON.parse(s).Self.DNSName.replace(/\.$/,""))}catch{}})')"
     [ -n "$TS_NAME" ] || die "Tailscale isn't connected. Run 'sudo tailscale up' first."
     "$WRAPPER" configure --allow-host "$TS_NAME" >/dev/null
-    if ! tailscale serve --bg "$PORT" >/dev/null 2>&1; then
-      say "Tailscale needs permission to publish the app; asking with sudo:"
-      sudo tailscale serve --bg "$PORT"
+    # Tailscale's own messages stay visible: the first time, it may print a link
+    # saying Serve isn't enabled for your tailnet, and wait until you enable it.
+    say "Publishing it on your tailnet (tailscale serve)."
+    say "If Tailscale prints a link saying Serve isn't enabled: open it, enable Serve (and HTTPS),"
+    say "and this carries on by itself."
+    if ! tailscale serve --bg "$PORT"; then
+      say "That needs permission; trying again with sudo:"
+      sudo tailscale serve --bg "$PORT" || die "Tailscale couldn't publish the app. Run 'sudo tailscale serve --bg $PORT', then run this installer again."
     fi
     say "Away from home: https://$TS_NAME/ (on any device signed in to your tailnet)"
   fi
