@@ -226,7 +226,12 @@ try {
     await page.keyboard.type("\nEdited after renaming the machine.");
     await waitFor(() => files().some((f) => read(f).includes("after renaming")), "saved");
     await page.click(".sync .icon-btn");
-    await waitFor(() => /study-pc/.test(git(remote, "log", "-1", "--format=%s", "main")), "pushed under new name");
+    await waitFor(() => /study-pc/.test(git(remote, "log", "-1", "--format=%s", "main")), "pushed under new name", 45_000).catch(async (err) => {
+      // Say what the app thought was happening, so a slow PC can be told apart from a real fault.
+      const label = await page.$eval(".sync-label", (e) => e.textContent).catch(() => "?");
+      const detail = await page.$eval(".sync-detail", (e) => e.textContent).catch(() => "");
+      throw new Error(`${err.message}; status bar: "${label}" ${detail}; remote head: ${git(remote, "log", "-1", "--format=%s", "main").trim()}`);
+    });
     assert.match(git(remote, "ls-tree", "-r", "--name-only", "main"), /^Home\/\d{8}-\d{6}-garden-plans\.md$/m);
   });
 

@@ -87,17 +87,23 @@ Don't forward port 4747 on your router, and don't use `tailscale funnel` (that p
 | | |
 | --- | --- |
 | Go to a note (fuzzy) | **Ctrl/⌘+P**. Type part of a title; Enter opens, Ctrl/⌘+Enter opens to the side, Shift+Enter creates a note with that title |
-| New note | **Alt+N**, or **+** in the sidebar |
+| New note | **Ctrl/⌘+N** (in the app window; a plain browser tab keeps Ctrl+N for a new window), **Alt+N**, or **+** in the sidebar |
+| Home / Work | the **Home \| Work** switch under "Notes", or **Alt+M**. Each is a folder (`Home/`, `Work/`) with its own list, search, daily note and Trash |
 | Today's note | **Alt+D**, or the calendar button: opens (or creates) a note titled with today's date |
 | Checklists | `- [ ] item` shows a checkbox; click or tap it to tick |
-| Search inside notes | **Ctrl/⌘+K** |
+| Images | paste or drop an image into a note, or use the picture button on the note. It's shrunk (to 1600 px, WebP), saved in `Home/images/` or `Work/images/`, and shown under its `![](…)` line. Synced like notes |
+| Jama links | set your Jama address in **Settings → Links**; IDs like `PROJ-REQ-123` and `GID-4567` become links. **Ctrl/⌘+click** (or **Alt+Enter**) opens Jama's search for that ID |
+| Several cursors | **Ctrl/⌘+Alt+↑/↓** adds a cursor on the line above/below; **Alt+drag** selects a column; **Esc** goes back to one cursor |
+| Search inside notes | **Ctrl/⌘+K** (in IDE mode it finds files by name) |
 | Link to a note | type `[[` and pick a title. `[[Title|shown text]]` and `[[Title#Heading]]` work too |
 | Follow a link | **Ctrl/⌘+click** it (or **Alt+Enter** with the cursor on it). A link to a note that doesn't exist yet (dashed) creates it |
 | Backlinks | "Linked from N notes" under each note |
-| Split screen | **Ctrl/⌘+\\**, Ctrl/⌘+click a note, or the layout buttons at the bottom right. **Alt+1…4** focuses a pane, **Alt+W** closes it |
+| Split screen | **Ctrl/⌘+\\**, Ctrl/⌘+click a note, or the layout buttons at the bottom right. **Alt+1…4** focuses a pane, **Alt+W** closes it. Drag a note from the list onto a pane to open it there; drag a pane's title bar onto another pane to swap them |
+| Note list | the button at the top left hides it; the same spot shows it again |
+| IDE mode | the **`</>`** button at the top right. Adds a file tree (with folders, and **Outside folders** for projects elsewhere on this computer, desktop only), code highlighting (Python, C/C++, JS/TS, Rust, Go, Java, SQL…), a **Changes** view with diffs, git for outside project folders (tick files, commit, pull, push), and a minimap (its button sits next to `</>`). Notes mode is unchanged |
 | Delete / Trash | the bin button on a note moves it to the **Trash** (Undo in the message that pops up). The bin button in the sidebar opens the Trash: preview, restore, or delete forever. The Trash syncs to all your devices |
 | History | the clock button on a note: every synced version, with what restoring it would change. Restoring is an ordinary edit (Ctrl/⌘+Z undoes it) |
-| Appearance | the palette button at the top right: 16 themes (or Automatic, following your system's light/dark), note font, interface font, line spacing and width, borders (none / subtle / strong / cards), corners, spacing, line numbers, current-line highlight, spell check, animations. Saved per device |
+| Appearance | the palette button at the top right: 32 themes including pastels (or Automatic, following your system's light/dark), colour-blind friendly colours, note font, interface font, line spacing and width, borders, corners (sharp to round), shadows, tinted highlights, section-label style, spacing, line numbers, current-line highlight, spell check, cursor shape and blinking, animations. Saved per device |
 | Text size | the **− 100% +** control at the top right, or **Ctrl/⌘ +**, **Ctrl/⌘ −**, **Ctrl/⌘ 0** |
 | Settings | **Ctrl/⌘+,** or the gear at the bottom right |
 | Save / sync now | **Ctrl/⌘+S** / the ↻ button (both happen automatically) |
@@ -152,10 +158,16 @@ npm test                   # unit + sync scenarios with real git in temp repos
 npm run test:ui            # end-to-end in headless Chrome; screenshots in tests/ui/screenshots
 npm run package            # release/*.zip and *.tar.gz with the installers
 npm run exe                # release/Notes.exe (on Windows) or release/notes: portable single executable
-npm run release            # all of a release in one go: package + exe + test:exe (run on Windows for Notes.exe)
+npm run release            # bump the version, package + exe + test:exe, then commit and tag (run on Windows for Notes.exe)
 ```
 
-**Making a release (on the Windows PC):** bump `version` in `package.json`, then `npm install && npm run release`. `release/` then holds `notes-app-<version>.zip` and `.tar.gz` (installers for every OS) and `Notes.exe` (portable Windows app), and the exe has passed its smoke test. Each step only replaces its own files, so the order doesn't matter.
+**Making a release (on the Windows PC):** commit your work, then `npm install && npm run release`. It:
+
+1. Raises the version by one patch step (0.4.0 → 0.4.1). Use `npm run release -- minor` or `-- major` for bigger steps, or `-- --no-bump` to rebuild the same version. `package.json`, `package-lock.json` and the version the app reports stay in step.
+2. Builds `release/`: `notes-app-<version>.zip` and `.tar.gz` (installers for every OS) and `Notes.exe` (portable Windows app), then smoke-tests the exe.
+3. If all of that passes, commits "Release v<version>" and tags it `v<version>`. Nothing is pushed: `git push --follow-tags` when you're ready. If anything fails, the version goes back to what it was.
+
+It refuses to start with uncommitted changes, so every release matches a commit.
 
 `npm run exe` uses Node's [single executable applications](https://nodejs.org/api/single-executable-applications.html) feature: it bundles the server as CommonJS, embeds `dist/web/` as assets, injects both into a copy of the running `node` binary with `postject`, sets the icon and version with `rcedit`, and marks the exe as a windowed app so no console opens (`--console` keeps one, for debugging). A Windows exe has to be built on Windows (macOS/Linux builds a `release/notes` for that OS). `npm run test:exe` then runs the built exe through launch → setup → new note → sync → stop, using port 4799 and a temp folder.
 

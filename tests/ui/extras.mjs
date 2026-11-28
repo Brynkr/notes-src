@@ -218,6 +218,39 @@ try {
     await shot("35-image-in-note");
   });
 
+  await step("Ctrl+K in IDE mode finds files by name (the search box is replaced by the tree there)", async () => {
+    await page.click(".ide-btn");
+    await page.waitForSelector(".explorer .tree-row");
+    await page.click(".pane.active .cm-content");
+    await combo(["Control"], "KeyK");
+    await page.waitForSelector(".switcher-backdrop:not([hidden]) .switcher-input");
+    await page.keyboard.press("Escape");
+    await page.click(".ide-btn");
+    await page.waitForSelector(".explorer-slot[hidden]");
+  });
+
+  await step("a server that's still starting (503) shows 'Starting Notes…', then the app", async () => {
+    // A fresh profile: no service worker from the first page answering /api/info itself.
+    const ctx = await browser.createBrowserContext();
+    const p2 = await ctx.newPage();
+    await p2.setViewport({ width: 1000, height: 700 });
+    await p2.setRequestInterception(true);
+    let held = 0;
+    p2.on("request", (r) => {
+      if (new URL(r.url()).pathname === "/api/info" && held < 4) {
+        held++;
+        return r.respond({ status: 503, headers: { "Retry-After": "1" }, contentType: "application/json", body: JSON.stringify({ error: "Notes is starting…" }) });
+      }
+      return r.continue();
+    });
+    await p2.goto(`http://localhost:${PORT}/`, { waitUntil: "domcontentloaded" });
+    await waitFor(async () => (await p2.evaluate(() => document.body.innerText)).includes("Starting Notes…"), "starting message");
+    await p2.waitForSelector(".app .sidebar");
+    assert.ok(held >= 4);
+    assert.equal((await p2.evaluate(() => document.body.innerText)).includes("Can't reach"), false);
+    await ctx.close();
+  });
+
   assert.deepEqual(errors, [], "page errors");
   console.log("\nAll extra checks passed.");
 } catch (err) {

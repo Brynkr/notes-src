@@ -506,9 +506,14 @@ window.addEventListener(
       else switcher.show();
     } else if (mod && ((!e.shiftKey && e.key === "k") || (e.shiftKey && e.code === "KeyF"))) {
       e.preventDefault();
-      switcher.close(false);
-      setSidebarOpen(true);
-      sidebar.focusSearch();
+      if (ide.value) {
+        // IDE mode has a file tree instead of the search box: find files by name.
+        if (!switcher.isOpen) switcher.show();
+      } else {
+        switcher.close(false);
+        setSidebarOpen(true);
+        sidebar.focusSearch();
+      }
     } else if (mod && e.key === "\\") {
       e.preventDefault();
       workspace.openToSide(workspace.active.notePath);

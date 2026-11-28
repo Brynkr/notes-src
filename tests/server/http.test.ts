@@ -15,7 +15,7 @@ import { tempDir } from "../helpers.ts";
 
 const status: SyncStatusDto = { state: "synced", lastSyncMs: 0, lastAttemptMs: 0, message: null, conflicts: [], ahead: 0, skipped: [] };
 
-async function start(passwordHash?: string, opts: { allowedHosts?: string[]; noRuntime?: boolean; onShutdown?: () => void; outside?: OutsideFolders | null } = {}) {
+async function start(passwordHash?: string, opts: { allowedHosts?: string[]; noRuntime?: boolean; onShutdown?: () => void; outside?: OutsideFolders | null; starting?: () => boolean } = {}) {
   const dir = await tempDir("notes-http-");
   const store = new NoteStore({ root: dir, worktreeLock: new Queue(), machineName: "t" });
   const saved: string[][] = [];
@@ -50,6 +50,7 @@ async function start(passwordHash?: string, opts: { allowedHosts?: string[]; noR
     controlToken: "secret-token",
     shutdown: opts.onShutdown,
     outside: () => opts.outside ?? null,
+    starting: opts.starting,
   });
   await new Promise<void>((r) => app.server.listen(0, "127.0.0.1", r));
   const base = `http://127.0.0.1:${(app.server.address() as AddressInfo).port}`;
@@ -334,6 +335,32 @@ describe("HTTP API: images in notes", () => {
       assert.equal((await up({ "Content-Type": "image/png", "X-Notes-App": "1" }, Buffer.alloc(7 * 1024 * 1024))).status, 413);
       assert.equal((await fetch(`${s.base}/api/file?path=${encodeURIComponent("../../etc/passwd.png")}`)).status, 400);
       assert.equal((await fetch(`${s.base}/api/file?path=${encodeURIComponent("Work/x.md")}`)).status, 400, "only images");
+    } finally {
+      await s.close();
+      fs.rmSync(s.dir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("HTTP API: while starting", () => {
+  test("API calls get 503 + Retry-After until the notes folder is open; the page itself and stop still work", async () => {
+    let starting = true;
+    let stopped = false;
+    const s = await start(undefined, { starting: () => starting, onShutdown: () => void (stopped = true) });
+    try {
+      fs.writeFileSync(`${s.dir}/index.html`, "<!doctype html><title>Notes</title>");
+      const r = await fetch(`${s.base}/api/notes`);
+      assert.equal(r.status, 503);
+      assert.equal(r.headers.get("retry-after"), "1");
+      assert.match((await r.json()).error, /starting/i);
+      assert.equal((await fetch(`${s.base}/api/info`)).status, 503);
+      assert.equal((await fetch(`${s.base}/`)).status, 200, "static files are served meanwhile");
+      const stop = await fetch(`${s.base}/api/shutdown`, { method: "POST", headers: { "X-Notes-App": "1", "X-Notes-Control": "secret-token" } });
+      assert.equal(stop.status, 200, "notes-app stop works while starting");
+      await new Promise((r) => setTimeout(r, 100));
+      assert.equal(stopped, true);
+      starting = false;
+      assert.equal((await fetch(`${s.base}/api/notes`)).status, 200);
     } finally {
       await s.close();
       fs.rmSync(s.dir, { recursive: true, force: true });
