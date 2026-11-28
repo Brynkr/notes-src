@@ -98,7 +98,8 @@ async function main(): Promise<void> {
   if (cli.command === "stop") {
     const port = cli.overrides.port ?? fileCfg.port ?? defaults().port;
     const ok = await requestShutdown(port);
-    return void console.log(ok ? "Stopping the notes server (final sync first)…" : "No notes server is running.");
+    if (ok) return void console.log("Stopping the notes server (final sync first)…");
+    return void console.log((await probe(port)) ? "A notes server is running but couldn't be asked to stop. End its process, or sign out and back in." : "No notes server is running.");
   }
   return serve(cli, fileCfg);
 }
@@ -310,6 +311,7 @@ async function serve(cli: Cli, initialFileCfg: Partial<Config>): Promise<void> {
   const app = createApp({
     controlToken,
     starting: () => starting,
+    stopping: () => stopping,
     outside: () => (exposed() ? null : outside),
     runtime: () => runtime,
     info,
@@ -320,7 +322,8 @@ async function serve(cli: Cli, initialFileCfg: Partial<Config>): Promise<void> {
     webDir: SEA ? path.join(path.dirname(process.execPath), "web") : path.join(path.dirname(fileURLToPath(import.meta.url)), "web"),
     // Inside the exe, the web UI's files are embedded assets.
     readStatic: SEA ? (rel) => seaAsset(`web/${rel}`) : undefined,
-    shutdown: () => void stop(),
+    // A repeated request is harmless (a repeated Ctrl+C means "leave now").
+    shutdown: () => void (stopping || stop()),
   });
 
   console.log(`notes-app ${VERSION}`);
@@ -357,12 +360,14 @@ async function serve(cli: Cli, initialFileCfg: Partial<Config>): Promise<void> {
     if (stopping) process.exit(1); // second Ctrl+C: leave now
     stopping = true;
     console.log(cfg.sync && runtime ? "Shutting down: final sync (up to 10 s)…" : "Shutting down.");
-    app.server.close();
+    // Keep the port until the final sync is done (API calls get 503), so no
+    // new copy can start meanwhile, and the token removed below is still ours.
     app.closeClients();
     outside.stopAll();
     await switching;
     await runtime?.stop(10_000);
     fs.rmSync(tokenFile, { force: true });
+    app.server.close();
     process.exit(0);
   }
 }
@@ -416,12 +421,13 @@ function requestShutdown(port: number): Promise<boolean> {
 }
 
 /** Is a notes server answering on this port? (401 counts: it's ours, with a password.) */
-function probe(port: number): Promise<boolean> {
+function probe(port: number): Promise<"up" | "stopping" | false> {
   return new Promise((resolve) => {
     const req = http.get({ host: "127.0.0.1", port, path: "/api/info", headers: { Host: "localhost" }, timeout: 1500 }, (res) => {
       res.resume();
       // 503 = a copy of Notes that holds the port and is still opening the notes folder.
-      resolve(res.statusCode === 200 || res.statusCode === 401 || res.statusCode === 503);
+      if (res.headers["x-notes-stopping"]) return resolve("stopping");
+      resolve(res.statusCode === 200 || res.statusCode === 401 || res.statusCode === 503 ? "up" : false);
     });
     req.on("error", () => resolve(false));
     req.on("timeout", () => {
@@ -434,7 +440,14 @@ function probe(port: number): Promise<boolean> {
 async function launch(cli: Cli, fileCfg: Partial<Config>): Promise<void> {
   const cfg: Config = { ...defaults(), ...fileCfg, ...cli.overrides };
   const noWindow = process.argv.includes("--no-window");
-  if (!(await probe(cfg.port))) {
+  let state = await probe(cfg.port);
+  // One that's on its way out: wait for it to finish, then start afresh.
+  for (let i = 0; i < 100 && state === "stopping"; i++) {
+    await new Promise((r) => setTimeout(r, 200));
+    state = await probe(cfg.port);
+  }
+  if (state === "stopping") throw new Error("Notes is still shutting down. Try again in a moment.");
+  if (!state) {
     fs.mkdirSync(dataDir(), { recursive: true });
     const logFile = path.join(dataDir(), "notes-app.log");
     // Keep the log from growing forever.
@@ -452,7 +465,7 @@ async function launch(cli: Cli, fileCfg: Partial<Config>): Promise<void> {
     let up = false;
     for (let i = 0; i < 50 && !up; i++) {
       await new Promise((r) => setTimeout(r, 200));
-      up = await probe(cfg.port);
+      up = (await probe(cfg.port)) !== false;
     }
     if (!up) throw new Error(`The notes server didn't start. See ${logFile}`);
   }

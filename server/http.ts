@@ -70,6 +70,8 @@ export interface AppContext {
   outside?(): OutsideFolders | null;
   /** True while the server holds its port but hasn't opened the notes folder yet: API calls get 503. */
   starting?(): boolean;
+  /** True during the final sync before exit: the port is still held, API calls get 503. */
+  stopping?(): boolean;
   info(): AppInfo;
   settings?: SettingsHandlers;
   /** Address the server listens on. */
@@ -604,10 +606,12 @@ export function createApp(ctx: AppContext) {
         }
         failures.delete(key);
       }
-      if (url.pathname.startsWith("/api/") && ctx.starting?.()) {
-        // The port is ours but the notes folder isn't open yet (first sync can take a few seconds).
-        res.writeHead(503, { "Content-Type": "application/json", "Retry-After": "1", "Cache-Control": "no-store" });
-        res.end(JSON.stringify({ error: "Notes is starting…" }));
+      const stopping = ctx.stopping?.() ?? false;
+      if (url.pathname.startsWith("/api/") && (stopping || ctx.starting?.())) {
+        // The port is ours but the notes folder isn't open yet (first sync can
+        // take a few seconds), or is being synced one last time before exit.
+        res.writeHead(503, { "Content-Type": "application/json", "Retry-After": "1", "Cache-Control": "no-store", ...(stopping ? { "X-Notes-Stopping": "1" } : {}) });
+        res.end(JSON.stringify({ error: stopping ? "Notes is shutting down…" : "Notes is starting…" }));
         return;
       }
       if (url.pathname.startsWith("/api/")) await api(req, res, url);
