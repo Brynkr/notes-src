@@ -80,15 +80,21 @@ Say "git:     $((Get-Command git).Source)"
 if (Test-Path (Join-Path $Dest 'server.js')) {
   $old = Join-Path $Dest 'server.js'
   & $Node $old stop | Out-Null
-  # Wait until it has really exited (final sync, up to ~10 s). If it won't stop,
-  # say so rather than install a version that isn't the one running.
+  # Wait until it has really exited (final sync, up to ~10 s): older versions
+  # free the port before they finish, so look for the process too. If it won't
+  # stop, say so rather than install a version that isn't the one running.
   $deadline = (Get-Date).AddSeconds(20)
   do {
     Start-Sleep -Milliseconds 500
     & $Node $old running | Out-Null
-  } while ($LASTEXITCODE -eq 0 -and (Get-Date) -lt $deadline)
-  if ($LASTEXITCODE -eq 0) {
-    throw 'Notes is still running and did not stop when asked. Quit it (or sign out and back in), then run the installer again.'
+    $answering = $LASTEXITCODE -eq 0
+    $left = @(Get-CimInstance Win32_Process -Filter "Name='node.exe'" -ErrorAction SilentlyContinue |
+      Where-Object { $_.CommandLine -and $_.CommandLine.IndexOf($old, [StringComparison]::OrdinalIgnoreCase) -ge 0 })
+  } while (($answering -or $left.Count) -and (Get-Date) -lt $deadline)
+  if ($answering -or $left.Count) {
+    $how = 'Sign out and back in'
+    if ($left.Count) { $how = "End it with:  Stop-Process -Id $(($left | ForEach-Object { $_.ProcessId }) -join ',')   (your saved notes are safe), or sign out and back in" }
+    throw "Notes is still running and did not stop when asked. $how, then run the installer again."
   }
 }
 New-Item -ItemType Directory -Force -Path $Dest | Out-Null

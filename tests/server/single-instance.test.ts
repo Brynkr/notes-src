@@ -7,7 +7,7 @@ import { spawn, type ChildProcess } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { test } from "node:test";
-import { tempDir } from "../helpers.ts";
+import { sh, tempDir } from "../helpers.ts";
 
 const PORT = 4788;
 const MAIN = path.resolve("server/main.ts");
@@ -61,5 +61,57 @@ test("a second copy on the same port fails without touching the notes or the sto
   } finally {
     if (a.child.exitCode === null) a.child.kill();
     fs.rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+  }
+});
+
+// The old copy used to free the port first and delete the token last, so a new
+// copy started in between lost its token and couldn't be stopped any more.
+test("while shutting down it keeps the port; a launch waits, and the new copy can be stopped", async () => {
+  const root = await tempDir("notes-restart-");
+  const repo = path.join(root, "notes");
+  const env = { ...process.env, NOTES_APP_CONFIG_DIR: path.join(root, "c"), NOTES_APP_DATA_DIR: path.join(root, "d") };
+  const port = String(PORT + 1);
+  const args = ["--repo", repo, "--port", port, "--sync-idle", "600", "--sync-interval", "0"];
+  const tokenFile = path.join(root, "d", `control-${port}.token`);
+  const command = async (...a: string[]) => {
+    const p = start(env, [...a, "--port", port]);
+    return { code: await p.exited, out: p.out() };
+  };
+
+  const a = start(env, args);
+  try {
+    await until(() => a.out().includes("open:"), "first copy listening");
+    await new Promise((r) => setTimeout(r, 2000)); // the startup sync
+    // Make the final sync slow.
+    fs.writeFileSync(path.join(repo, ".git", "hooks", "pre-commit"), "#!/bin/sh\nsleep 5\n", { mode: 0o755 });
+    fs.writeFileSync(path.join(repo, "last.md"), "# Last\n");
+    const oldToken = fs.readFileSync(tokenFile, "utf8");
+
+    assert.match((await command("stop")).out, /Stopping the notes server/);
+    await new Promise((r) => setTimeout(r, 500));
+    assert.equal(a.child.exitCode, null, "still doing its final sync");
+    const res = await fetch(`http://127.0.0.1:${port}/api/info`);
+    assert.equal(res.status, 503);
+    assert.equal(res.headers.get("x-notes-stopping"), "1");
+    assert.equal((await command("running")).code, 0, "installers wait for it");
+    assert.match((await command("stop")).out, /Stopping the notes server/);
+    await new Promise((r) => setTimeout(r, 300));
+    assert.equal(a.child.exitCode, null, "asking twice doesn't cut the final sync short");
+
+    // Launching now waits for the old copy, then starts a new one.
+    const launched = start(env, ["launch", "--no-window", ...args]);
+    assert.equal(await launched.exited, 0, launched.out());
+    assert.equal(await a.exited, 0);
+    assert.match(sh(repo, "log", "--name-only", "--format=%s"), /last\.md/, "the final sync finished");
+    assert.notEqual(fs.readFileSync(tokenFile, "utf8"), oldToken, "the new copy's token is in place");
+
+    fs.rmSync(path.join(repo, ".git", "hooks", "pre-commit"));
+    assert.match((await command("stop")).out, /Stopping the notes server/);
+    await until(() => !fs.existsSync(tokenFile), "new copy exited");
+  } finally {
+    if (a.child.exitCode === null) a.child.kill();
+    await command("stop");
+    await new Promise((r) => setTimeout(r, 1000));
+    fs.rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 300 });
   }
 });
