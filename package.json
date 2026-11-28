@@ -1,6 +1,6 @@
 {
   "name": "notes-app",
-  "version": "0.4.1",
+  "version": "0.4.2",
   "private": true,
   "description": "Git-backed Markdown notes: one small server that serves a web UI and syncs a folder of notes through git.",
   "type": "module",

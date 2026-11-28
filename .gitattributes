@@ -1,0 +1,5 @@
+# Line endings that must not depend on who checks the repo out (core.autocrlf):
+# bash can't read Windows line endings, and Windows batch files need them.
+*.sh text eol=lf
+*.cmd text eol=crlf
+*.bat text eol=crlf
