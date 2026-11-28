@@ -9,6 +9,8 @@ const watch = process.argv.includes("--watch");
 fs.rmSync("dist", { recursive: true, force: true });
 fs.mkdirSync("dist/web", { recursive: true });
 fs.cpSync("web/static", "dist/web", { recursive: true });
+// The Linux app window, beside server.js.
+fs.copyFileSync("desktop/notes-window.py", "dist/notes-window.py");
 
 const server = {
   entryPoints: ["server/main.ts"],

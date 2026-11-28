@@ -24,6 +24,11 @@ elif command -v systemctl >/dev/null 2>&1; then
   systemctl --user daemon-reload >/dev/null 2>&1 || true
 fi
 
+# Close the Linux app window if it's open.
+if [ "$OS" != "Darwin" ] && command -v pkill >/dev/null 2>&1; then
+  pkill -TERM -f "$BASE/program/notes-window.py" >/dev/null 2>&1 || true
+fi
+
 # 2. Stop any copy still running (it syncs first), and wait until it has exited.
 if [ -x "$WRAPPER" ]; then
   "$WRAPPER" stop >/dev/null 2>&1 || true

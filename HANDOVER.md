@@ -360,6 +360,7 @@ Other tests: filename generation, title extraction, front matter round-trip (byt
 - Do not store secrets (tokens, keys) in the repo or in plain-text app settings.
 - When something in this document is ambiguous or conflicts with the code, say so and ask rather than assume.
 - Update this document when a decision is made, so it stays the source of truth.
+- Merging (owner, 29 Nov 2026): if no other branches are in progress in the background (no unmerged branches, worktrees with uncommitted work, or open PRs), merge finished work straight into `main` and push, without a PR. If something else is in progress, ask first.
 
 ## 15. Risks and gotchas
 
@@ -407,7 +408,7 @@ Other tests: filename generation, title extraction, front matter round-trip (byt
 - Remote URLs are validated (https, ssh, scp-style, absolute paths only) and every git call runs with `protocol.ext.allow=never`. "Repository not found" is an error, not "offline".
 - "Test connection" and first-time clone may show Git Credential Manager's sign-in on a desktop (`interactiveAuth`); background syncs never prompt.
 - Wiki links are title-based (`[[Title]]`, `[[Title|alias]]`, `[[Title#heading]]`), resolved title first, then filename/slug. The search index (schema v2) stores links for backlinks. Missing targets are dashed; following one creates the note.
-- `notes-app launch` = background server + chromeless app window (Edge/Chrome/Chromium `--app`). Installers are per-user scripts rather than signed native installers. Signed MSI/DMG would need certificates and build machines for little gain at this stage.
+- `notes-app launch` = background server + chromeless app window (Edge/Chrome/Chromium `--app`). Installers are per-user scripts rather than signed native installers. (Linux now has its own window: see 29 Nov below.) Signed MSI/DMG would need certificates and build machines for little gain at this stage.
 - Pi: `install.sh --server` sets a password, listens on the LAN, makes an SSH key for a GitHub deploy key, enables linger; `--tailscale` runs `tailscale serve --bg 4747` and adds the ts.net name to `allowedHosts` (password still required).
 - Local tools stop the server with a per-start token in `<dataDir>/control-<port>.token` (mode 600), accepted only from loopback.
 
@@ -512,3 +513,9 @@ Baseline before changes: typecheck, build and all 74 unit tests pass on the owne
 - Checked: updater pull + build from `update.cmd` and `update.sh` in a throwaway clone (`--no-install`); `install.sh`/`uninstall.sh` from source in a temporary home under Git Bash with a stub Node. **Not yet run for real:** the Windows installer's desktop shortcut, a Linux/macOS desktop double-click, and a build on the Pi (armv7 `npm ci`).
 
 **29 Nov 2026: "Notes is still running and did not stop" (fixed).** The owner's first `update.cmd` run failed: the running server had no `control-4747.token`. Cause: `stop()` closed the port first, synced for up to 10 s, then deleted the token file, so a copy started in that gap (the log shows one at 9:36) had its token deleted by the old one. Now the port is held until the final sync ends (503 with `X-Notes-Stopping`), the token is removed before the port is released, and `launch` waits for a stopping copy. Both installers also wait for the old process (not just the port), since older versions still have the race, and on Windows name the process to end if it won't stop. A copy already stuck has to be ended by hand once.
+
+**29 Nov 2026: Linux gets its own window.** The owner, testing on an Ubuntu laptop, wants Notes to be a standalone app, not opened through Firefox or another browser.
+
+- `desktop/notes-window.py`: a GTK 3 + WebKitGTK window (system Python, `gir1.2-webkit2-4.1`, falling back to 4.0) showing the local server. The server and web UI are unchanged. This is the "native wrapper" 4.1 allowed for, but **not Tauri or Electron** (a deviation from 4.1's wording): no npm dependency, no compile step, nothing large to download.
+- One window per port (a second launch raises it); dock name and icon match `notes-app.desktop`; links to other sites (Jama) go to the default browser; closing runs the page's `beforeunload` save first; window size is remembered; localStorage lives in `~/.local/share/notes-app/webview`.
+- `server/appwindow.ts` chooses it on Linux; if the libraries or a desktop session are missing it falls back to the old browser behaviour and says why. `install.sh` offers to `apt-get install` the packages (desktop mode only) and closes an open window before replacing the app. Windows and macOS are unchanged; the Linux single executable (`npm run exe`) still uses a browser.

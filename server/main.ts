@@ -24,6 +24,7 @@ import {
   type Cli,
   type Config,
 } from "./config.ts";
+import { openAppWindow } from "./appwindow.ts";
 import { createApp, type SettingsHandlers } from "./http.ts";
 import { NotesRuntime } from "./runtime.ts";
 import { OutsideFolders } from "./folders.ts";
@@ -46,6 +47,8 @@ import {
 } from "./settings.ts";
 
 const SEA = isSea();
+/** Where server.js (and beside it web/ and the Linux window) runs from. */
+const APP_DIR = SEA ? path.dirname(process.execPath) : path.dirname(fileURLToPath(import.meta.url));
 
 /**
  * The portable exe keeps its settings and search index in a "Notes-data"
@@ -319,7 +322,7 @@ async function serve(cli: Cli, initialFileCfg: Partial<Config>): Promise<void> {
     host: cfg.host,
     passwordHash: () => cfg.passwordHash,
     allowedHosts: () => cfg.allowedHosts,
-    webDir: SEA ? path.join(path.dirname(process.execPath), "web") : path.join(path.dirname(fileURLToPath(import.meta.url)), "web"),
+    webDir: path.join(APP_DIR, "web"),
     // Inside the exe, the web UI's files are embedded assets.
     readStatic: SEA ? (rel) => seaAsset(`web/${rel}`) : undefined,
     // A repeated request is harmless (a repeated Ctrl+C means "leave now").
@@ -352,7 +355,7 @@ async function serve(cli: Cli, initialFileCfg: Partial<Config>): Promise<void> {
   const url = `http://${shownHost}:${cfg.port}/`;
   console.log(`  open:   ${url}${cfg.passwordHash ? "  (password required)" : ""}`);
   for (const h of cfg.allowedHosts) console.log(`  also:   https://${h}/  (via tailscale serve)`);
-  if (cli.open && isLoopback(cfg.host)) openAppWindow(url);
+  if (cli.open && isLoopback(cfg.host)) openAppWindow(url, APP_DIR);
 
   process.on("SIGINT", stop);
   process.on("SIGTERM", stop);
@@ -469,48 +472,7 @@ async function launch(cli: Cli, fileCfg: Partial<Config>): Promise<void> {
     }
     if (!up) throw new Error(`The notes server didn't start. See ${logFile}`);
   }
-  if (!noWindow) openAppWindow(`http://localhost:${cfg.port}/`);
-}
-
-/** Prefer a chromeless app window (Edge/Chrome/Chromium --app); fall back to the default browser. */
-function openAppWindow(url: string): void {
-  const candidates: string[] = [];
-  if (process.platform === "win32") {
-    const pf = [process.env["ProgramFiles(x86)"], process.env.ProgramFiles, process.env.LOCALAPPDATA].filter(Boolean) as string[];
-    for (const base of pf) {
-      candidates.push(path.join(base, "Microsoft", "Edge", "Application", "msedge.exe"));
-      candidates.push(path.join(base, "Google", "Chrome", "Application", "chrome.exe"));
-      candidates.push(path.join(base, "BraveSoftware", "Brave-Browser", "Application", "brave.exe"));
-    }
-  } else if (process.platform === "darwin") {
-    for (const app of ["Google Chrome", "Microsoft Edge", "Brave Browser", "Chromium"]) {
-      candidates.push(`/Applications/${app}.app/Contents/MacOS/${app}`, path.join(os.homedir(), `Applications/${app}.app/Contents/MacOS/${app}`));
-    }
-  } else {
-    for (const dir of (process.env.PATH ?? "").split(path.delimiter)) {
-      for (const bin of ["google-chrome", "google-chrome-stable", "chromium", "chromium-browser", "microsoft-edge", "brave-browser"]) {
-        candidates.push(path.join(dir, bin));
-      }
-    }
-  }
-  const browser = candidates.find((c) => {
-    try {
-      fs.accessSync(c, fs.constants.X_OK);
-      return true;
-    } catch {
-      return false;
-    }
-  });
-  const run = (cmd: string, args: string[]) => {
-    try {
-      spawn(cmd, args, { detached: true, stdio: "ignore", windowsHide: false }).on("error", () => undefined).unref();
-    } catch {
-      /* the URL is printed */
-    }
-  };
-  if (browser) return run(browser, [`--app=${url}`, "--window-size=1280,860"]);
-  if (process.platform === "win32") run("cmd", ["/c", "start", "", url]);
-  else run(process.platform === "darwin" ? "open" : "xdg-open", [url]);
+  if (!noWindow) openAppWindow(`http://localhost:${cfg.port}/`, APP_DIR);
 }
 
 /**

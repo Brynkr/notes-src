@@ -75,6 +75,8 @@ Use either the installer or the portable exe on one PC, not both: both use port 
 
 Adds Notes to your applications (macOS: `~/Applications/Notes.app`; Linux: the app menu) and runs sync in the background from login (a LaunchAgent on macOS, a systemd user service on Linux). It needs git (`xcode-select --install` on a Mac). If Node.js 22.13+ is missing, the installer offers to download a private, checksum-verified copy.
 
+**Linux window:** Notes opens in its own window, not in a web browser. It uses the system's GTK and WebKitGTK (`python3-gi`, `gir1.2-gtk-3.0`, `gir1.2-webkit2-4.1` on Ubuntu 22.04 or newer); the installer offers to install them with `sudo apt`. Links to other sites open in your browser. Ctrl+Q or Ctrl+W closes the window (sync carries on in the background), and F5 reloads it. Without those packages, Notes opens in a browser instead. The window keeps its own layout and appearance settings, separate from any browser's.
+
 ### Raspberry Pi (home server)
 
 ```sh

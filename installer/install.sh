@@ -121,6 +121,10 @@ say "git:     $(command -v git)"
 
 # --- Copy the app (stopping a running copy first; it syncs before exiting) ---------
 
+# An open Notes window (Linux) closes now and reopens with the new version.
+if [ "$OS" != "Darwin" ] && command -v pkill >/dev/null 2>&1; then
+  pkill -TERM -f "$PREFIX/notes-window.py" >/dev/null 2>&1 && sleep 1 || true
+fi
 if [ -f "$PREFIX/server.js" ]; then
   "$NODE" "$PREFIX/server.js" stop >/dev/null 2>&1 || true
   # Wait until it has really exited (final sync, up to ~10 s); don't install over a copy that won't stop.
@@ -138,7 +142,7 @@ if [ -f "$PREFIX/server.js" ]; then
   fi
 fi
 mkdir -p "$PREFIX"
-rm -rf "${PREFIX:?}/web" "$PREFIX/server.js" "$PREFIX/server.js.map"
+rm -rf "${PREFIX:?}/web" "$PREFIX/server.js" "$PREFIX/server.js.map" "$PREFIX/notes-window.py"
 cp -R "$SRC/." "$PREFIX/"
 # From a source checkout, dist/ also holds source maps; releases leave them out.
 [ -z "$REPO" ] || find "$PREFIX" -name '*.map' -type f -delete
@@ -155,6 +159,26 @@ EOF
 chmod +x "$WRAPPER"
 say "Command:  $WRAPPER"
 case ":$PATH:" in *":$BIN_DIR:"*) ;; *) say "(Add $BIN_DIR to your PATH to type 'notes-app' in a terminal.)" ;; esac
+
+# --- Linux desktop: Notes' own window ----------------------------------------------
+
+if [ "$OS" = "Linux" ] && [ "$MODE" = desktop ]; then
+  PACKAGES="python3-gi gir1.2-gtk-3.0 gir1.2-webkit2-4.1"
+  window_ok() {
+    /usr/bin/python3 "$PREFIX/notes-window.py" --check >/dev/null 2>&1 || python3 "$PREFIX/notes-window.py" --check >/dev/null 2>&1
+  }
+  if ! window_ok && command -v apt-get >/dev/null 2>&1 &&
+    ask "Notes needs a few system packages for its own window ($PACKAGES). Install them with sudo?"; then
+    # shellcheck disable=SC2086
+    sudo apt-get install -y $PACKAGES || say "That didn't work. Try: sudo apt update && sudo apt install $PACKAGES"
+  fi
+  if window_ok; then
+    say "Window:   Notes opens in its own window."
+  else
+    say "Notes will open in a web browser until these are installed: $PACKAGES"
+    say "(No need to reinstall Notes afterwards.)"
+  fi
+fi
 
 # --- Server mode: password, network access, optional Tailscale ------------------------
 
@@ -313,6 +337,8 @@ Exec=$WRAPPER launch
 Icon=$PREFIX/icon.png
 Terminal=false
 Categories=Office;TextEditor;
+StartupNotify=true
+StartupWMClass=notes-app
 EOF
     command -v update-desktop-database >/dev/null 2>&1 && update-desktop-database "$APPS" >/dev/null 2>&1 || true
     say "Added Notes to your applications menu."
