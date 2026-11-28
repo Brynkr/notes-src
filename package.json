@@ -1,6 +1,6 @@
 {
   "name": "notes-app",
-  "version": "0.4.0",
+  "version": "0.4.1",
   "private": true,
   "description": "Git-backed Markdown notes: one small server that serves a web UI and syncs a folder of notes through git.",
   "type": "module",
@@ -18,7 +18,7 @@
     "icons": "node scripts/icons.mjs",
     "exe": "node scripts/build-exe.mjs",
     "test:exe": "node scripts/test-exe.mjs",
-    "release": "node scripts/package.mjs && node scripts/build-exe.mjs && node scripts/test-exe.mjs"
+    "release": "node scripts/release.mjs"
   },
   "devDependencies": {
     "@codemirror/autocomplete": "^6.20.4",
