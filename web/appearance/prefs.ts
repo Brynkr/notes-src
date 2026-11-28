@@ -2,7 +2,7 @@
 // density, editor options and text zoom. Saved per device (localStorage),
 // applied as CSS variables and data attributes on <html>.
 
-import { colorblindColors, DARK_DEFAULT, LIGHT_DEFAULT, SYSTEM_THEME, themeById, type Theme } from "./themes.ts";
+import { colorblindColors, DARK_DEFAULT, LIGHT_DEFAULT, SYNTAX_PALETTES, SYNTAX_ROLES, syntaxColors, SYSTEM_THEME, themeById, type SyntaxPalette, type Theme } from "./themes.ts";
 
 export const FONTS = {
   serif: { name: "Book serif", stack: 'Charter, "Bitstream Charter", "Iowan Old Style", "Sitka Text", Cambria, Georgia, serif' },
@@ -26,8 +26,16 @@ export const RADII = {
 export const CURSORS = { line: "Line", bold: "Bold line", block: "Block", underline: "Underline" } as const;
 export type CursorStyle = keyof typeof CURSORS;
 
+/** How strongly a pane you haven't selected lights up its buttons under the pointer. */
+export const HOVERS = { off: "Off", mild: "Mild", normal: "Normal", strong: "Strong" } as const;
+export type HoverLevel = keyof typeof HOVERS;
+
 export interface Appearance {
   theme: string;
+  /** Highlighting colours for code and Markdown, separate from the theme. */
+  syntax: SyntaxPalette;
+  /** Hover highlight on panes you haven't selected. */
+  hover: HoverLevel;
   editorFont: EditorFont;
   uiFont: "system" | "editor";
   lineHeight: keyof typeof LINE_HEIGHTS;
@@ -57,6 +65,8 @@ export interface Appearance {
 
 export const DEFAULTS: Appearance = {
   theme: SYSTEM_THEME,
+  syntax: "theme",
+  hover: "off",
   editorFont: "serif",
   uiFont: "system",
   lineHeight: "normal",
@@ -95,6 +105,8 @@ export function validate(raw: unknown): Appearance {
   const d = DEFAULTS;
   return {
     theme: typeof r.theme === "string" && (r.theme === SYSTEM_THEME || themeById(r.theme)) ? r.theme : d.theme,
+    syntax: oneOf(r.syntax, Object.keys(SYNTAX_PALETTES) as SyntaxPalette[], d.syntax),
+    hover: oneOf(r.hover, Object.keys(HOVERS) as HoverLevel[], d.hover),
     editorFont: oneOf(r.editorFont, Object.keys(FONTS) as EditorFont[], d.editorFont),
     uiFont: oneOf(r.uiFont, ["system", "editor"] as const, d.uiFont),
     lineHeight: oneOf(r.lineHeight, Object.keys(LINE_HEIGHTS) as Appearance["lineHeight"][], d.lineHeight),
@@ -202,6 +214,14 @@ export class AppearanceStore {
       "--r-lg": RADII[a.corners][2],
     };
     for (const [k, v] of Object.entries(vars)) root.style.setProperty(k, v);
+    // Unset for "Match theme": the highlight styles then fall back to theme colours.
+    const syntax = syntaxColors(t, a.syntax);
+    for (const role of SYNTAX_ROLES) {
+      if (syntax) root.style.setProperty(`--syn-${role}`, syntax[role]);
+      else root.style.removeProperty(`--syn-${role}`);
+    }
+    root.dataset.syntax = a.syntax;
+    root.dataset.hover = a.hover;
     root.style.colorScheme = t.dark ? "dark" : "light";
     root.dataset.theme = t.id;
     root.dataset.borders = a.borders;

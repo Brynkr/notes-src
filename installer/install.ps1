@@ -63,7 +63,7 @@ Write-Host ''
 Write-Host 'Installing Notes' -ForegroundColor Cyan
 
 if (-not (Test-Path (Join-Path $Source 'server.js'))) {
-  if ($FromSource) { throw "This is the source folder and the app isn't built yet. Run 'npm install' and 'npm run build' in $(Split-Path -Parent $Here), then run the installer again." }
+  if ($FromSource) { throw "This is the source folder and the app isn't built yet. Run .\update.cmd in $(Split-Path -Parent $Here) instead: it builds, then installs." }
   throw "Can't find the app files next to the installer ($Source). Extract the whole zip first."
 }
 
@@ -115,6 +115,18 @@ function Make-Shortcut($path, $arguments) {
 }
 Make-Shortcut $StartMenu 'launch'
 Say 'Added "Notes" to the Start menu (right-click it to pin to the taskbar).'
+# Installed from the source folder: one desktop shortcut that pulls, builds,
+# installs and launches the newest version.
+$Update = Join-Path (Split-Path -Parent $Here) 'update.cmd'
+if ($FromSource -and (Test-Path $Update)) {
+  $lnk = $shell.CreateShortcut((Join-Path ([Environment]::GetFolderPath('Desktop')) 'Update Notes.lnk'))
+  $lnk.TargetPath = $Update
+  $lnk.WorkingDirectory = Split-Path -Parent $Update
+  $lnk.IconLocation = "$Dest\icon.ico"
+  $lnk.Description = 'Install and launch the latest version of Notes'
+  $lnk.Save()
+  Say 'Added "Update Notes" to the desktop: double-click it to get and open the latest version.'
+}
 if ($NoStartup) {
   if (Test-Path $StartupLnk) { Remove-Item $StartupLnk -Force }
 } else {

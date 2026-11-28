@@ -82,10 +82,13 @@ Sync status:
 ```json
 { "state": "synced", "lastSyncMs": 1795700000000, "lastAttemptMs": 1795700000000,
   "message": null, "conflicts": ["x (conflict 2026-11-27 laptop).md"], "ahead": 0,
-  "skipped": [{ "path": "video.mp4", "size": 52428800 }] }
+  "skipped": [{ "path": "video.mp4", "size": 52428800 },
+              { "path": "Home/private.md", "size": 0, "reason": "ignored" }] }
 ```
 
 `state` is one of `synced`, `syncing`, `offline`, `conflict`, `error`, `local` (no git remote) or `disabled`.
+
+`skipped` lists what sync leaves on this machine only (repo-relative paths): files over 5 MB, and, with `"reason": "ignored"`, notes or folders (path ending `/`) that a git ignore rule hides. In the `error` state, `message` is git's own text.
 
 ### Saving: `baseHash` is what makes this safe
 

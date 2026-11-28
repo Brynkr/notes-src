@@ -225,6 +225,8 @@ try {
     await combo(["Control"], "End");
     await page.keyboard.type("\nEdited after renaming the machine.");
     await waitFor(() => files().some((f) => read(f).includes("after renaming")), "saved");
+    // The button is off while a sync is already running (a click then does nothing).
+    await page.waitForSelector(".sync .icon-btn:not([disabled])");
     await page.click(".sync .icon-btn");
     await waitFor(() => /study-pc/.test(git(remote, "log", "-1", "--format=%s", "main")), "pushed under new name", 45_000).catch(async (err) => {
       // Say what the app thought was happening, so a slow PC can be told apart from a real fault.

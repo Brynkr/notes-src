@@ -57,7 +57,7 @@ try {
     assert.equal(await page.$eval(".zoom-value", (e) => e.textContent), "100%");
     await openPanel();
     const sections = await page.$$eval(".ap-section h3", (els) => els.map((e) => e.textContent));
-    assert.deepEqual(sections, ["Theme", "Font", "Text", "Layout", "Editor"], "themes first, fonts next");
+    assert.deepEqual(sections, ["Theme", "Font", "Syntax colours", "Text", "Layout", "Editor"], "themes first, fonts next");
     assert.equal((await page.$$(".ap-theme")).length, 32);
     await page.screenshot({ path: path.join(SHOTS, "20-appearance-panel.png") });
   });
@@ -197,6 +197,71 @@ try {
     await page.$$eval(".ap-toggle", (els) => els.find((e) => e.textContent.includes("Blinking cursor")).click());
     assert.equal(await page.evaluate(() => document.documentElement.dataset.cursorBlink), "on");
     await page.keyboard.press("Escape");
+  });
+
+  await step("syntax colours: separate from the theme, applied to Markdown, remembered", async () => {
+    await openPanel();
+    await page.click('.ap-theme[data-theme-id="paper"]');
+    assert.equal(await rootVar("--syn-heading"), "", "Match theme by default");
+    // The colour of the heading text in the note.
+    const headingColour = () =>
+      page.$eval(".cm-content .cm-line", (line) => {
+        const leaf = [...line.querySelectorAll("span")].filter((s) => !s.children.length).at(-1); // after the "#"
+        return getComputedStyle(leaf).color;
+      });
+    const plain = await headingColour();
+    const seen = new Set([plain]);
+    for (const id of ["vivid", "ocean", "sunset"]) {
+      await page.click(`.ap-syn[data-syntax-id="${id}"]`);
+      seen.add(await headingColour());
+    }
+    assert.equal(seen.size, 4, `each palette colours the heading differently: ${[...seen]}`);
+    assert.equal(await page.evaluate(() => document.documentElement.dataset.theme), "paper", "theme unchanged");
+    await page.screenshot({ path: path.join(SHOTS, "32-syntax-panel.png") });
+    await page.reload({ waitUntil: "domcontentloaded" });
+    await page.waitForSelector(".pane .cm-content");
+    assert.equal(await page.evaluate(() => document.documentElement.dataset.syntax), "sunset");
+    await page.screenshot({ path: path.join(SHOTS, "33-syntax-sunset.png") });
+    await openPanel();
+    await page.click('.ap-syn[data-syntax-id="theme"]');
+    assert.equal(await headingColour(), plain);
+    assert.equal(await rootVar("--syn-heading"), "");
+    await page.keyboard.press("Escape");
+  });
+
+  await step("hover highlight: off by default; mild, normal and strong", async () => {
+    await page.click('.layout-btn[aria-label="Two side by side"]');
+    await page.waitForFunction(() => document.querySelectorAll(".pane").length === 2);
+    await sleep(200);
+    const other = ".pane:not(.active)";
+    const look = () => page.$eval(`${other} .pane-head .icon-btn:last-child`, (e) => ({ opacity: Number(getComputedStyle(e).opacity), color: getComputedStyle(e).color }));
+    const hover = async () => {
+      const box = await (await page.$(`${other} .pane-body`)).boundingBox();
+      await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+      await sleep(250);
+    };
+    await page.mouse.move(2, 2);
+    await sleep(100);
+    const resting = await look();
+    await hover();
+    assert.deepEqual(await look(), resting, "no change under the pointer by default");
+    for (const [label, check] of [
+      ["Mild", (v) => v.opacity > resting.opacity && v.opacity < 1],
+      ["Normal", (v) => v.opacity === 1 && v.color === resting.color],
+      ["Strong", (v) => v.opacity === 1 && v.color !== resting.color],
+      ["Off", (v) => v.opacity === resting.opacity && v.color === resting.color],
+    ]) {
+      await openPanel();
+      await page.$$eval('.segmented[aria-label="Hover highlight"] button', (els, l) => els.find((e) => e.textContent === l).click(), label);
+      if (label === "Strong") await page.screenshot({ path: path.join(SHOTS, "34-hover-panel.png") });
+      await page.keyboard.press("Escape");
+      await page.waitForSelector(".appearance-panel[hidden]");
+      await hover();
+      assert.ok(check(await look()), `${label}: ${JSON.stringify(await look())} (resting ${JSON.stringify(resting)})`);
+    }
+    assert.equal(await page.$eval(".pane.active .pane-head .icon-btn:last-child", (e) => getComputedStyle(e).opacity), "1", "the selected pane stays lit");
+    await page.click('.layout-btn[aria-label="One pane"]');
+    await page.waitForFunction(() => document.querySelectorAll(".pane").length === 1);
   });
 
   await step("clicking outside closes the panel; Reset restores defaults", async () => {

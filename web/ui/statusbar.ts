@@ -2,6 +2,7 @@
 
 import type { SyncStatusDto } from "../../shared/types.ts";
 import { conflictInfo, originalOf } from "../../shared/conflicts.ts";
+import { explainGitProblem } from "../../shared/gitproblems.ts";
 import { PRESETS, type LayoutPreset } from "../state/workspace.ts";
 import { h, icons, layoutIcon, relativeTime } from "./dom.ts";
 
@@ -119,16 +120,22 @@ export class StatusBar {
         case "disabled":
           label = "Sync off";
           break;
-        default:
+        default: {
           label = `Sync problem${waiting}`;
-          detail = s.message ?? "";
+          const why = explainGitProblem(s.message);
+          detail = why ? `${why} (${s.message})` : (s.message ?? "");
+        }
       }
     }
     if (s?.skipped.length && this.connected && state !== "error") {
-      const names = s.skipped.map((f) => `${f.path} (${(f.size / 1048576).toFixed(1)} MB)`).join(", ");
+      const big = s.skipped.filter((f) => !f.reason).map((f) => `${f.path} (${(f.size / 1048576).toFixed(1)} MB)`);
+      const ignored = s.skipped.filter((f) => f.reason === "ignored").map((f) => f.path);
       if (state === "synced") state = "warn";
       label += ` · ${s.skipped.length} file${s.skipped.length === 1 ? "" : "s"} not synced`;
-      detail = `Over 5 MB, so kept on this device only: ${names}. Move big files out of the notes folder.`;
+      detail = [
+        big.length ? `Over 5 MB, so kept on this device only: ${big.join(", ")}. Move big files out of the notes folder.` : "",
+        ignored.length ? `Ignored by git, so kept on this device only: ${ignored.join(", ")}. Check .gitignore in the notes folder.` : "",
+      ].filter(Boolean).join(" ");
     }
     if (this.saveError && this.connected) {
       state = "error";

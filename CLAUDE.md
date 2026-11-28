@@ -13,6 +13,7 @@ npm run typecheck    # tsc --noEmit (TypeScript 7)
 npm test             # node:test, runs .ts directly; real git against temp repos
 npm run test:ui      # builds, then headless Chrome end-to-end: smoke, features, offline, appearance (set CHROME=... if not found)
 npm run package      # release/*.zip + *.tar.gz with installers
+npm run update       # git pull, build, run this OS's installer, launch (also update.cmd / update.sh; replaces the installed copy)
 npm run exe          # portable single executable: release/Notes.exe on Windows, release/notes elsewhere
 npm run test:exe     # smoke-test that executable (launch, setup, note, sync, stop)
 node dist/server.js --repo /tmp/some-notes --no-sync --open   # try it locally

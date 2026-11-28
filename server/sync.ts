@@ -13,6 +13,13 @@ import { Git, GitError, Queue, splitZ, type GitResult, type RunOptions } from ".
 
 export type SyncState = "synced" | "syncing" | "offline" | "conflict" | "error" | "local";
 
+export interface SkippedFile {
+  path: string;
+  size: number;
+  /** "ignored": a note (or notes folder) matched by a git ignore rule. Absent: too big. */
+  reason?: "ignored";
+}
+
 export interface SyncStatus {
   state: SyncState;
   /** Time of the last fully successful sync (ms since epoch). */
@@ -24,8 +31,8 @@ export interface SyncStatus {
   conflicts: string[];
   /** Local commits not yet on the remote. */
   ahead: number;
-  /** Files left out of commits because they're over MAX_SYNC_BYTES. */
-  skipped: { path: string; size: number }[];
+  /** Files left out of commits: over MAX_SYNC_BYTES, or notes git is told to ignore. */
+  skipped: SkippedFile[];
 }
 
 /** Files bigger than this are never committed: they'd bloat the repo forever. */
@@ -174,25 +181,48 @@ export class SyncEngine extends EventEmitter {
     await this.opts.worktreeLock.run(() => this.opts.git.exclusive((g) => this.commitLocal(g)));
   }
 
+  /** Commit whatever changed. A failure says that it was git that refused, and why. */
   private async commitLocal(g: G): Promise<boolean> {
-    const st = await g(["status", "--porcelain=v1", "-z", "--untracked-files=all"]);
-    if (!st.stdout) {
-      if (this.status.skipped.length) this.setStatus({ skipped: [] });
-      return false;
+    const ignored = await this.ignoredNotes(g);
+    try {
+      const st = await g(["status", "--porcelain=v1", "-z", "--untracked-files=all"]);
+      if (!st.stdout) {
+        this.setSkipped(ignored);
+        return false;
+      }
+      await g(["add", "-A"]);
+      this.setSkipped([...ignored, ...(await this.unstageBigFiles(g))]);
+      const staged = await g(["diff", "--cached", "--quiet"], { allowFail: true });
+      if (staged.code === 0) return false;
+      const stamp = this.opts.now().toISOString();
+      await g(["commit", "-q", "-m", `auto: ${stamp} ${this.opts.machineName}`]);
+      return true;
+    } catch (err) {
+      throw new Error(`git refused to commit: ${(err as Error).message}`);
     }
-    await g(["add", "-A"]);
-    await this.unstageBigFiles(g);
-    const staged = await g(["diff", "--cached", "--quiet"], { allowFail: true });
-    if (staged.code === 0) return false;
-    const stamp = this.opts.now().toISOString();
-    await g(["commit", "-q", "-m", `auto: ${stamp} ${this.opts.machineName}`]);
-    return true;
+  }
+
+  private setSkipped(skipped: SkippedFile[]): void {
+    if (skipped.length || this.status.skipped.length) this.setStatus({ skipped });
+  }
+
+  /**
+   * Notes that an ignore rule keeps out of git: they'd otherwise look synced.
+   * A wholly ignored folder is reported once, if it's inside Home/ or Work/.
+   */
+  private async ignoredNotes(g: G): Promise<SkippedFile[]> {
+    const r = await g(["ls-files", "-z", "--others", "--ignored", "--exclude-standard", "--directory"], { allowFail: true });
+    if (r.code !== 0) return [];
+    return splitZ(r.stdout)
+      .filter((p) => !p.split("/").some((s) => s.startsWith(".") || s === "node_modules"))
+      .filter((p) => (p.endsWith("/") ? /(^|\/)(home|work)\//i.test(p) : /\.(md|markdown)$/i.test(p)))
+      .map((path) => ({ path, size: 0, reason: "ignored" as const }));
   }
 
   /** Leave files over MAX_SYNC_BYTES out of the commit (unstaged, untouched on disk). */
-  private async unstageBigFiles(g: G): Promise<void> {
+  private async unstageBigFiles(g: G): Promise<SkippedFile[]> {
     const staged = splitZ((await g(["diff", "--cached", "--name-only", "-z", "--no-renames", "--diff-filter=AM"])).stdout);
-    const skipped: { path: string; size: number }[] = [];
+    const skipped: SkippedFile[] = [];
     for (const p of staged) {
       const st = await fs.stat(path.join(this.opts.git.cwd, p)).catch(() => null);
       if (st && st.size > MAX_SYNC_BYTES) skipped.push({ path: p, size: st.size });
@@ -202,7 +232,7 @@ export class SyncEngine extends EventEmitter {
       const paths = skipped.map((s) => s.path);
       await g(hasHead ? ["reset", "-q", "--", ...paths] : ["rm", "-q", "--cached", "--", ...paths]);
     }
-    if (skipped.length || this.status.skipped.length) this.setStatus({ skipped });
+    return skipped;
   }
 
   private async fetch(): Promise<void> {

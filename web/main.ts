@@ -20,6 +20,7 @@ import { QuickSwitcher } from "./ui/switcher.ts";
 import { TrashDialog } from "./ui/trash.ts";
 import { HistoryDialog } from "./ui/history.ts";
 import { AppearanceStore } from "./appearance/prefs.ts";
+import { explainGitProblem } from "../shared/gitproblems.ts";
 import { TopBar } from "./ui/appearance.ts";
 
 // Apply the saved look before anything renders (setup screen included).
@@ -43,9 +44,37 @@ let status: SyncStatusDto | null = null;
 
 // --- actions -----------------------------------------------------------------
 
+/** New notes waiting for their first sync, with the sync attempt current when each was made. */
+const newNotes = new Map<string, { title: string; attempt: number | null }>();
+
+/** If git refuses a new note, say so: the note itself is saved and stays editable. */
+function reportRefusedNotes(s: SyncStatusDto): void {
+  for (const [path, n] of newNotes) {
+    if (s.skipped.some((f) => f.reason === "ignored" && isOrContains(f.path, path))) {
+      newNotes.delete(path);
+      toast(`“${n.title}” is saved on this device, but git is ignoring it, so it won't sync. Check .gitignore in the notes folder.`, "warn", [], 0);
+    } else if (s.state !== "syncing" && s.lastAttemptMs !== n.attempt) {
+      // The first sync attempt since the note was made has finished.
+      if (s.state === "error") {
+        const why = explainGitProblem(s.message) ?? s.message ?? "";
+        toast(`“${n.title}” is saved on this device, but git refused to sync it. ${why}`, "error", [{ label: "Sync now", run: () => void syncNow() }], 0);
+        newNotes.clear(); // one message covers them all
+      } else if (s.state !== "offline") newNotes.delete(path);
+    }
+  }
+}
+
+/** A skipped entry (repo-relative; folders end "/") that is, or holds, this note. */
+function isOrContains(skipped: string, note: string): boolean {
+  if (!skipped.endsWith("/")) return skipped === note || skipped.endsWith(`/${note}`);
+  return note.startsWith(skipped) || `/${skipped}`.endsWith(`/${note.slice(0, note.lastIndexOf("/") + 1)}`);
+}
+
 async function createNote(title: string, toSide = false): Promise<void> {
   try {
+    const attempt = status?.lastAttemptMs ?? null;
     const note = await api.create(title, mode.value);
+    newNotes.set(note.path, { title: title.trim() || "Untitled", attempt });
     buffers.adopt(note.path, note.text, note.hash);
     // Cursor after the "# Title" line, ready to type.
     if (toSide) workspace.openToSide(note.path, note.text.length);
@@ -183,6 +212,7 @@ function setStatus(s: SyncStatusDto): void {
   status = s;
   statusbar.setStatus(s);
   banner.set(s.conflicts);
+  reportRefusedNotes(s);
 }
 
 async function syncNow(): Promise<void> {
