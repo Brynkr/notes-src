@@ -24,7 +24,7 @@ import {
   type Cli,
   type Config,
 } from "./config.ts";
-import { openAppWindow } from "./appwindow.ts";
+import { openAppWindow, unpackWindow } from "./appwindow.ts";
 import { createApp, type SettingsHandlers } from "./http.ts";
 import { NotesRuntime } from "./runtime.ts";
 import { OutsideFolders } from "./folders.ts";
@@ -355,7 +355,7 @@ async function serve(cli: Cli, initialFileCfg: Partial<Config>): Promise<void> {
   const url = `http://${shownHost}:${cfg.port}/`;
   console.log(`  open:   ${url}${cfg.passwordHash ? "  (password required)" : ""}`);
   for (const h of cfg.allowedHosts) console.log(`  also:   https://${h}/  (via tailscale serve)`);
-  if (cli.open && isLoopback(cfg.host)) openAppWindow(url, APP_DIR);
+  if (cli.open && isLoopback(cfg.host)) showWindow(url);
 
   process.on("SIGINT", stop);
   process.on("SIGTERM", stop);
@@ -472,7 +472,16 @@ async function launch(cli: Cli, fileCfg: Partial<Config>): Promise<void> {
     }
     if (!up) throw new Error(`The notes server didn't start. See ${logFile}`);
   }
-  if (!noWindow) openAppWindow(`http://localhost:${cfg.port}/`, APP_DIR);
+  const url = `http://localhost:${cfg.port}/`;
+  // The app windows read this line to learn where the server is.
+  console.log(url);
+  if (!noWindow) showWindow(url);
+}
+
+function showWindow(url: string): void {
+  if (!SEA || process.platform !== "win32") return openAppWindow(url, APP_DIR);
+  unpackWindow(dataDir(), process.execPath, (name) => seaAsset(`window/${name}`));
+  openAppWindow(url, dataDir());
 }
 
 /**

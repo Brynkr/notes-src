@@ -97,6 +97,13 @@ if (Test-Path (Join-Path $Dest 'server.js')) {
     throw "Notes is still running and did not stop when asked. $how, then run the installer again."
   }
 }
+# An open Notes window closes now (it saves first) and reopens with the new version.
+$WindowExe = Join-Path $Dest 'window\Notes.exe'
+function Get-NotesWindow { @(Get-Process -Name Notes -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq $WindowExe }) }
+Get-NotesWindow | ForEach-Object { [void]$_.CloseMainWindow() }
+$deadline = (Get-Date).AddSeconds(10)
+while (@(Get-NotesWindow).Count -and (Get-Date) -lt $deadline) { Start-Sleep -Milliseconds 300 }
+if (@(Get-NotesWindow).Count) { throw 'The Notes window is still open. Close it, then run the installer again.' }
 New-Item -ItemType Directory -Force -Path $Dest | Out-Null
 Get-ChildItem $Dest -Exclude 'uninstall.ps1' | Remove-Item -Recurse -Force -ErrorAction SilentlyContinue
 Copy-Item -Recurse -Force (Join-Path $Source '*') $Dest
@@ -106,8 +113,17 @@ Copy-Item -Force (Join-Path $Here 'uninstall.ps1') $Dest
 Copy-Item -Force (Join-Path $Here 'assets\icon.ico') $Dest
 Say "Installed to $Dest"
 
-# 3. Shortcuts. "launch" starts the server in the background if needed and
-#    opens the app window; WindowStyle 7 keeps the brief console minimised.
+# The window is its own program: it needs to be told how to start the server.
+$HasWindow = $false
+if (Test-Path $WindowExe) {
+  [IO.File]::WriteAllLines((Join-Path $Dest 'window\window.cfg'), [string[]]@("program=$Node", "arguments=`"$Dest\server.js`" launch --no-window"))
+  $HasWindow = (Start-Process -FilePath $WindowExe -ArgumentList '--check' -Wait -PassThru).ExitCode -eq 0
+  if (-not $HasWindow) { Say 'Notes will open in a browser: install the "Microsoft Edge WebView2 Runtime" for its own window.' }
+}
+
+# 3. Shortcuts. The Start menu opens Notes' own window, which starts the server
+#    if needed. Otherwise "launch" does both; WindowStyle 7 keeps its brief
+#    console minimised.
 $shell = New-Object -ComObject WScript.Shell
 function Make-Shortcut($path, $arguments) {
   $lnk = $shell.CreateShortcut($path)
@@ -119,7 +135,18 @@ function Make-Shortcut($path, $arguments) {
   $lnk.Description = 'Git-backed Markdown notes'
   $lnk.Save()
 }
-Make-Shortcut $StartMenu 'launch'
+if ($HasWindow) {
+  $lnk = $shell.CreateShortcut($StartMenu)
+  $lnk.TargetPath = $WindowExe
+  $lnk.Arguments = ''
+  $lnk.WorkingDirectory = Split-Path -Parent $WindowExe
+  $lnk.IconLocation = "$Dest\icon.ico"
+  $lnk.WindowStyle = 1
+  $lnk.Description = 'Git-backed Markdown notes'
+  $lnk.Save()
+} else {
+  Make-Shortcut $StartMenu 'launch'
+}
 Say 'Added "Notes" to the Start menu (right-click it to pin to the taskbar).'
 # Installed from the source folder: one desktop shortcut that pulls, builds,
 # installs and launches the newest version.

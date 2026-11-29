@@ -121,9 +121,10 @@ say "git:     $(command -v git)"
 
 # --- Copy the app (stopping a running copy first; it syncs before exiting) ---------
 
-# An open Notes window (Linux) closes now and reopens with the new version.
-if [ "$OS" != "Darwin" ] && command -v pkill >/dev/null 2>&1; then
-  pkill -TERM -f "$PREFIX/notes-window.py" >/dev/null 2>&1 && sleep 1 || true
+# An open Notes window closes now (it saves first) and reopens with the new version.
+if command -v pkill >/dev/null 2>&1; then
+  if [ "$OS" = "Darwin" ]; then WINDOW="$HOME/Applications/Notes.app/Contents/MacOS/NotesWindow"; else WINDOW="$PREFIX/notes-window.py"; fi
+  pkill -TERM -f "$WINDOW" >/dev/null 2>&1 && sleep 2 || true
 fi
 if [ -f "$PREFIX/server.js" ]; then
   "$NODE" "$PREFIX/server.js" stop >/dev/null 2>&1 || true
@@ -142,7 +143,7 @@ if [ -f "$PREFIX/server.js" ]; then
   fi
 fi
 mkdir -p "$PREFIX"
-rm -rf "${PREFIX:?}/web" "$PREFIX/server.js" "$PREFIX/server.js.map" "$PREFIX/notes-window.py"
+rm -rf "${PREFIX:?}/web" "${PREFIX:?}/window" "$PREFIX/server.js" "$PREFIX/server.js.map" "$PREFIX/notes-window.py" "$PREFIX/NotesWindow.swift"
 cp -R "$SRC/." "$PREFIX/"
 # From a source checkout, dist/ also holds source maps; releases leave them out.
 [ -z "$REPO" ] || find "$PREFIX" -name '*.map' -type f -delete
@@ -254,11 +255,22 @@ EOF
     APP="$HOME/Applications/Notes.app"
     rm -rf "$APP"
     mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
-    cat > "$APP/Contents/MacOS/Notes" <<EOF
+    # Notes' own app, compiled here; without a Swift compiler, a launcher that
+    # opens a browser instead.
+    EXECUTABLE=NotesWindow
+    UI_ELEMENT=""
+    say "Building the Notes app (takes a moment)."
+    if ! { command -v xcrun >/dev/null 2>&1 && xcrun swiftc -O -o "$APP/Contents/MacOS/NotesWindow" "$PREFIX/NotesWindow.swift"; }; then
+      say "Couldn't build it, so Notes will open in a browser. Run: xcode-select --install   then install again."
+      rm -f "$APP/Contents/MacOS/NotesWindow"
+      EXECUTABLE=Notes
+      UI_ELEMENT="<key>LSUIElement</key><true/>"
+      cat > "$APP/Contents/MacOS/Notes" <<EOF
 #!/bin/sh
 exec "$NODE" "$PREFIX/server.js" launch
 EOF
-    chmod +x "$APP/Contents/MacOS/Notes"
+      chmod +x "$APP/Contents/MacOS/Notes"
+    fi
     if command -v iconutil >/dev/null 2>&1 && command -v sips >/dev/null 2>&1; then
       SET="$(mktemp -d)/Notes.iconset"
       mkdir -p "$SET"
@@ -275,12 +287,17 @@ EOF
   <key>CFBundleName</key><string>Notes</string>
   <key>CFBundleDisplayName</key><string>Notes</string>
   <key>CFBundleIdentifier</key><string>nz.notes-app.launcher</string>
-  <key>CFBundleExecutable</key><string>Notes</string>
+  <key>CFBundleExecutable</key><string>$EXECUTABLE</string>
   <key>CFBundleIconFile</key><string>Notes</string>
   <key>CFBundlePackageType</key><string>APPL</string>
-  <key>LSUIElement</key><true/>
+  $UI_ELEMENT
+  <key>NSHighResolutionCapable</key><true/>
+  <key>NSAppTransportSecurity</key><dict><key>NSAllowsLocalNetworking</key><true/></dict>
+  <key>NotesNode</key><string>$NODE</string>
+  <key>NotesServer</key><string>$PREFIX/server.js</string>
 </dict></plist>
 EOF
+    command -v codesign >/dev/null 2>&1 && codesign --force --sign - "$APP" >/dev/null 2>&1 || true
     say "Added Notes to ~/Applications (drag it to the Dock)."
   fi
 else

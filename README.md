@@ -53,6 +53,8 @@ Build the package (`npm install && npm run package` → `release/notes-app-<vers
 
 ### Windows
 
+Notes opens in its own window with its own taskbar button, not in a browser. To pin it, right-click that button (or **Notes** in the Start menu) and choose *Pin to taskbar*; if you pinned an older version, unpin it first. The window uses the WebView2 Runtime that comes with Windows (without it, Notes opens in a browser). Links to other sites open in your browser, Ctrl+W closes the window and F5 reloads it. Its layout and appearance settings are separate from any browser's.
+
 Double-click **Install Notes (Windows).cmd**. If Windows warns about an unknown publisher, choose *More info → Run anyway*.
 
 The installer offers to install Node.js and Git with winget if they're missing. Then it adds **Notes** to the Start menu, keeps sync running in the background from login, and registers an uninstaller under *Settings → Apps*. It installs for your user only, with no admin rights. Options: `-NoStartup`, `-NoLaunch`.
@@ -63,7 +65,7 @@ When Notes opens, paste the repository URL and click **Test connection**. With a
 
 Build it on a Windows PC (`npm install && npm run exe` → `release\Notes.exe`, about 84 MB), then put it in any folder (or on a USB stick) and double-click it. It's a single file with everything built in, including Node.js; only **Git for Windows** has to be installed for syncing (`winget install Git.Git`). Windows may show *Windows protected your PC* the first time, because the file isn't signed: choose *More info → Run anyway*.
 
-The first double-click starts Notes in the background and opens its window; later double-clicks just open the window. Settings and the search index are kept in a `Notes-data` folder next to the exe, so moving the folder moves everything (if that folder can't be written, the normal per-user folders are used). The notes themselves live wherever you choose during setup. To stop Notes, run `Notes.exe stop` (or sign out). It doesn't start at login by itself: for that, put a shortcut to it in `shell:startup` with the argument `--no-window`.
+The window can be pinned to the taskbar (it's unpacked into `Notes-data`, so pin it again if you move the folder). The first double-click starts Notes in the background and opens its window; later double-clicks just open the window. Settings and the search index are kept in a `Notes-data` folder next to the exe, so moving the folder moves everything (if that folder can't be written, the normal per-user folders are used). The notes themselves live wherever you choose during setup. To stop Notes, run `Notes.exe stop` (or sign out). It doesn't start at login by itself: for that, put a shortcut to it in `shell:startup` with the argument `--no-window`.
 
 Use either the installer or the portable exe on one PC, not both: both use port 4747.
 
@@ -74,6 +76,8 @@ Use either the installer or the portable exe on one PC, not both: both use port 
 ```
 
 Adds Notes to your applications (macOS: `~/Applications/Notes.app`; Linux: the app menu) and runs sync in the background from login (a LaunchAgent on macOS, a systemd user service on Linux). It needs git (`xcode-select --install` on a Mac). If Node.js 22.13+ is missing, the installer offers to download a private, checksum-verified copy.
+
+**macOS app:** Notes.app is its own app with its own Dock icon (right-click it → *Options → Keep in Dock*). The installer compiles it with Apple's command line tools, the same ones that provide git; if that fails, Notes opens in a browser instead.
 
 **Linux window:** Notes opens in its own window, not in a web browser. It uses the system's GTK and WebKitGTK (`python3-gi`, `gir1.2-gtk-3.0`, `gir1.2-webkit2-4.1` on Ubuntu 22.04 or newer); the installer offers to install them with `sudo apt`. Links to other sites open in your browser. Ctrl+Q or Ctrl+W closes the window (sync carries on in the background), and F5 reloads it. Without those packages, Notes opens in a browser instead. The window keeps its own layout and appearance settings, separate from any browser's.
 
@@ -196,7 +200,7 @@ npm run release            # bump the version, package + exe + test:exe, then co
 
 It refuses to start with uncommitted changes, so every release matches a commit.
 
-`npm run exe` uses Node's [single executable applications](https://nodejs.org/api/single-executable-applications.html) feature: it bundles the server as CommonJS, embeds `dist/web/` as assets, injects both into a copy of the running `node` binary with `postject`, sets the icon and version with `rcedit`, and marks the exe as a windowed app so no console opens (`--console` keeps one, for debugging). A Windows exe has to be built on Windows (macOS/Linux builds a `release/notes` for that OS). `npm run test:exe` then runs the built exe through launch → setup → new note → sync → stop, using port 4799 and a temp folder.
+`npm run exe` uses Node's [single executable applications](https://nodejs.org/api/single-executable-applications.html) feature: it bundles the server as CommonJS, embeds `dist/web/` as assets, injects both into a copy of the running `node` binary with `postject`, sets the icon and version with `rcedit`, and marks the exe as a windowed app so no console opens (`--console` keeps one, for debugging). A Windows exe has to be built on Windows (macOS/Linux builds a `release/notes` for that OS). On Windows the build also compiles the app window (`scripts/build-window.mjs`: the C# compiler in Windows, plus Microsoft's WebView2 SDK from nuget.org, downloaded once); `npm run test:window` tests it. `npm run test:exe` then runs the built exe through launch → setup → new note → sync → stop, using port 4799 and a temp folder.
 
 There is no CI: builds and tests are run by hand. Before a change is done, run `npm run typecheck`, `npm test` and (for UI changes) `npm run test:ui`; after touching the exe or installers, also build and try them on the OS concerned (`npm run exe && npm run test:exe`, or install → launch → uninstall).
 

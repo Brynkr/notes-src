@@ -4,6 +4,7 @@ import * as esbuild from "esbuild";
 import { createHash } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
+import { buildWindow } from "./build-window.mjs";
 
 const watch = process.argv.includes("--watch");
 fs.rmSync("dist", { recursive: true, force: true });
@@ -11,6 +12,17 @@ fs.mkdirSync("dist/web", { recursive: true });
 fs.cpSync("web/static", "dist/web", { recursive: true });
 // The Linux app window, beside server.js.
 fs.copyFileSync("desktop/notes-window.py", "dist/notes-window.py");
+// The macOS app, compiled on the Mac by the installer.
+fs.copyFileSync("desktop/macos/NotesWindow.swift", "dist/NotesWindow.swift");
+// The Windows app window (dist/window/); it can only be built on Windows.
+if (process.platform === "win32") {
+  try {
+    await buildWindow();
+  } catch (err) {
+    fs.rmSync("dist/window", { recursive: true, force: true });
+    console.warn(`  The Notes window wasn't built (${err.message}). Notes will open in a browser instead.`);
+  }
+}
 
 const server = {
   entryPoints: ["server/main.ts"],

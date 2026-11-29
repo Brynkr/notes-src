@@ -49,6 +49,12 @@ const walk = (dir, rel = "") => {
   }
 };
 walk(path.join("dist", "web"));
+// The Windows app window, unpacked beside the settings when the exe runs.
+if (WIN) {
+  const dir = path.join("dist", "window");
+  if (!fs.existsSync(path.join(dir, "Notes.exe"))) throw new Error("dist/window wasn't built (see the warning above).");
+  for (const name of fs.readdirSync(dir)) assets[`window/${name}`] = path.join(dir, name);
+}
 const blob = path.join(work, "sea-prep.blob");
 fs.writeFileSync(
   path.join(work, "sea-config.json"),

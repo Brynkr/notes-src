@@ -5,6 +5,13 @@ $ErrorActionPreference = 'Continue'
 $Dest = Join-Path $env:LOCALAPPDATA 'Programs\notes-app'
 $node = Get-Command node -ErrorAction SilentlyContinue
 
+# Close the Notes window if it's open (it saves first).
+$window = Join-Path $Dest 'window\Notes.exe'
+Get-Process -Name Notes -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq $window } | ForEach-Object {
+  [void]$_.CloseMainWindow()
+  if (-not $_.WaitForExit(10000)) { Write-Warning 'The Notes window is still open. Close it.' }
+}
+
 if ($node -and (Test-Path (Join-Path $Dest 'server.js'))) {
   $old = Join-Path $Dest 'server.js'
   & $node.Source $old stop | Out-Null
