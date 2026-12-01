@@ -2,7 +2,7 @@
 // pop-out panel: themes first, then fonts, text, layout and editor options.
 // Every change applies immediately and is remembered on this device.
 
-import { CURSORS, FONTS, HOVERS, type HoverLevel, type Appearance, type CursorStyle, type AppearanceStore, type EditorFont } from "../appearance/prefs.ts";
+import { cleanFontName, CURSORS, FONTS, HOVERS, type HoverLevel, type Appearance, type CursorStyle, type AppearanceStore, type EditorFont } from "../appearance/prefs.ts";
 import { SYNTAX_PALETTES, syntaxColors, SYSTEM_THEME, THEMES, type SyntaxPalette, type Theme } from "../appearance/themes.ts";
 import { h, icons, isMac, modKey } from "./dom.ts";
 
@@ -222,6 +222,34 @@ export class AppearancePanel {
         ),
       ),
       this.section(
+        "Text styling",
+        this.slider("Heading size", a.headingScale, 0, 2, 0.1, (v) => `${Math.round(v * 100)}%`, (v) => this.store.set({ headingScale: v }), "--h-scale"),
+        this.segmented("Heading weight", a.headingWeight, [
+          { value: "500", label: "Medium" },
+          { value: "600", label: "Semi" },
+          { value: "700", label: "Bold" },
+          { value: "800", label: "Heavy" },
+        ], (v) => this.store.set({ headingWeight: v })),
+        this.segmented("Text weight", a.textWeight, [
+          { value: "300", label: "Light" },
+          { value: "400", label: "Regular" },
+          { value: "500", label: "Medium" },
+        ], (v) => this.store.set({ textWeight: v })),
+        this.segmented("Bold text", a.boldWeight, [
+          { value: "600", label: "Semi" },
+          { value: "700", label: "Bold" },
+          { value: "800", label: "Heavy" },
+        ], (v) => this.store.set({ boldWeight: v })),
+        this.slider("Letter spacing", a.letterSpacing, -0.02, 0.08, 0.005, (v) => (v === 0 ? "Normal" : `${v > 0 ? "+" : ""}${(v * 100).toFixed(1)}%`), (v) => this.store.set({ letterSpacing: v }), "--letter-spacing", "em"),
+        this.slider("Inline code size", a.codeScale, 0.75, 1.1, 0.05, (v) => `${Math.round(v * 100)}%`, (v) => this.store.set({ codeScale: v }), "--code-scale"),
+        this.switchRow("Shade inline code", a.codeBackground, (v) => this.store.set({ codeBackground: v })),
+        this.switchRow("Quotes in italics", a.italicQuotes, (v) => this.store.set({ italicQuotes: v })),
+        this.switchRow("Underline links", a.linkUnderline, (v) => this.store.set({ linkUnderline: v })),
+        this.fontField("Your own note font", a.customFont, "e.g. Iowan Old Style", (v) => this.store.set({ customFont: v })),
+        this.fontField("Your own code font", a.customMono, "e.g. JetBrains Mono", (v) => this.store.set({ customMono: v })),
+        h("p", { class: "ap-hint" }, "A font installed on this device, by name. Leave empty to use the choices above."),
+      ),
+      this.section(
         "Layout",
         this.segmented("Borders", a.borders, [
           { value: "none", label: "None" },
@@ -339,6 +367,46 @@ export class AppearancePanel {
         ),
       ),
     );
+  }
+
+  /**
+   * A range slider with its value shown. While dragging it previews through its
+   * CSS variable (`cssVar`, `unit`); it's saved on release (saving redraws the panel).
+   */
+  private slider(label: string, value: number, min: number, max: number, step: number, show: (v: number) => string, set: (v: number) => void, cssVar: string, unit = ""): HTMLElement {
+    const out = h("span", { class: "ap-slider-value" }, show(value));
+    const input = h("input", {
+      type: "range",
+      class: "ap-slider",
+      min: String(min),
+      max: String(max),
+      step: String(step),
+      value: String(value),
+      "aria-label": label,
+      oninput: () => {
+        const v = Number(input.value);
+        out.textContent = show(v);
+        document.documentElement.style.setProperty(cssVar, `${v}${unit}`);
+      },
+      onchange: () => set(Number(input.value)),
+    }) as HTMLInputElement;
+    return h("div", { class: "ap-row" }, h("span", { class: "ap-label" }, label), h("div", { class: "ap-slider-wrap" }, input, out));
+  }
+
+  /** A font name; applied when the field is left or Enter is pressed. */
+  private fontField(label: string, value: string, placeholder: string, set: (v: string) => void): HTMLElement {
+    const input = h("input", {
+      class: "text-input ap-font-input",
+      value,
+      placeholder,
+      spellcheck: "false",
+      "aria-label": label,
+      onchange: () => set(cleanFontName(input.value)),
+      onkeydown: (e: KeyboardEvent) => {
+        if (e.key === "Enter") set(cleanFontName(input.value));
+      },
+    }) as HTMLInputElement;
+    return h("label", { class: "ap-row" }, h("span", { class: "ap-label" }, label), input);
   }
 
   private switchRow(label: string, on: boolean, set: (v: boolean) => void): HTMLElement {

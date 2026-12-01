@@ -13,6 +13,9 @@ export const FONTS = {
 } as const;
 export type EditorFont = keyof typeof FONTS;
 
+/** The code font when no custom one is set (matches --mono in style.css). */
+const MONO_STACK = 'ui-monospace, "Cascadia Code", "SF Mono", Menlo, Consolas, monospace';
+
 export const LINE_HEIGHTS = { compact: 1.45, normal: 1.65, relaxed: 1.9 } as const;
 export const WIDTHS = { narrow: "60ch", normal: "74ch", wide: "96ch", full: "none" } as const;
 export const RADII = {
@@ -29,6 +32,18 @@ export type CursorStyle = keyof typeof CURSORS;
 /** How strongly a pane you haven't selected lights up its buttons under the pointer. */
 export const HOVERS = { off: "Off", mild: "Mild", normal: "Normal", strong: "Strong" } as const;
 export type HoverLevel = keyof typeof HOVERS;
+
+/** Fine-grained text styling (Appearance → Text styling). */
+export const HEADING_WEIGHTS = ["500", "600", "700", "800"] as const;
+export const BOLD_WEIGHTS = ["600", "700", "800"] as const;
+export const TEXT_WEIGHTS = ["300", "400", "500"] as const;
+
+/** A font name typed by the owner, safe to put in a CSS font-family list ("" if not). */
+export function cleanFontName(name: unknown): string {
+  if (typeof name !== "string") return "";
+  const n = name.trim();
+  return /^[\p{L}\p{N} ._-]{1,60}$/u.test(n) ? n : "";
+}
 
 export interface Appearance {
   theme: string;
@@ -63,6 +78,25 @@ export interface Appearance {
   minimap: boolean;
   /** Text zoom for notes, 0.7–2. */
   zoom: number;
+  /** Heading size: 0 = as big as body text, 1 = normal, up to 2. */
+  headingScale: number;
+  headingWeight: (typeof HEADING_WEIGHTS)[number];
+  boldWeight: (typeof BOLD_WEIGHTS)[number];
+  textWeight: (typeof TEXT_WEIGHTS)[number];
+  /** Extra space between letters, in em (-0.02 to 0.08). */
+  letterSpacing: number;
+  /** Inline code size relative to the text (0.75–1.1). */
+  codeScale: number;
+  /** Shaded background behind inline code. */
+  codeBackground: boolean;
+  /** Block quotes in italics. */
+  italicQuotes: boolean;
+  /** Links and wiki links underlined. */
+  linkUnderline: boolean;
+  /** A font installed on this device, by name; used for notes instead of the choice above when set. */
+  customFont: string;
+  /** Same for code (IDE mode, code blocks). */
+  customMono: string;
   /** Performance mode: drop the heavier extras (see EditorPrefs.performance, [data-perf] in style.css). */
   performance: boolean;
 }
@@ -91,6 +125,17 @@ export const DEFAULTS: Appearance = {
   tints: true,
   minimap: true,
   zoom: 1,
+  headingScale: 1,
+  headingWeight: "700",
+  boldWeight: "700",
+  textWeight: "400",
+  letterSpacing: 0,
+  codeScale: 0.9,
+  codeBackground: true,
+  italicQuotes: true,
+  linkUnderline: true,
+  customFont: "",
+  customMono: "",
   performance: false,
 };
 
@@ -100,6 +145,10 @@ const KEY = "notes-app:appearance:v1";
 
 function oneOf<T extends string>(v: unknown, allowed: readonly T[], fallback: T): T {
   return allowed.includes(v as T) ? (v as T) : fallback;
+}
+
+function num(v: unknown, min: number, max: number, fallback: number): number {
+  return typeof v === "number" && Number.isFinite(v) ? Math.round(Math.min(max, Math.max(min, v)) * 1000) / 1000 : fallback;
 }
 
 export function clampZoom(z: number): number {
@@ -133,6 +182,17 @@ export function validate(raw: unknown): Appearance {
     tints: typeof r.tints === "boolean" ? r.tints : d.tints,
     minimap: typeof r.minimap === "boolean" ? r.minimap : d.minimap,
     zoom: typeof r.zoom === "number" && Number.isFinite(r.zoom) ? clampZoom(r.zoom) : d.zoom,
+    headingScale: num(r.headingScale, 0, 2, d.headingScale),
+    headingWeight: oneOf(r.headingWeight, HEADING_WEIGHTS, d.headingWeight),
+    boldWeight: oneOf(r.boldWeight, BOLD_WEIGHTS, d.boldWeight),
+    textWeight: oneOf(r.textWeight, TEXT_WEIGHTS, d.textWeight),
+    letterSpacing: num(r.letterSpacing, -0.02, 0.08, d.letterSpacing),
+    codeScale: num(r.codeScale, 0.75, 1.1, d.codeScale),
+    codeBackground: typeof r.codeBackground === "boolean" ? r.codeBackground : d.codeBackground,
+    italicQuotes: typeof r.italicQuotes === "boolean" ? r.italicQuotes : d.italicQuotes,
+    linkUnderline: typeof r.linkUnderline === "boolean" ? r.linkUnderline : d.linkUnderline,
+    customFont: cleanFontName(r.customFont),
+    customMono: cleanFontName(r.customMono),
     performance: typeof r.performance === "boolean" ? r.performance : d.performance,
   };
 }
@@ -212,7 +272,16 @@ export class AppearanceStore {
       "--bad": c.bad,
       "--warn-bg": c.warnBg,
       "--shadow": t.dark ? "0 8px 30px rgba(0, 0, 0, 0.5)" : "0 6px 24px rgba(30, 25, 15, 0.14)",
-      "--editor-font": FONTS[a.editorFont].stack,
+      "--editor-font": a.customFont ? `"${a.customFont}", ${FONTS[a.editorFont].stack}` : FONTS[a.editorFont].stack,
+      "--mono": a.customMono ? `"${a.customMono}", ${MONO_STACK}` : MONO_STACK,
+      "--h-scale": String(a.headingScale),
+      "--h-weight": a.headingWeight,
+      "--b-weight": a.boldWeight,
+      "--text-weight": a.textWeight,
+      "--letter-spacing": `${a.letterSpacing}em`,
+      "--code-scale": String(a.codeScale),
+      "--quote-style": a.italicQuotes ? "italic" : "normal",
+      "--link-deco": a.linkUnderline ? "underline" : "none",
       "--ui-font": a.uiFont === "editor" ? FONTS[a.editorFont].stack : FONTS.sans.stack,
       "--editor-lh": String(LINE_HEIGHTS[a.lineHeight]),
       "--editor-width": WIDTHS[a.width],
@@ -222,6 +291,8 @@ export class AppearanceStore {
       "--r-lg": RADII[a.corners][2],
     };
     for (const [k, v] of Object.entries(vars)) root.style.setProperty(k, v);
+    if (a.codeBackground) root.style.removeProperty("--code-bg");
+    else root.style.setProperty("--code-bg", "transparent");
     // Unset for "Match theme": the highlight styles then fall back to theme colours.
     const syntax = syntaxColors(t, a.syntax);
     for (const role of SYNTAX_ROLES) {

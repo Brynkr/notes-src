@@ -26,17 +26,18 @@ const fromOtherPane = Annotation.define<boolean>();
 
 const heading = syn("heading", "inherit");
 const markdownHighlight = HighlightStyle.define([
-  { tag: t.heading1, color: heading, fontSize: "1.55em", fontWeight: "700", lineHeight: "1.3" },
-  { tag: t.heading2, color: heading, fontSize: "1.3em", fontWeight: "700" },
-  { tag: t.heading3, color: heading, fontSize: "1.12em", fontWeight: "700" },
-  { tag: [t.heading4, t.heading5, t.heading6], color: heading, fontWeight: "700" },
-  { tag: t.strong, color: syn("strong", "inherit"), fontWeight: "700" },
+  // Sizes and weights follow Appearance → Text styling (CSS variables from prefs.ts).
+  { tag: t.heading1, color: heading, fontSize: "calc(1em + 0.55em * var(--h-scale, 1))", fontWeight: "var(--h-weight, 700)", lineHeight: "1.3" },
+  { tag: t.heading2, color: heading, fontSize: "calc(1em + 0.3em * var(--h-scale, 1))", fontWeight: "var(--h-weight, 700)" },
+  { tag: t.heading3, color: heading, fontSize: "calc(1em + 0.12em * var(--h-scale, 1))", fontWeight: "var(--h-weight, 700)" },
+  { tag: [t.heading4, t.heading5, t.heading6], color: heading, fontWeight: "var(--h-weight, 700)" },
+  { tag: t.strong, color: syn("strong", "inherit"), fontWeight: "var(--b-weight, 700)" },
   { tag: t.emphasis, color: syn("emphasis", "inherit"), fontStyle: "italic" },
   { tag: t.strikethrough, textDecoration: "line-through" },
   { tag: t.link, color: syn("link", "var(--accent)") },
-  { tag: t.url, color: syn("url", "var(--muted)"), textDecoration: "underline" },
-  { tag: t.monospace, color: syn("code", "inherit"), fontFamily: "var(--mono)", fontSize: "0.9em", backgroundColor: "var(--code-bg)", borderRadius: "3px" },
-  { tag: t.quote, color: syn("quote", "var(--muted)"), fontStyle: "italic" },
+  { tag: t.url, color: syn("url", "var(--muted)"), textDecoration: "var(--link-deco, underline)" },
+  { tag: t.monospace, color: syn("code", "inherit"), fontFamily: "var(--mono)", fontSize: "calc(1em * var(--code-scale, 0.9))", backgroundColor: "var(--code-bg)", borderRadius: "3px" },
+  { tag: t.quote, color: syn("quote", "var(--muted)"), fontStyle: "var(--quote-style, italic)" },
   { tag: [t.processingInstruction, t.contentSeparator, t.meta], color: syn("meta", "var(--faint)") },
   { tag: [t.keyword, t.atom, t.bool], color: syn("keyword", "var(--accent)") },
   { tag: [t.string, t.number], color: syn("string", "var(--string)") },
@@ -45,7 +46,7 @@ const markdownHighlight = HighlightStyle.define([
 
 const theme = EditorView.theme({
   "&": { height: "100%", backgroundColor: "transparent", color: "var(--ink)" },
-  ".cm-scroller": { fontFamily: "var(--editor-font)", lineHeight: "var(--editor-lh)", overflow: "auto" },
+  ".cm-scroller": { fontFamily: "var(--editor-font)", lineHeight: "var(--editor-lh)", overflow: "auto", fontWeight: "var(--text-weight, 400)", letterSpacing: "var(--letter-spacing, 0)" },
   ".cm-content": { maxWidth: "var(--editor-width)", margin: "0 auto", padding: "var(--editor-pad) var(--editor-pad) 40vh", caretColor: "var(--accent)" },
   ".cm-gutters": { backgroundColor: "transparent", border: "none", color: "var(--faint)", fontFamily: "var(--ui-font)", fontSize: "0.72em" },
   ".cm-lineNumbers .cm-gutterElement": { padding: "0 6px 0 14px", minWidth: "3ch" },
@@ -61,7 +62,7 @@ const theme = EditorView.theme({
   ".cm-textfield, .cm-button": { fontFamily: "var(--ui-font)" },
   ".cm-task": { display: "inline-block", verticalAlign: "-2px", marginRight: "1px" },
   ".cm-task-box": { width: "15px", height: "15px", margin: "0", accentColor: "var(--accent)", cursor: "pointer" },
-  ".cm-wikilink": { color: syn("link", "var(--accent)"), textDecoration: "underline", textDecorationColor: "var(--accent-soft)", textUnderlineOffset: "3px" },
+  ".cm-wikilink": { color: syn("link", "var(--accent)"), textDecoration: "var(--link-deco, underline)", textDecorationColor: "var(--accent-soft)", textUnderlineOffset: "3px" },
   ".cm-wikilink-missing": { color: "var(--muted)", textDecorationStyle: "dashed", textDecorationColor: "var(--faint)" },
   ".cm-tooltip.cm-tooltip-autocomplete": {
     border: "1px solid var(--line)",
@@ -80,7 +81,7 @@ const theme = EditorView.theme({
 
 /** Code files (IDE mode): monospace, full width, no wrapping, always line numbers. */
 const codeTheme = EditorView.theme({
-  ".cm-scroller": { fontFamily: "var(--mono)", fontSize: "0.88em", lineHeight: "1.55" },
+  ".cm-scroller": { fontFamily: "var(--mono)", fontSize: "0.88em", lineHeight: "1.55", fontWeight: "400", letterSpacing: "0" },
   ".cm-content": { maxWidth: "none", margin: "0", padding: "12px 16px 40vh 8px" },
 });
 

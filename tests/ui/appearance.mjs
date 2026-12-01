@@ -43,6 +43,15 @@ const step = async (name, fn) => {
 };
 const css = (sel, prop) => page.$eval(sel, (e, p) => getComputedStyle(e).getPropertyValue(p), prop);
 const rootVar = (v) => page.evaluate((n) => getComputedStyle(document.documentElement).getPropertyValue(n).trim(), v);
+const waitFor = async (fn, what, ms = 10_000) => {
+  const t0 = Date.now();
+  for (;;) {
+    const v = await fn();
+    if (v) return v;
+    if (Date.now() - t0 > ms) throw new Error(`timed out waiting for ${what}`);
+    await new Promise((r) => setTimeout(r, 50));
+  }
+};
 const openPanel = async () => {
   if (!(await page.$(".appearance-panel:not([hidden])"))) await page.click(".appearance-btn");
   await page.waitForSelector(".appearance-panel:not([hidden])");
@@ -57,7 +66,7 @@ try {
     assert.equal(await page.$eval(".zoom-value", (e) => e.textContent), "100%");
     await openPanel();
     const sections = await page.$$eval(".ap-section h3", (els) => els.map((e) => e.textContent));
-    assert.deepEqual(sections, ["Theme", "Font", "Syntax colours", "Text", "Layout", "Editor"], "themes first, fonts next");
+    assert.deepEqual(sections, ["Theme", "Font", "Syntax colours", "Text", "Text styling", "Layout", "Editor"], "themes first, fonts next");
     assert.equal((await page.$$(".ap-theme")).length, 32);
     await page.screenshot({ path: path.join(SHOTS, "20-appearance-panel.png") });
   });
@@ -227,6 +236,56 @@ try {
     assert.equal(await headingColour(), plain);
     assert.equal(await rootVar("--syn-heading"), "");
     await page.keyboard.press("Escape");
+  });
+
+  await step("text styling: heading size and weight, text weight, letter spacing, links, own font", async () => {
+    await openPanel();
+    const headingLeaf = (prop) =>
+      page.$eval(".cm-content .cm-line", (line, p) => {
+        const leaf = [...line.querySelectorAll("span")].filter((s) => !s.children.length).at(-1);
+        return getComputedStyle(leaf).getPropertyValue(p);
+      }, prop);
+    const bodySize = parseFloat(await css(".cm-content", "font-size"));
+    const before = parseFloat(await headingLeaf("font-size"));
+    // Drag the heading-size slider to the left end (as big as the text), then release.
+    const setSlider = (label, value) =>
+      page.$eval(`.ap-slider[aria-label="${label}"]`, (e, v) => {
+        e.value = String(v);
+        e.dispatchEvent(new Event("input", { bubbles: true }));
+        e.dispatchEvent(new Event("change", { bubbles: true }));
+      }, value);
+    await setSlider("Heading size", 0);
+    await waitFor(async () => Math.abs(parseFloat(await headingLeaf("font-size")) - bodySize) < 0.5, "heading as big as the text");
+    assert.ok(before > bodySize * 1.3, `heading was bigger (${before} vs ${bodySize})`);
+    const clickSeg = (label, text) =>
+      page.$$eval(`.segmented[aria-label="${label}"] button`, (els, t) => els.find((b) => b.textContent === t).click(), text);
+    await clickSeg("Heading weight", "Heavy");
+    await waitFor(async () => (await headingLeaf("font-weight")) === "800", "heavy heading");
+    await clickSeg("Text weight", "Light");
+    await waitFor(async () => (await css(".cm-scroller", "font-weight")) === "300", "light text");
+    await setSlider("Letter spacing", 0.05);
+    await waitFor(async () => (await rootVar("--letter-spacing")) === "0.05em", "letter spacing");
+    await page.$$eval(".ap-toggle", (els) => els.find((l) => l.textContent.includes("Underline links")).querySelector("input").click());
+    await waitFor(async () => (await rootVar("--link-deco")) === "none", "links not underlined");
+    await page.$eval('.ap-font-input[aria-label="Your own note font"]', (e) => {
+      e.value = "DejaVu Sans";
+      e.dispatchEvent(new Event("change", { bubbles: true }));
+    });
+    await waitFor(async () => (await rootVar("--editor-font")).startsWith('"DejaVu Sans"'), "own font first in the list");
+    await page.$eval('.ap-font-input[aria-label="Your own note font"]', (e) => {
+      e.value = "x; } body { display: none";
+      e.dispatchEvent(new Event("change", { bubbles: true }));
+    });
+    await waitFor(async () => !(await rootVar("--editor-font")).includes("display"), "unsafe font name ignored");
+    await page.screenshot({ path: path.join(SHOTS, "48-text-styling.png") });
+    // Back to defaults for the following steps.
+    await page.evaluate(() => {
+      const a = JSON.parse(localStorage.getItem("notes-app:appearance:v1"));
+      for (const k of ["headingScale", "headingWeight", "textWeight", "letterSpacing", "linkUnderline", "customFont"]) delete a[k];
+      localStorage.setItem("notes-app:appearance:v1", JSON.stringify(a));
+    });
+    await page.reload({ waitUntil: "domcontentloaded" });
+    await page.waitForSelector(".pane .cm-content");
   });
 
   await step("hover highlight: off by default; mild, normal and strong", async () => {
