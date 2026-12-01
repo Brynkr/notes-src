@@ -71,7 +71,11 @@ class NotesWindow(Gtk.Application):
             context.set_spell_checking_languages(list(dict.fromkeys(languages)))
             context.set_spell_checking_enabled(True)
 
-        self.view = WebKit2.WebView.new_with_context(context)
+        # The page asks for native things by name (IDE -> Add folder): "pickFolder:<id>".
+        content = WebKit2.UserContentManager()
+        content.register_script_message_handler("notes")
+        content.connect("script-message-received::notes", self.on_message)
+        self.view = WebKit2.WebView(web_context=context, user_content_manager=content)
         self.view.get_settings().set_javascript_can_access_clipboard(True)
         self.view.connect("decide-policy", self.on_decide_policy)
         self.view.connect("create", self.on_create)
@@ -118,6 +122,27 @@ class NotesWindow(Gtk.Application):
     def on_create(self, _view, action):
         self.open_outside(action.get_request().get_uri())
         return None  # no second window
+
+    # --- messages from the page ---------------------------------------------------
+
+    def on_message(self, _content, result):
+        try:
+            value = result.get_js_value()
+            message = value.to_string() if value.is_string() else ""
+        except (AttributeError, GLib.Error):
+            return
+        if not message.startswith("pickFolder:") or origin(self.view.get_uri() or "") != origin(self.url):
+            return
+        request = "".join(ch for ch in message[len("pickFolder:"):] if ch.isalnum())[:32]
+        dialog = Gtk.FileChooserNative.new("Choose a project folder to show in Notes", self.window, Gtk.FileChooserAction.SELECT_FOLDER, "Add folder", "Cancel")
+        dialog.set_create_folders(True)
+        picked = dialog.get_filename() if dialog.run() == Gtk.ResponseType.ACCEPT else None
+        dialog.destroy()
+        script = f"window.__notesNative && window.__notesNative.reply({json.dumps(request)}, {json.dumps(picked)})"
+        if hasattr(self.view, "evaluate_javascript"):
+            self.view.evaluate_javascript(script, -1, None, None, None, None, None)
+        else:
+            self.view.run_javascript(script, None, None, None)
 
     # --- keys and closing --------------------------------------------------------
 

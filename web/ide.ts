@@ -2,3 +2,5 @@
 // web/main.ts imports this the first time IDE mode is switched on.
 export { Explorer } from "./ui/explorer.ts";
 export { DiffDialog } from "./ui/diffview.ts";
+export { FolderPicker } from "./ui/folderpicker.ts";
+export { hasNativeFolderPicker, pickFolderNatively } from "./native.ts";

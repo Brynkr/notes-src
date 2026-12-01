@@ -216,10 +216,21 @@ try {
     const proj = path.join(root, "my-project");
     fs.mkdirSync(path.join(proj, "src"), { recursive: true });
     fs.writeFileSync(path.join(proj, "src", "app.py"), "def main():\n    pass\n");
+    // A plain browser tab has no OS chooser: Notes' own folder browser opens.
     await page.click(".outside-add");
-    await page.waitForSelector(".new-input", { visible: true });
-    await page.type(".new-input", proj);
+    await page.waitForSelector(".picker-dialog .picker-row");
+    await page.screenshot({ path: path.join(SHOTS, "picker-home.png") });
+    // Type the parent folder, then click into the project and add it.
+    await page.$eval(".picker-bar .text-input", (e, v) => {
+      e.value = v;
+    }, root);
+    await page.focus(".picker-bar .text-input");
     await page.keyboard.press("Enter");
+    await page.waitForSelector('.picker-row[data-name="my-project"]');
+    await page.click('.picker-row[data-name="my-project"]');
+    await waitFor(() => page.$eval(".picker-bar .text-input", (e) => e.value.endsWith("my-project")), "inside my-project");
+    assert.ok(await page.$('.picker-row[data-name="src"]'), "lists sub-folders");
+    await page.$eval(".picker-choose", (e) => e.click()); // toasts from earlier steps can sit over it
     await page.waitForSelector(".tree-outside");
     assert.equal(await page.$eval(".tree-outside .tree-name", (e) => e.textContent), "my-project");
     await clickSafe(".tree-outside");
@@ -262,9 +273,14 @@ try {
 
     await clickSafe('.explorer-tabs [data-tab="files"]');
     await clickSafe(".outside-add");
-    await page.waitForSelector(".new-input", { visible: true });
-    await page.type(".new-input", gadget);
+    await page.waitForSelector(".picker-dialog .picker-bar .text-input");
+    await page.$eval(".picker-bar .text-input", (e, v) => {
+      e.value = v;
+    }, gadget);
+    await page.focus(".picker-bar .text-input");
     await page.keyboard.press("Enter");
+    await page.waitForSelector('.picker-row[data-name="src"]'); // gadget's own listing
+    await page.$eval(".picker-choose", (e) => e.click()); // toasts from earlier steps can sit over it
     await page.waitForSelector(".tree-outside");
     await clickSafe('.explorer-tabs [data-tab="changes"]');
     await page.waitForSelector(".project-head");

@@ -36,7 +36,7 @@ import type {
 } from "../shared/types.ts";
 import { isLoopback, verifyPassword } from "./config.ts";
 import { BadPath, Changed, Exists, NotFound, TooLarge, type NoteStore } from "./notes.ts";
-import { FolderError, parseOutsidePath, type OutsideFolders } from "./folders.ts";
+import { browseFolders, FolderError, parseOutsidePath, type OutsideFolders } from "./folders.ts";
 import { ProjectGitError } from "./projectgit.ts";
 import type { SearchIndex } from "./search.ts";
 import { SettingsError } from "./settings.ts";
@@ -298,6 +298,9 @@ export function createApp(ctx: AppContext) {
       }
       case "GET /api/outside":
         return send(res, 200, outside().list());
+      case "GET /api/outside/browse":
+        outside(); // local only, like everything else about outside folders
+        return send(res, 200, browseFolders(url.searchParams.get("path")));
       case "POST /api/outside": {
         const body = await readJson<{ path?: string }>(req);
         return send(res, 201, outside().add(String(body.path ?? "")));

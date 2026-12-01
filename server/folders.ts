@@ -179,3 +179,61 @@ export class OutsideFolders {
     return e;
   }
 }
+
+export interface BrowseResult {
+  /** The folder shown (absolute). */
+  path: string;
+  /** Its parent, or null at the top of a drive. */
+  parent: string | null;
+  /** Sub-folders (names), hidden ones left out. */
+  dirs: string[];
+  /** Places to jump to: home, and the drives on Windows (or "/"). */
+  places: { name: string; path: string }[];
+}
+
+/**
+ * The in-app folder chooser for IDE → Add folder, when the window has no
+ * native one (a plain browser tab). Lists folder names only, never files.
+ * Only reachable when the server is local (same guard as outside folders).
+ */
+export function browseFolders(p: string | null): BrowseResult {
+  const home = os.homedir();
+  const abs = p && p.trim() ? path.resolve(p.trim().replace(/^"(.*)"$/, "$1")) : home;
+  let st: fs.Stats | null = null;
+  try {
+    st = fs.statSync(abs);
+  } catch {
+    /* fall through */
+  }
+  if (!st?.isDirectory()) throw new FolderError(`There's no folder at ${abs}`);
+  let dirs: string[] = [];
+  try {
+    dirs = fs
+      .readdirSync(abs, { withFileTypes: true })
+      .filter((d) => (d.isDirectory() || (d.isSymbolicLink() && isDir(path.join(abs, d.name)))) && !d.name.startsWith(".") && !d.name.startsWith("$"))
+      .map((d) => d.name)
+      .sort((a, b) => a.localeCompare(b, undefined, { sensitivity: "base", numeric: true }))
+      .slice(0, 2000);
+  } catch {
+    throw new FolderError(`Can't read ${abs} (no permission?)`);
+  }
+  const parent = path.dirname(abs) === abs ? null : path.dirname(abs);
+  const places = [{ name: "Home", path: home }];
+  if (process.platform === "win32") {
+    for (const letter of "CDEFGHIJKLMNOPQRSTUVWXYZ") {
+      const root = `${letter}:\\`;
+      if (fs.existsSync(root)) places.push({ name: `${letter}:`, path: root });
+    }
+  } else {
+    places.push({ name: "/", path: "/" });
+  }
+  return { path: abs, parent, dirs, places };
+}
+
+function isDir(p: string): boolean {
+  try {
+    return fs.statSync(p).isDirectory();
+  } catch {
+    return false;
+  }
+}

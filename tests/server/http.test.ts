@@ -315,6 +315,16 @@ describe("HTTP API: IDE folders and outside folders", () => {
       assert.deepEqual(await (await fetch(`${s.base}/api/backlinks?path=${p}`)).json(), []);
       assert.equal((await fetch(`${s.base}/api/note?path=${encodeURIComponent(`@${id}/../escape.py`)}`)).status, 400);
       assert.equal((await fetch(`${s.base}/api/note?path=${encodeURIComponent("@00000000/x.py")}`)).status, 400, "unknown folder");
+      // The in-app folder chooser: folder names only, hidden ones left out.
+      fs.mkdirSync(path.join(proj, ".hidden"));
+      const b = await (await fetch(`${s.base}/api/outside/browse?path=${encodeURIComponent(proj)}`)).json();
+      assert.equal(b.path, proj);
+      assert.deepEqual(b.dirs, ["lib"]);
+      assert.equal(b.parent, path.dirname(proj));
+      assert.ok(b.places.some((pl: { name: string }) => pl.name === "Home"));
+      const home = await (await fetch(`${s.base}/api/outside/browse`)).json();
+      assert.equal(home.path, os.homedir());
+      assert.equal((await fetch(`${s.base}/api/outside/browse?path=${encodeURIComponent(path.join(proj, "main.py"))}`)).status, 400, "a file isn't a folder");
     } finally {
       outside.stopAll();
       await s.close();
@@ -325,6 +335,7 @@ describe("HTTP API: IDE folders and outside folders", () => {
     const exposed = await start(undefined, { outside: null });
     try {
       assert.equal((await fetch(`${exposed.base}/api/outside`)).status, 403);
+      assert.equal((await fetch(`${exposed.base}/api/outside/browse?path=/`)).status, 403, "never lists the disk to other machines");
       assert.equal((await fetch(`${exposed.base}/api/note?path=${encodeURIComponent("@ab12cd34/x.py")}`)).status, 403);
     } finally {
       await exposed.close();

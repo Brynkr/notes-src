@@ -255,15 +255,32 @@ function loadIde(): Promise<void> {
         setSidebarOpen(true);
         sidebar.showNew(kind, base);
       },
-      addOutside: () => {
-        setSidebarOpen(true);
-        sidebar.showNew("outside");
-      },
+      addOutside: () => void chooseOutsideFolder(m),
       local: () => serverIsLocal,
     });
     explorerSlot.replaceChildren(explorer.el);
   });
   return ideLoading;
+}
+
+/**
+ * IDE → Add folder: the OS folder chooser in Notes' own windows, or Notes'
+ * own folder browser in a plain browser tab (which can't reveal real paths).
+ */
+let folderPicker: import("./ui/folderpicker.ts").FolderPicker | null = null;
+async function chooseOutsideFolder(m: typeof import("./ide.ts")): Promise<void> {
+  let path: string | null;
+  if (m.hasNativeFolderPicker()) {
+    path = await m.pickFolderNatively();
+  } else {
+    if (!folderPicker) {
+      folderPicker = new m.FolderPicker();
+      root.append(folderPicker.el);
+    }
+    path = await folderPicker.pick();
+    grid.focusActive();
+  }
+  if (path) await addOutside(path);
 }
 /** From /api/info: only this computer can reach the server (outside folders allowed). */
 let serverIsLocal = false;
@@ -556,7 +573,7 @@ window.addEventListener(
     }
     if (e.key === "Escape") {
       // Close whichever dialog is open, wherever the focus is.
-      for (const d of [keyboardDialog, diagnosticsDialog, historyDialog, trashDialog, settingsDialog, diffDialog]) {
+      for (const d of [folderPicker, keyboardDialog, diagnosticsDialog, historyDialog, trashDialog, settingsDialog, diffDialog]) {
         if (d?.isOpen) {
           e.preventDefault();
           d.close();

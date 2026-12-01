@@ -266,6 +266,18 @@ namespace NotesApp
                 OpenOutside(e.Uri);
             };
             core.WindowCloseRequested += delegate { Close(); };
+            // The page asks for native things by name (IDE -> Add folder): "pickFolder:<id>".
+            core.WebMessageReceived += delegate(object s, CoreWebView2WebMessageReceivedEventArgs e)
+            {
+                if (!SameOrigin(e.Source)) return;
+                string message;
+                try { message = e.TryGetWebMessageAsString(); }
+                catch (ArgumentException) { return; }
+                Match m = Regex.Match(message ?? "", "^pickFolder:([A-Za-z0-9]{1,32})$");
+                if (!m.Success) return;
+                string picked = PickFolder();
+                core.PostWebMessageAsJson("{\"type\":\"pickedFolder\",\"id\":\"" + m.Groups[1].Value + "\",\"path\":" + JsonString(picked) + "}");
+            };
             core.ProcessFailed += delegate(object s, CoreWebView2ProcessFailedEventArgs e)
             {
                 loaded = false;
@@ -288,6 +300,29 @@ namespace NotesApp
                 view.Visible = true;
                 view.Focus();
             };
+        }
+
+        string PickFolder()
+        {
+            using (FolderBrowserDialog dialog = new FolderBrowserDialog())
+            {
+                dialog.Description = "Choose a project folder to show in Notes (it isn't synced).";
+                dialog.ShowNewFolderButton = true;
+                return dialog.ShowDialog(this) == DialogResult.OK ? dialog.SelectedPath : null;
+            }
+        }
+
+        static string JsonString(string value)
+        {
+            if (value == null) return "null";
+            StringBuilder b = new StringBuilder("\"");
+            foreach (char c in value)
+            {
+                if (c == '"' || c == '\\') b.Append('\\').Append(c);
+                else if (c < ' ') b.Append("\\u").Append(((int)c).ToString("x4"));
+                else b.Append(c);
+            }
+            return b.Append('"').ToString();
         }
 
         bool SameOrigin(string address)

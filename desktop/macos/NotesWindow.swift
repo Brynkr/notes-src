@@ -9,7 +9,7 @@
 import AppKit
 import WebKit
 
-final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavigationDelegate, WKUIDelegate {
+final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavigationDelegate, WKUIDelegate, WKScriptMessageHandler {
     private var window: NSWindow!
     private var web: WKWebView!
     private var appURL: URL?
@@ -19,7 +19,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.mainMenu = makeMenu()
 
-        web = WKWebView(frame: .zero, configuration: WKWebViewConfiguration())
+        let config = WKWebViewConfiguration()
+        // The page asks for native things by name (IDE → Add folder): see userContentController below.
+        config.userContentController.add(self, name: "notes")
+        web = WKWebView(frame: .zero, configuration: config)
         web.navigationDelegate = self
         web.uiDelegate = self
 
@@ -160,6 +163,25 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
     func webView(_ webView: WKWebView, createWebViewWith configuration: WKWebViewConfiguration, for action: WKNavigationAction, windowFeatures: WKWindowFeatures) -> WKWebView? {
         if let url = action.request.url { openOutside(url) }
         return nil
+    }
+
+    /// Messages from the page: "pickFolder:<id>" shows the folder chooser and
+    /// answers through window.__notesNative.reply(id, path or null).
+    func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage) {
+        guard let body = message.body as? String, body.hasPrefix("pickFolder:"),
+              let url = message.frameInfo.request.url, isApp(url) else { return }
+        let id = String(body.dropFirst("pickFolder:".count)).filter { $0.isLetter || $0.isNumber }
+        let panel = NSOpenPanel()
+        panel.canChooseDirectories = true
+        panel.canChooseFiles = false
+        panel.canCreateDirectories = true
+        panel.allowsMultipleSelection = false
+        panel.prompt = "Add folder"
+        panel.beginSheetModal(for: window) { response in
+            let path = response == .OK ? panel.url?.path : nil
+            let value = path.flatMap { try? String(data: JSONSerialization.data(withJSONObject: [$0]), encoding: .utf8) }.map { String($0.dropFirst().dropLast()) } ?? "null"
+            self.web.evaluateJavaScript("window.__notesNative && window.__notesNative.reply(\"\(id)\", \(value))", completionHandler: nil)
+        }
     }
 
     /// The image button's file chooser.

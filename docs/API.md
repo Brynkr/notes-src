@@ -59,6 +59,7 @@ Raspberry Pi (web UI + API) ──────git───┘
 | `POST /api/outside` | `{ path }` | `{ id, name, path }`: add a folder by its absolute path. `400` for drives, the home folder, the notes folder, or a missing folder |
 | `DELETE /api/outside?id=I` | | forget a folder (its files stay where they are) |
 | `GET /api/outside/files?id=I` | | like `/api/files`, with paths `@I/…` |
+| `GET /api/outside/browse[?path=P]` | | `{ path, parent, dirs, places }`: the sub-folder names of `P` (default: the home folder), hidden ones left out, for the in-app folder chooser. Folder names only, never files; `400` if `P` isn't a folder; `403` like every outside-folder call when other machines can reach the server |
 | `GET /api/outside/folders?id=I` | | like `/api/folders`, with paths `@I/…` |
 | `GET /api/outside/git?id=I` | | `{ id, repo, branch, upstream, ahead, behind, changes: [{ path, status }] }` for a folder inside a git repository (`repo: false` otherwise) |
 | `POST /api/outside/git/commit` | `{ id, message, paths }` | `{ commit, status }`: commits exactly those `@I/…` files as they are on disk |

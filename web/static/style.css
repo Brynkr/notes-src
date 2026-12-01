@@ -1060,3 +1060,14 @@ html[data-perf="on"] *, html[data-perf="on"] *::before, html[data-perf="on"] *::
 .ap-slider { flex: 1; min-width: 0; accent-color: var(--accent); }
 .ap-slider-value { width: 52px; text-align: right; font-size: 12px; color: var(--muted); font-variant-numeric: tabular-nums; }
 .ap-font-input { width: 100%; min-width: 0; font-size: 13px; padding: 4px 8px; }
+
+/* IDE → Add folder: in-app folder chooser (plain browser tabs) */
+.picker-dialog { width: min(620px, 100%); }
+.picker-bar { display: flex; gap: 8px; margin: 12px 0 8px; }
+.picker-bar .text-input { flex: 1; min-width: 0; font-family: var(--mono); font-size: 13px; }
+.picker-places { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 8px; }
+.picker-list { height: min(46vh, 380px); overflow-y: auto; border: 1px solid var(--divider); border-radius: var(--r-md); padding: 4px; }
+.picker-row { display: flex; align-items: center; gap: 8px; width: 100%; border: 0; background: none; text-align: left; padding: 5px 8px; border-radius: var(--r-sm); font: inherit; color: var(--ink); cursor: pointer; }
+.picker-row:hover, .picker-row:focus-visible { background: var(--panel-2); }
+.picker-icon svg { width: 15px; height: 15px; color: var(--muted); }
+.picker-error { margin: 0 0 8px; font-size: 13px; }
