@@ -4,12 +4,24 @@
 
 export type LayoutPreset = "1" | "2v" | "2h" | "3" | "2x2";
 
+export interface TabView {
+  cursor: { anchor: number; head: number };
+  scrollTop: number;
+}
+
 export interface PaneState {
   id: string;
   notePath: string | null;
   cursor: { anchor: number; head: number };
   scrollTop: number;
+  /** Files open in this pane as tabs (IDE mode shows them), including notePath. */
+  tabs: string[];
+  /** Where each background tab was left (cursor, scroll), restored when it's shown again. */
+  views: Record<string, TabView>;
 }
+
+/** Tabs kept per pane; opening more closes the oldest that isn't showing. */
+export const MAX_TABS = 20;
 
 export interface WorkspaceState {
   layout: LayoutPreset;
@@ -27,7 +39,7 @@ const KEY = "notes-app:workspace:v1";
 let counter = 0;
 export function newPane(notePath: string | null = null): PaneState {
   counter++;
-  return { id: `p${Date.now().toString(36)}${counter}`, notePath, cursor: { anchor: 0, head: 0 }, scrollTop: 0 };
+  return { id: `p${Date.now().toString(36)}${counter}`, notePath, cursor: { anchor: 0, head: 0 }, scrollTop: 0, tabs: notePath ? [notePath] : [], views: {} };
 }
 
 export function defaultState(): WorkspaceState {
@@ -51,12 +63,24 @@ export function validate(raw: unknown): WorkspaceState {
   let panes = Array.isArray(s.panes)
     ? s.panes
         .filter((p) => p && typeof p.id === "string")
-        .map((p) => ({
-          id: p.id,
-          notePath: typeof p.notePath === "string" ? p.notePath : null,
-          cursor: { anchor: Number(p.cursor?.anchor) || 0, head: Number(p.cursor?.head) || 0 },
-          scrollTop: Number(p.scrollTop) || 0,
-        }))
+        .map((p) => {
+          const notePath = typeof p.notePath === "string" ? p.notePath : null;
+          let tabs = Array.isArray(p.tabs) ? [...new Set(p.tabs.filter((t): t is string => typeof t === "string"))].slice(0, MAX_TABS) : [];
+          if (notePath && !tabs.includes(notePath)) tabs = [...tabs, notePath];
+          const views: Record<string, TabView> = {};
+          for (const t of tabs) {
+            const v = (p.views as Record<string, Partial<TabView>> | undefined)?.[t];
+            if (v && t !== notePath) views[t] = { cursor: { anchor: Number(v.cursor?.anchor) || 0, head: Number(v.cursor?.head) || 0 }, scrollTop: Number(v.scrollTop) || 0 };
+          }
+          return {
+            id: p.id,
+            notePath,
+            cursor: { anchor: Number(p.cursor?.anchor) || 0, head: Number(p.cursor?.head) || 0 },
+            scrollTop: Number(p.scrollTop) || 0,
+            tabs,
+            views,
+          };
+        })
     : [];
   const n = PRESET_SIZE[layout];
   panes = panes.slice(0, n);
@@ -73,8 +97,24 @@ export function validate(raw: unknown): WorkspaceState {
 
 type Listener = (s: WorkspaceState, structural: boolean) => void;
 
+/** `p` showing `path` (null: nothing), with the view it had saved for that tab if there was one. */
+function showTab(p: PaneState, path: string | null, at?: number): PaneState {
+  if (p.notePath === path && at === undefined) return p; // already showing: stay where it is
+  const views = { ...p.views };
+  if (p.notePath && p.notePath !== path && p.tabs.includes(p.notePath)) views[p.notePath] = { cursor: p.cursor, scrollTop: p.scrollTop };
+  const saved = path ? views[path] : undefined;
+  if (path) delete views[path];
+  const view = at !== undefined ? { cursor: { anchor: at, head: at }, scrollTop: 0 } : (saved ?? { cursor: { anchor: 0, head: 0 }, scrollTop: 0 });
+  return { ...p, notePath: path, ...view, views };
+}
+
 export class Workspace {
   state: WorkspaceState;
+  /**
+   * IDE mode: opening a file adds a tab to the pane. Otherwise (notes mode) it
+   * replaces the pane's current tab, so notes mode behaves as it always has.
+   */
+  tabsEnabled = false;
   private listeners: Listener[] = [];
   private saveTimer: ReturnType<typeof setTimeout> | null = null;
   private readonly storage: Storage | null;
@@ -128,14 +168,52 @@ export class Workspace {
     if (p) this.setActive(p.id);
   }
 
-  /** Open a note in the active pane (or a given pane), optionally with the cursor at `at`. */
-  open(path: string, paneId = this.state.activePaneId, at = 0): void {
+  /**
+   * Open a note in the active pane (or a given pane). A file that already has
+   * a tab there comes back where it was left, unless `at` gives a position.
+   */
+  open(path: string, paneId = this.state.activePaneId, at?: number): void {
     this.state = {
       ...this.state,
       activePaneId: paneId,
-      panes: this.state.panes.map((p) => (p.id === paneId ? { ...p, notePath: path, cursor: { anchor: at, head: at }, scrollTop: 0 } : p)),
+      panes: this.state.panes.map((p) => {
+        if (p.id !== paneId) return p;
+        let tabs = p.tabs;
+        if (!tabs.includes(path)) {
+          const i = p.notePath ? tabs.indexOf(p.notePath) : -1;
+          if (this.tabsEnabled || i < 0) tabs = i < 0 ? [...tabs, path] : [...tabs.slice(0, i + 1), path, ...tabs.slice(i + 1)];
+          else tabs = tabs.map((t, j) => (j === i ? path : t)); // notes mode: replace the current tab
+          // Too many: drop the oldest ones that aren't showing.
+          while (tabs.length > MAX_TABS) tabs = tabs.filter((t, j) => j !== tabs.findIndex((x) => x !== path));
+        }
+        const next = showTab({ ...p, tabs }, path, at);
+        for (const k of Object.keys(next.views)) if (!tabs.includes(k)) delete next.views[k];
+        return next;
+      }),
     };
     this.commit(true);
+  }
+
+  /** Close a tab; if it was showing, its neighbour shows instead (or nothing). */
+  closeTab(paneId: string, path: string): void {
+    const p = this.pane(paneId);
+    if (!p || !p.tabs.includes(path)) return;
+    const i = p.tabs.indexOf(path);
+    const tabs = p.tabs.filter((t) => t !== path);
+    const views = { ...p.views };
+    delete views[path];
+    let next: PaneState = { ...p, tabs, views };
+    if (p.notePath === path) next = showTab({ ...next, notePath: null }, tabs[i] ?? tabs[i - 1] ?? null);
+    this.state = { ...this.state, panes: this.state.panes.map((x) => (x.id === paneId ? next : x)) };
+    this.commit(true);
+  }
+
+  /** Show the next (or previous) tab of a pane, wrapping round. */
+  cycleTab(paneId: string, step: 1 | -1): void {
+    const p = this.pane(paneId);
+    if (!p || p.tabs.length < 2) return;
+    const i = p.notePath ? p.tabs.indexOf(p.notePath) : -1;
+    this.open(p.tabs[(i + step + p.tabs.length) % p.tabs.length], paneId);
   }
 
   /** "Open to the side": add a pane next to the active one, growing the layout. */
@@ -159,7 +237,7 @@ export class Workspace {
   close(id: string): void {
     const { panes, layout } = this.state;
     if (panes.length === 1) {
-      this.state = { ...this.state, panes: [{ ...panes[0], notePath: null }] };
+      this.state = { ...this.state, panes: [{ ...panes[0], notePath: null, tabs: [], views: {} }] };
       this.commit(true);
       return;
     }
@@ -199,18 +277,34 @@ export class Workspace {
     this.commit(true);
   }
 
-  /** A note moved: every pane showing it follows. */
+  /** A note moved: every pane showing it (or with a tab for it) follows. */
   renamed(from: string, to: string): void {
-    if (!this.state.panes.some((p) => p.notePath === from)) return;
-    this.state = { ...this.state, panes: this.state.panes.map((p) => (p.notePath === from ? { ...p, notePath: to } : p)) };
+    if (!this.state.panes.some((p) => p.notePath === from || p.tabs.includes(from))) return;
+    this.state = {
+      ...this.state,
+      panes: this.state.panes.map((p) => {
+        if (p.notePath !== from && !p.tabs.includes(from)) return p;
+        const views = { ...p.views };
+        if (views[from]) {
+          views[to] = views[from];
+          delete views[from];
+        }
+        const tabs = [...new Set(p.tabs.map((t) => (t === from ? to : t)))];
+        return { ...p, notePath: p.notePath === from ? to : p.notePath, tabs, views };
+      }),
+    };
     this.commit(true);
   }
 
-  /** A note disappeared: empty every pane showing it. */
+  /** A note disappeared: its tabs close; panes showing it show a neighbouring tab, or nothing. */
   noteGone(path: string): void {
-    if (!this.state.panes.some((p) => p.notePath === path)) return;
-    this.state = { ...this.state, panes: this.state.panes.map((p) => (p.notePath === path ? { ...p, notePath: null } : p)) };
-    this.commit(true);
+    for (const p of this.state.panes) if (p.tabs.includes(path) || p.notePath === path) {
+      if (p.tabs.includes(path)) this.closeTab(p.id, path);
+      else {
+        this.state = { ...this.state, panes: this.state.panes.map((x) => (x.id === p.id ? { ...x, notePath: null } : x)) };
+        this.commit(true);
+      }
+    }
   }
 
   saveView(id: string, cursor: { anchor: number; head: number }, scrollTop: number): void {

@@ -1112,3 +1112,13 @@ html[data-ide="on"] .pane-crumbs { display: inline-flex; }
 .tree-tools { display: flex; justify-content: flex-end; gap: 2px; margin: -4px 8px 2px; }
 .tree-tools .icon-btn { width: 26px; height: 24px; }
 .tree-tools .icon-btn svg { width: 14px; height: 14px; }
+
+/* IDE mode: a row of tabs per pane */
+.pane-tabs { display: none; }
+html[data-ide="on"] .pane-tabs:not(:empty) { display: flex; overflow-x: auto; overflow-y: hidden; scrollbar-width: thin; border-bottom: 1px solid var(--divider); background: var(--panel); }
+.pane-tab { display: inline-flex; align-items: center; flex: none; max-width: 200px; border-right: 1px solid var(--divider); color: var(--muted); }
+.pane-tab.active { color: var(--ink); background: var(--bg); box-shadow: inset 0 -2px 0 var(--accent); }
+.pane-tab-name { border: 0; background: none; font: inherit; font-size: 12.5px; color: inherit; padding: 5px 2px 5px 10px; cursor: pointer; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+.pane-tab-close { border: 0; background: none; color: var(--faint); font-size: 14px; line-height: 1; padding: 2px 6px; margin-right: 2px; cursor: pointer; border-radius: var(--r-sm); visibility: hidden; }
+.pane-tab.active .pane-tab-close, .pane-tab:hover .pane-tab-close { visibility: visible; }
+.pane-tab-close:hover { color: var(--ink); background: var(--panel-2); }

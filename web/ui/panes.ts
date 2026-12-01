@@ -13,7 +13,7 @@ import type { BufferStore, NoteBuffer } from "../state/buffers.ts";
 import type { PaneState, Workspace } from "../state/workspace.ts";
 import { h, icons, modKey } from "./dom.ts";
 import { shortcutLabel } from "../keys/keys.ts";
-import { dragKind, NOTE_DRAG, PANE_DRAG } from "./dnd.ts";
+import { dragKind, NOTE_DRAG, PANE_DRAG, makeNoteDraggable } from "./dnd.ts";
 import { insertImages } from "../editor/images.ts";
 
 /** The pane being dragged by its title bar, if any (dragover can't read the data). */
@@ -49,6 +49,9 @@ class Pane {
   private readonly langEl: HTMLElement;
   /** Folder path of the open file, shown in IDE mode only (CSS). */
   private readonly crumbsEl: HTMLElement;
+  /** This pane's tabs, shown in IDE mode only (CSS). */
+  private readonly tabsEl: HTMLElement;
+  private tabsDrawn = "";
   private crumbsFor = "";
   private readonly body: HTMLElement;
   private readonly deleteBtn: HTMLButtonElement;
@@ -71,6 +74,7 @@ class Pane {
     this.dotEl = h("span", { class: "dirty-dot", "aria-hidden": "true" });
     this.langEl = h("span", { class: "pane-lang", hidden: true });
     this.crumbsEl = h("span", { class: "pane-crumbs" });
+    this.tabsEl = h("div", { class: "pane-tabs", role: "tablist", "aria-label": "Open files" });
     this.historyBtn = h("button", {
       class: "icon-btn",
       title: "History",
@@ -112,6 +116,7 @@ class Pane {
     this.el = h(
       "section",
       { class: "pane", "data-pane": id, onpointerdown: () => deps.workspace.setActive(id) },
+      this.tabsEl,
       h(
         "header",
         {
@@ -415,6 +420,52 @@ class Pane {
     );
   }
 
+  /** The tab row: one per open file; click shows it, × or a middle-click closes it. */
+  renderTabs(ps: PaneState): void {
+    const notes = this.deps.links.notes();
+    const label = (p: string) => (isNotePath(p) ? (notes.find((n) => n.path === p)?.title ?? baseName(p)) : baseName(p));
+    const drawn = JSON.stringify([ps.tabs, ps.notePath, ps.tabs.map(label)]);
+    if (drawn === this.tabsDrawn) return;
+    this.tabsDrawn = drawn;
+    this.tabsEl.replaceChildren(
+      ...ps.tabs.map((p) => {
+        const on = p === ps.notePath;
+        const name = h(
+          "button",
+          {
+            type: "button",
+            class: "pane-tab-name",
+            role: "tab",
+            "aria-selected": String(on),
+            title: p,
+            onclick: () => this.deps.workspace.open(p, this.id),
+            onauxclick: (e: MouseEvent) => {
+              if (e.button === 1) this.deps.workspace.closeTab(this.id, p);
+            },
+          },
+          label(p),
+        );
+        makeNoteDraggable(name, p); // onto another pane: opens there
+        return h(
+          "span",
+          { class: `pane-tab${on ? " active" : ""}`, "data-path": p },
+          name,
+          h("button", {
+            type: "button",
+            class: "pane-tab-close",
+            title: "Close tab",
+            "aria-label": `Close ${label(p)}`,
+            onclick: (e: Event) => {
+              e.stopPropagation();
+              this.deps.workspace.closeTab(this.id, p);
+            },
+          }, "×"),
+        );
+      }),
+    );
+    this.tabsEl.querySelector<HTMLElement>(".pane-tab.active")?.scrollIntoView({ block: "nearest", inline: "nearest" });
+  }
+
   /** "Work › sensor ›" before the file name; each part shows that folder in the tree. */
   private renderCrumbs(path: string): void {
     this.crumbsFor = path;
@@ -515,6 +566,7 @@ export class PaneGrid {
       } else if (pane.notePath !== ps.notePath) {
         void pane.show(ps);
       }
+      pane.renderTabs(ps);
       pane.el.style.gridArea = AREAS[i];
       pane.el.classList.toggle("active", ps.id === state.activePaneId);
     });
@@ -531,6 +583,7 @@ export class PaneGrid {
 
   /** The set of notes changed: restyle links, refresh backlinks. */
   notesChanged(): void {
+    for (const ps of this.deps.workspace.state.panes) this.panes.get(ps.id)?.renderTabs(ps); // note titles may have changed
     for (const pane of this.panes.values()) {
       pane.refreshLinks();
       void pane.loadBacklinks();

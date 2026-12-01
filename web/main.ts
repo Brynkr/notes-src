@@ -370,6 +370,7 @@ function editorPrefs(a = appearance.value): EditorPrefs {
 /** IDE mode on/off: file tree and changes in the sidebar, "Go to" includes code files. */
 async function applyIde(): Promise<void> {
   document.documentElement.dataset.ide = ide.value ? "on" : "off";
+  workspace.tabsEnabled = ide.value; // IDE mode: opening a file adds a tab
   sidebar.setIde(ide.value);
   grid.applyEditorPrefs(editorPrefs()); // minimap on/off with IDE mode
   if (!ide.value) return;
@@ -670,6 +671,14 @@ registerCommands([
       grid.focusActive();
     }),
   ),
+  app("nextTab", "Next tab (IDE mode)", ["Mod-PageDown"], () => workspace.cycleTab(workspace.state.activePaneId, 1)),
+  app("prevTab", "Previous tab (IDE mode)", ["Mod-PageUp"], () => workspace.cycleTab(workspace.state.activePaneId, -1)),
+  app("closeTab", "Close tab (IDE mode)", ["Mod-F4"], () => {
+    const p = workspace.active;
+    if (!p.notePath) return false;
+    workspace.closeTab(p.id, p.notePath);
+    grid.focusActive();
+  }),
   app("closePane", "Close pane", ["Alt-w"], () => {
     workspace.close(workspace.state.activePaneId);
     grid.focusActive();

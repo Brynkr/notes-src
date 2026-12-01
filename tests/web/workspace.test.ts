@@ -32,3 +32,79 @@ test("open in a given pane: a note dropped on a pane opens there and makes it ac
   assert.deepEqual(ws.state.panes.map((p) => p.notePath), ["Home/c.md", "Home/b.md"]);
   assert.equal(ws.state.activePaneId, left);
 });
+
+// --- tabs (IDE mode) ---------------------------------------------------------------
+
+const mem = () => {
+  const m = new Map<string, string>();
+  return { getItem: (k: string) => m.get(k) ?? null, setItem: (k: string, v: string) => void m.set(k, v), removeItem: (k: string) => void m.delete(k), clear: () => m.clear(), key: () => null, length: 0 } as Storage;
+};
+
+test("tabs: IDE mode adds a tab per file; notes mode replaces the current one", () => {
+  const w = new Workspace(mem());
+  const id = w.active.id;
+  w.open("Home/a.md");
+  w.open("Home/b.md");
+  assert.deepEqual(w.active.tabs, ["Home/b.md"], "notes mode: one tab, replaced");
+  w.tabsEnabled = true;
+  w.open("Work/x.py");
+  w.open("Work/y.py");
+  assert.deepEqual(w.pane(id)!.tabs, ["Home/b.md", "Work/x.py", "Work/y.py"]);
+  assert.equal(w.active.notePath, "Work/y.py");
+  // Opening one that has a tab just shows it, where it was left.
+  w.saveView(id, { anchor: 5, head: 9 }, 40);
+  w.open("Work/x.py");
+  w.saveView(id, { anchor: 2, head: 2 }, 0);
+  w.open("Work/y.py");
+  assert.deepEqual([w.active.cursor, w.active.scrollTop], [{ anchor: 5, head: 9 }, 40], "view restored");
+  assert.deepEqual(w.active.views["Work/x.py"], { cursor: { anchor: 2, head: 2 }, scrollTop: 0 });
+  // A new tab goes right after the current one.
+  w.open("Work/x.py");
+  w.open("Work/z.py");
+  assert.deepEqual(w.active.tabs, ["Home/b.md", "Work/x.py", "Work/z.py", "Work/y.py"]);
+});
+
+test("tabs: close shows a neighbour; cycle wraps; rename and delete follow", () => {
+  const w = new Workspace(mem());
+  w.tabsEnabled = true;
+  const id = w.active.id;
+  for (const f of ["a.py", "b.py", "c.py"]) w.open(f);
+  w.open("b.py");
+  w.closeTab(id, "b.py");
+  assert.deepEqual([w.active.tabs, w.active.notePath], [["a.py", "c.py"], "c.py"]);
+  w.cycleTab(id, 1);
+  assert.equal(w.active.notePath, "a.py");
+  w.cycleTab(id, -1);
+  assert.equal(w.active.notePath, "c.py");
+  w.renamed("a.py", "src/a.py");
+  assert.deepEqual(w.active.tabs, ["src/a.py", "c.py"]);
+  w.noteGone("c.py");
+  assert.deepEqual([w.active.tabs, w.active.notePath], [["src/a.py"], "src/a.py"]);
+  w.closeTab(id, "src/a.py");
+  assert.deepEqual([w.active.tabs, w.active.notePath], [[], null]);
+});
+
+test("tabs survive a reload and bad stored data is cleaned", () => {
+  const store = mem();
+  const w = new Workspace(store);
+  w.tabsEnabled = true;
+  w.open("a.py");
+  w.open("b.py");
+  w.persist();
+  const again = new Workspace(store);
+  assert.deepEqual(again.active.tabs, ["a.py", "b.py"]);
+  const raw = JSON.parse(store.getItem("notes-app:workspace:v1")!);
+  raw.panes[0].tabs = ["x.py", 3, "x.py", null];
+  raw.panes[0].notePath = "y.py";
+  store.setItem("notes-app:workspace:v1", JSON.stringify(raw));
+  assert.deepEqual(new Workspace(store).active.tabs, ["x.py", "y.py"]);
+});
+
+test("tabs: at most MAX_TABS per pane, oldest dropped", () => {
+  const w = new Workspace(mem());
+  w.tabsEnabled = true;
+  for (let i = 0; i < 25; i++) w.open(`f${i}.py`);
+  assert.equal(w.active.tabs.length, 20);
+  assert.equal(w.active.tabs.includes("f24.py"), true);
+  assert.equal(w.active.tabs.includes("f0.py"), false);
+});

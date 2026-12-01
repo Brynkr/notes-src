@@ -311,6 +311,42 @@ try {
     await page.click('.explorer-tabs [data-tab="files"]');
   });
 
+  await step("tabs: each file opens in a tab; switch, cycle, close; cursor kept per tab", async () => {
+    const tabs = () => page.$$eval(".pane.active .pane-tab", (els) => els.map((e) => (e.classList.contains("active") ? "*" : "") + e.querySelector(".pane-tab-name").textContent));
+    await clickSafe('.explorer-tabs [data-tab="files"]');
+    if ((await page.$eval('.tree-dir[data-key="m:sensor"]', (e) => e.getAttribute("aria-expanded"))) !== "true") await clickSafe('.tree-dir[data-key="m:sensor"]');
+    await clickSafe('.tree-file[data-path="Work/sensor/driver.c"]');
+    await waitFor(async () => (await activeTitle()) === "driver.c", "driver.c");
+    await clickSafe('.tree-file[data-path="Work/sensor/plot.ts"]');
+    await waitFor(async () => (await activeTitle()) === "plot.ts", "plot.ts");
+    const now = await tabs();
+    assert.ok(now.includes("driver.c") && now.includes("*plot.ts"), now.join(" "));
+    // Put the cursor somewhere in plot.ts, switch away and back: it's still there.
+    await page.click(".pane.active .cm-content");
+    await page.keyboard.down("Control");
+    await page.keyboard.press("End");
+    await page.keyboard.up("Control");
+    await sleep(300);
+    await page.$$eval(".pane.active .pane-tab-name", (els) => els.find((e) => e.textContent === "driver.c").click());
+    await waitFor(async () => (await activeTitle()) === "driver.c", "switched by tab");
+    const order = (await tabs()).map((t) => t.replace(/^\*/, ""));
+    const next = order[(order.indexOf("driver.c") + 1) % order.length];
+    await page.keyboard.down("Control");
+    await page.keyboard.press("PageDown"); // next tab
+    await page.keyboard.up("Control");
+    await waitFor(async () => (await activeTitle()) === next, `Ctrl+PageDown shows ${next}`);
+    await page.$$eval(".pane.active .pane-tab-name", (els) => els.find((e) => e.textContent === "plot.ts").click());
+    await waitFor(async () => (await activeTitle()) === "plot.ts", "back to plot.ts");
+    const saved = await page.evaluate(() => JSON.parse(localStorage.getItem("notes-app:workspace:v1")).panes[0]);
+    assert.ok(saved.tabs.includes("Work/sensor/driver.c") && saved.tabs.includes("Work/sensor/plot.ts"), "tabs remembered");
+    assert.ok(saved.cursor.head > 0, "cursor restored from the tab's saved view");
+    await shot("31-ide-tabs");
+    // Close the active tab: its neighbour shows.
+    await page.$eval(".pane.active .pane-tab.active .pane-tab-close", (e) => e.click());
+    await waitFor(async () => !(await tabs()).some((t) => t.endsWith("plot.ts")), "closed");
+    assert.notEqual(await activeTitle(), "plot.ts");
+  });
+
   await step("outside folders: add one from this computer, open and edit a file there, remove it from the list", async () => {
     const proj = path.join(root, "my-project");
     fs.mkdirSync(path.join(proj, "src"), { recursive: true });
@@ -415,6 +451,8 @@ try {
     await page.click('.note-item[data-path="Home/20261128-090000-snippets.md"]');
     await waitFor(async () => (await activeTitle()) === "Snippets", "note open");
     assert.equal(await page.$eval(".pane.active .pane-lang", (e) => e.hidden), true);
+    assert.equal(await page.$eval(".pane.active .pane-tabs", (e) => getComputedStyle(e).display), "none", "no tab row in notes mode");
+    assert.equal(await page.$eval(".pane.active .pane-crumbs", (e) => getComputedStyle(e).display), "none", "no breadcrumbs in notes mode");
     const c = await waitFor(() => tokenColor("def"), "def in the code fence");
     assert.notEqual(c.token, c.plain, "fenced Python is coloured");
     await shot("23-note-code-fence");
