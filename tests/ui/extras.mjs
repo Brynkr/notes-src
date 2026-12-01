@@ -85,7 +85,7 @@ try {
     await openTasks();
     await sleep(500);
     assert.ok(requests.includes("/app.js"));
-    assert.equal(requests.filter((p) => /\/chunks\/(ide|languages|minimap)-/.test(p)).length, 0, requests.join(" "));
+    assert.equal(requests.filter((p) => /\/chunks\/(ide|languages|minimap|keyboard|diagnostics)-/.test(p)).length, 0, requests.join(" "));
     assert.equal(await page.$(".minimap-btn:not([hidden])") && (await page.$eval(".minimap-btn", (e) => getComputedStyle(e).display)), "none", "minimap button hidden outside IDE mode");
   });
 
@@ -216,6 +216,34 @@ try {
     const kb = fs.statSync(path.join(repo, "Home", "images", image)).size / 1024;
     assert.ok(kb < 300, `small file (${kb.toFixed(0)} KB)`);
     await shot("35-image-in-note");
+  });
+
+  await step("performance mode drops the extras at once (and brings them back); diagnostics show timings", async () => {
+    await openTasks();
+    await page.waitForSelector(".pane.active .cm-image img");
+    await page.click(".pane.active .cm-content");
+    assert.ok(await page.$(".pane.active .cm-activeLine"), "current line highlighted before");
+    await combo(["Control"], "Comma");
+    await page.waitForSelector(".perf-toggle");
+    await page.click(".perf-toggle");
+    await waitFor(() => page.$eval("html", (e) => e.dataset.perf === "on" && e.dataset.shadows === "off"), "html marked");
+    await waitFor(async () => !(await page.$(".pane.active .cm-image")), "image preview gone");
+    assert.equal(await page.$(".pane.active .cm-activeLine"), null, "no current-line highlight");
+    assert.equal(await page.$eval(".pane.active .cm-content", (e) => e.getAttribute("spellcheck")), "false");
+    assert.equal(await page.evaluate(() => JSON.parse(localStorage.getItem("notes-app:appearance:v1")).performance), true, "kept on this device");
+    // Diagnostics, from the same Settings section.
+    await page.evaluate(() => [...document.querySelectorAll(".dialog-body button")].find((b) => b.textContent === "Diagnostics…").click());
+    await page.waitForSelector(".diag-dialog");
+    await waitFor(() => page.$eval(".diag-dialog", (e) => e.textContent.includes("Server timings") && e.textContent.includes("GET /api/notes")), "server timings listed");
+    assert.match(await page.$eval(".diag-dialog", (e) => e.textContent), /Typing and responsiveness/);
+    assert.match(await page.$eval(".diag-dialog", (e) => e.textContent), /Performance modeon/);
+    await shot("36-diagnostics");
+    await page.keyboard.press("Escape");
+    await waitFor(() => page.$eval(".diag-dialog", (e) => e.closest(".dialog-backdrop").hidden), "diagnostics closed");
+    await page.$eval(".perf-toggle", (e) => e.click());
+    await page.keyboard.press("Escape");
+    await waitFor(() => page.$eval("html", (e) => e.dataset.perf === "off"), "off again");
+    await page.waitForSelector(".pane.active .cm-image img");
   });
 
   await step("Ctrl+Shift+F in IDE mode finds files by name (the search box is replaced by the tree there)", async () => {

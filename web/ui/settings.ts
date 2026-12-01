@@ -79,6 +79,13 @@ function remoteTester(urlInput: HTMLInputElement): { button: HTMLButtonElement; 
 
 // --- settings dialog ------------------------------------------------------------
 
+/** Options kept on this device (applied at once, not by Save). */
+export interface DeviceOptions {
+  performance(): boolean;
+  setPerformance(on: boolean): void;
+  openDiagnostics(): void;
+}
+
 export class SettingsDialog {
   readonly el: HTMLElement;
   private readonly body: HTMLElement;
@@ -89,10 +96,12 @@ export class SettingsDialog {
   private readonly beforeApply: () => Promise<void>;
 
   private readonly openKeyboard: () => void;
+  private readonly device: DeviceOptions;
 
-  constructor(opts: { onClosed: () => void; beforeApply: () => Promise<void>; openKeyboard: () => void }) {
+  constructor(opts: { onClosed: () => void; beforeApply: () => Promise<void>; openKeyboard: () => void; device: DeviceOptions }) {
     this.onClosed = opts.onClosed;
     this.openKeyboard = opts.openKeyboard;
+    this.device = opts.device;
     this.beforeApply = opts.beforeApply;
     this.body = h("div", { class: "dialog-body" });
     this.status = h("span", { class: "dialog-status", "aria-live": "polite" });
@@ -188,6 +197,19 @@ export class SettingsDialog {
       ),
       h("section", {}, h("h3", {}, "This machine"),
         row("Name", this.bind("machineName", input({ value: s.machineName })), "Shown in sync history and on conflict copies."),
+      ),
+      h("section", {}, h("h3", {}, "Performance (this device)"),
+        h("label", { class: "check-row" },
+          h("input", {
+            type: "checkbox",
+            class: "check perf-toggle",
+            checked: this.device.performance(),
+            onchange: (e: Event) => this.device.setPerformance((e.target as HTMLInputElement).checked),
+          }),
+          " Performance mode",
+        ),
+        h("p", { class: "field-hint" }, "Keeps typing as light as possible: no image previews, code-block colours in notes, Jama links, matching-word or current-line highlights, spell check, minimap, animations or shadows. Applies at once."),
+        h("button", { type: "button", class: "btn btn-small", onclick: () => this.device.openDiagnostics() }, "Diagnostics…"),
       ),
       h("section", {}, h("h3", {}, "Keyboard"),
         h("div", { class: "inline" },

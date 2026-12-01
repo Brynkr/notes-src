@@ -127,6 +127,7 @@ Don't forward port 4747 on your router, and don't use `tailscale funnel` (that p
 | Follow a link | **Ctrl/⌘+click** it (or **Alt+Enter** with the cursor on it). A link to a note that doesn't exist yet (dashed) creates it |
 | Backlinks | "Linked from N notes" under each note |
 | Split screen | **Ctrl/⌘+\\**, Ctrl/⌘+click a note, or the layout buttons at the bottom right. **Alt+1…4** focuses a pane, **Alt+W** closes it. Drag a note from the list onto a pane to open it there; drag a pane's title bar onto another pane to swap them |
+| Pin and reorder notes | hover a note and click the pin (or **Alt+P** for the open note) to keep it at the top. Drag notes in the list to put them in your own order; new notes still appear at the top. **Newest first** (next to the "Notes" label) forgets the dragged order. Pins and order are per mode and sync to all your devices |
 | Note list | the button at the top left hides it; the same spot shows it again (or **Ctrl+K Ctrl+B**) |
 | IDE mode | the **`</>`** button at the top right. Adds a file tree (with folders, and **Outside folders** for projects elsewhere on this computer, desktop only), code highlighting (Python, C/C++, JS/TS, Rust, Go, Java, SQL…), a **Changes** view with diffs, git for outside project folders (tick files, commit, pull, push), and a minimap (its button sits next to `</>`). Notes mode is unchanged |
 | Delete / Trash | the bin button on a note moves it to the **Trash** (Undo in the message that pops up). The bin button in the sidebar opens the Trash: preview, restore, or delete forever. The Trash syncs to all your devices |
@@ -134,6 +135,7 @@ Don't forward port 4747 on your router, and don't use `tailscale funnel` (that p
 | Appearance | the palette button at the top right: 32 themes including pastels (or Automatic, following your system's light/dark), colour-blind friendly colours, note font, interface font, line spacing and width, borders, corners (sharp to round), shadows, tinted highlights, section-label style, spacing, line numbers, current-line highlight, spell check, cursor shape and blinking, animations. Saved per device |
 | Text size | the **− 100% +** control at the top right, or **Ctrl/⌘ +**, **Ctrl/⌘ −**, **Ctrl/⌘ 0** |
 | Settings | **Ctrl/⌘+,** or the gear at the bottom right |
+| Performance mode | **Settings → Performance**: one switch that turns off image previews, code-block colours in notes, Jama links, matching-word and current-line highlights, spell check, the minimap, animations and shadows, for the lightest possible typing. Per device. **Diagnostics…** beside it shows start-up time, loaded code, slow key presses, and the server's own timings |
 | Save / sync now | **Ctrl/⌘+S** / the ↻ button (both happen automatically) |
 
 Notes save as you type and sync about 8 seconds after you stop typing, every 3 minutes, when the window gets focus, and on exit.

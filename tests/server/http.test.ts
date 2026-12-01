@@ -266,6 +266,27 @@ describe("HTTP API: IDE folders and outside folders", () => {
     }
   });
 
+  test("order: pins and sidebar order per mode, saved as Home/.notes-order", async () => {
+    const s = await start();
+    try {
+      const H = { "Content-Type": "application/json", "X-Notes-App": "1" };
+      assert.deepEqual(await (await fetch(`${s.base}/api/order?mode=home`)).json(), { pinned: [], order: [] });
+      const put = await fetch(`${s.base}/api/order`, { method: "PUT", headers: H, body: JSON.stringify({ mode: "work", pinned: ["a.md", "../x.md"], order: ["b.md", "a.md"] }) });
+      assert.equal(put.status, 200);
+      assert.deepEqual(await put.json(), { pinned: ["a.md"], order: ["b.md"] });
+      assert.match(fs.readFileSync(path.join(s.dir, "Work", ".notes-order"), "utf8"), /\[pinned\]\na\.md\n\[order\]\nb\.md/);
+      assert.deepEqual(await (await fetch(`${s.base}/api/order?mode=work`)).json(), { pinned: ["a.md"], order: ["b.md"] });
+      assert.deepEqual(await (await fetch(`${s.base}/api/order?mode=home`)).json(), { pinned: [], order: [] });
+      const bad = await fetch(`${s.base}/api/order`, { method: "PUT", headers: H, body: JSON.stringify({ mode: "play" }) });
+      assert.equal(bad.status, 400);
+      // The order file is not a note.
+      assert.ok(!(await (await fetch(`${s.base}/api/notes`)).json()).some((n: { path: string }) => n.path.includes("notes-order")));
+    } finally {
+      await s.close();
+      fs.rmSync(s.dir, { recursive: true, force: true });
+    }
+  });
+
   test("outside folders: @id paths read, save and create; no delete; refused when not local", async () => {
     const proj = fs.mkdtempSync(path.join(os.tmpdir(), "notes-proj-"));
     fs.writeFileSync(path.join(proj, "main.py"), "print(1)\n");

@@ -13,6 +13,7 @@ import type { Queue } from "./git.ts";
 import { extractTitle, parseTags, splitFrontMatter } from "../shared/markdown.ts";
 import { conflictCopyName, isConflictCopy } from "./sync.ts";
 import { MODE_FOLDER, modeFolderOf, type Mode } from "../shared/modes.ts";
+import { formatOrder, normalizeOrder, ORDER_FILE, parseOrder, type NoteOrder } from "../shared/order.ts";
 import { baseName, IMAGE_TYPES, isImagePath, isNotePath, isTextFile, MAX_IMAGE_BYTES, SKIP_DIRS } from "../shared/files.ts";
 
 export { extractTitle, parseTags, splitFrontMatter };
@@ -299,6 +300,23 @@ export class NoteStore extends EventEmitter<NoteStoreEvents> {
     });
     const fromNote = path.posix.relative(path.posix.dirname(noteRel), rel);
     return { path: rel, markdown: `![](${fromNote})` };
+  }
+
+  /** A mode's pinned notes and sidebar order (shared/order.ts). */
+  async readOrder(mode: Mode): Promise<NoteOrder> {
+    const text = await fs.readFile(path.join(this.root, MODE_FOLDER[mode], ORDER_FILE), "utf8").catch(() => null);
+    return parseOrder(text);
+  }
+
+  /** Save a mode's order file, under the worktree lock like every other write; the next sync commits it. */
+  async writeOrder(mode: Mode, o: NoteOrder): Promise<NoteOrder> {
+    const clean = normalizeOrder(o);
+    const abs = path.join(this.root, MODE_FOLDER[mode], ORDER_FILE);
+    await this.lock.run(async () => {
+      await fs.mkdir(path.dirname(abs), { recursive: true });
+      await atomicWrite(abs, Buffer.from(formatOrder(clean), "utf8"));
+    });
+    return clean;
   }
 
   /** An embedded image's bytes and type. */

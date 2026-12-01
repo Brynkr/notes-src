@@ -406,6 +406,52 @@ try {
     await page.click('.layouts [aria-label="One pane"]');
   });
 
+  await step("pin notes and drag them into your own order; the order file syncs", async () => {
+    const rows = () => page.$$eval(".note-list > *", (els) => els.map((e) => (e.classList.contains("list-label") ? `[${e.firstChild.textContent}]` : e.querySelector(".note-title").firstChild.textContent)));
+    const pathOf = (title) => page.$$eval(".note-item", (els, t) => els.find((e) => e.querySelector(".note-title").firstChild.textContent === t)?.dataset.path, title);
+    const orderFile = () => (fs.existsSync(path.join(notesDir, "Home/.notes-order")) ? read("Home/.notes-order") : "");
+    const shopping = await pathOf("Shopping list");
+    await page.$eval(`.note-item[data-path="${shopping}"] .note-pin`, (e) => e.click());
+    await waitFor(async () => (await rows()).slice(0, 2).join("|") === "[Pinned]|Shopping list", "pinned at the top");
+    await waitFor(() => orderFile().includes(`[pinned]\n${shopping.slice(5)}\n`), "order file written");
+    // Drag the last note above the first unpinned one.
+    const before = (await rows()).filter((r) => !r.startsWith("[") && r !== "Shopping list");
+    const last = before[before.length - 1];
+    const lastPath = await pathOf(last);
+    const firstPath = await pathOf(before[0]);
+    await page.evaluate(
+      (s, d) => {
+        const src = document.querySelector(s);
+        const dst = document.querySelector(d);
+        const dt = new DataTransfer();
+        const y = dst.getBoundingClientRect().top + 2; // top half: drop before it
+        const fire = (el, type) => el.dispatchEvent(new DragEvent(type, { bubbles: true, cancelable: true, dataTransfer: dt, clientY: y }));
+        fire(src, "dragstart");
+        fire(dst, "dragover");
+        fire(dst, "drop");
+        fire(src, "dragend");
+      },
+      `.note-item[data-path="${lastPath}"]`,
+      `.note-item[data-path="${firstPath}"]`,
+    );
+    const expected = [last, ...before.slice(0, -1)];
+    await waitFor(async () => (await rows()).filter((r) => !r.startsWith("[") && r !== "Shopping list").join("|") === expected.join("|"), "moved to the top");
+    await waitFor(() => orderFile().includes(`[order]\n${lastPath.slice(5)}\n`), "order saved");
+    assert.ok((await rows()).includes("[Notes]"), "label for the hand-ordered list");
+    await shot("28-pinned-and-ordered");
+    // Alt+P pins the open note; "Newest first" forgets the dragged order.
+    await page.click(`.note-item[data-path="${lastPath}"]`);
+    await waitFor(async () => (await activeTitle()) === last, "opened");
+    await combo(["Alt"], "KeyP");
+    await waitFor(async () => (await rows()).slice(0, 3).join("|") === `[Pinned]|Shopping list|${last}`, "Alt+P pinned it");
+    await page.click(".list-sort");
+    await waitFor(() => /\[order\]\n$/.test(orderFile()), "order cleared, pins kept");
+    assert.match(orderFile(), /\[pinned\]\n.+\n.+\n\[order\]/);
+    // Unpin both again so later steps see the plain list.
+    for (const p of [shopping, lastPath]) await page.$eval(`.note-item[data-path="${p}"] .note-pin`, (e) => e.click());
+    await waitFor(async () => !(await rows()).includes("[Pinned]"), "unpinned");
+  });
+
   await step("Sublime keys: duplicate, add cursors, chords, auto-closed brackets; rebinding moves a command", async () => {
     await combo(["Control"], "KeyP");
     await page.type(".switcher-input", "Key practice");
@@ -444,8 +490,9 @@ try {
     const row = '.key-row[data-command="editor.duplicate"]';
     await page.waitForSelector(row);
     await shot("27-keys-dialog");
-    await page.click(`${row} .key-remove`);
-    await page.click(`${row} .key-add`);
+    // Clicked in the page: earlier toasts can sit over these buttons.
+    await page.$eval(`${row} .key-remove`, (e) => e.click());
+    await page.$eval(`${row} .key-add`, (e) => e.click());
     await combo(["Alt"], "KeyJ");
     // One key, then a moment with no second key: recorded as a single-key shortcut.
     await waitFor(() => page.$eval(row, (e) => !e.querySelector(".recording") && e.textContent.includes("Alt+J") && !e.textContent.includes("Ctrl+Shift+D")), "recorded");

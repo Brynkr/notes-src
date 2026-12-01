@@ -62,6 +62,7 @@ type G = (args: string[], options?: RunOptions) => Promise<GitResult>;
 
 export { isConflictCopy } from "../shared/conflicts.ts";
 import { isConflictCopy } from "../shared/conflicts.ts";
+import { formatOrder, mergeOrder, ORDER_FILE, parseOrder } from "../shared/order.ts";
 
 function pad(n: number): string {
   return String(n).padStart(2, "0");
@@ -349,7 +350,13 @@ export class SyncEngine extends EventEmitter {
       await this.opts.hooks.duringResolve?.(p);
       const ours = s.has(2);
       const theirs = s.has(3);
-      if (ours && theirs) {
+      if (ours && theirs && path.posix.basename(p) === ORDER_FILE) {
+        // Sidebar order and pins: merge both machines' changes, no conflict copy.
+        const show = async (stage: number) => (s.has(stage) ? (await g(["show", `:${stage}:${p}`], { allowFail: true })).stdout : "");
+        const merged = mergeOrder(parseOrder(await show(1)), parseOrder(await show(2)), parseOrder(await show(3)));
+        await fs.writeFile(path.join(repoRoot, p), formatOrder(merged));
+        await g(["add", "--", p]);
+      } else if (ours && theirs) {
         const host = await this.theirHost(g, p);
         const copy = await conflictCopyName(repoRoot, p, localDate(this.opts.now()), host, taken);
         taken.add(copy);

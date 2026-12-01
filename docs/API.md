@@ -50,6 +50,9 @@ Raspberry Pi (web UI + API) ──────git───┘
 | `POST /api/files` | `{ path }` | `{ path, text: "", hash }`: a new empty file at that path; `409` if it exists, `400` if the type isn't allowed |
 | `POST /api/images?note=P` | raw image bytes, `Content-Type: image/webp\|png\|jpeg\|gif` | `{ path, markdown }`: saved as `<Home\|Work>/images/<date-time>-<random>.<ext>`. `markdown` is `![](…)` relative to note P. Images over 5 MB are refused (`413`). The web UI shrinks images (to 1600 px WebP) before sending |
 | `GET /api/file?path=P` | | the image's bytes with its type. Names never change, so it may be cached indefinitely |
+| `GET /api/diagnostics` | | `{ server, folder, timings }`: version, Node, memory, uptime; note/file counts and index size; average and worst time of the last 50 calls per API route and per sync. Read-only, for Settings → Diagnostics |
+| `GET /api/order[?mode=home\|work]` | | `{ pinned, order }`: pinned notes (top first) and the hand-made sidebar order, as paths inside the mode folder (`"20261201-090000-todo.md"`). Notes in neither list are shown newest first, above the hand-ordered ones. Stored in `<Mode>/.notes-order` and synced; when two machines change it at once, sync merges the lists |
+| `PUT /api/order` | `{ mode, pinned, order }` | the saved `{ pinned, order }` (unsafe or non-`.md` paths dropped, duplicates removed) |
 | `GET /api/folders[?mode=home\|work]` | | `["Work", "Work/sensor", …]`: folders, including empty ones |
 | `POST /api/folders` | `{ path }` | `{ path }`: a new folder; it gets a hidden `.gitkeep` so it syncs. `409` if it exists |
 | `GET /api/outside` | | `[{ id, name, path }]`: IDE mode's outside folders (see below) |
@@ -110,6 +113,7 @@ Line endings: send `\n`. If the file on disk uses CRLF, the server writes CRLF.
 - `{ "type": "note-changed", "path": "…", "hash": "…" }`: content on disk changed
 - `{ "type": "note-deleted", "path": "…" }`
 - `{ "type": "notes-changed" }`: the list changed; re-fetch `/api/notes`
+- `{ "type": "order-changed" }`: pins or sidebar order changed (here or by a sync); re-fetch `/api/order`
 - `{ "type": "reconfigured" }`: settings switched folder or sync setup; start over
 
 Offline-first clients don't need events. Polling `/api/notes` when you sync is enough.

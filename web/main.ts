@@ -3,6 +3,7 @@
 import type { NoteMeta, SyncStatusDto } from "../shared/types.ts";
 import { linkKey, resolveLink } from "../shared/links.ts";
 import { inMode, MODE_FOLDER, MODE_LABEL, modeFolderOf } from "../shared/modes.ts";
+import { isNotePath } from "../shared/files.ts";
 import { ModeStore } from "./state/mode.ts";
 import { IdeStore } from "./state/ide.ts";
 import type { Explorer } from "./ui/explorer.ts";
@@ -15,6 +16,9 @@ import { PaneGrid } from "./ui/panes.ts";
 import { editorForTarget, type EditorPrefs } from "./editor/cm.ts";
 import { editorCommands } from "./editor/commands.ts";
 import { installKeys, registerCommands, type KeyCommand } from "./keys/keys.ts";
+import { startPerfMonitor } from "./perfmon.ts";
+
+startPerfMonitor();
 import { setJamaUrl } from "./editor/jama.ts";
 import { Sidebar } from "./ui/sidebar.ts";
 import { ConflictBanner, originalOf, StatusBar } from "./ui/statusbar.ts";
@@ -197,6 +201,11 @@ async function refreshNotes(): Promise<void> {
         void explorer?.refreshOutside();
       }
       rebuildLinkKeys();
+      if (!orderLoaded) {
+        orderLoaded = true;
+        void refreshOrder();
+        performance.mark("notes:list-shown");
+      }
       sidebar.setNotes(modeNotes());
       grid.notesChanged();
       sidebar.setActivePath(workspace.active.notePath);
@@ -271,8 +280,28 @@ const sidebar = new Sidebar({
   createFolder,
   addOutside,
   explorer: explorerSlot,
+  saveOrder: (o) => {
+    const m = mode.value;
+    api.saveOrder(m, o).catch((err: Error) => toast(`Couldn't save the note order: ${err.message}`, "error"));
+  },
 });
+
+/** Pins and hand-made order of the current mode's notes (synced through the repo). */
+let orderSeq = 0;
+let orderLoaded = false; // first loaded with the note list (not before setup)
+async function refreshOrder(): Promise<void> {
+  const seq = ++orderSeq;
+  const m = mode.value;
+  try {
+    const o = await api.order(m);
+    if (seq === orderSeq && m === mode.value) sidebar.setOrder(o);
+  } catch {
+    /* offline and never cached: newest first */
+  }
+}
+
 mode.onChange(() => {
+  void refreshOrder();
   sidebar.modeChanged();
   sidebar.setNotes(modeNotes());
   if (ide.value) {
@@ -282,7 +311,14 @@ mode.onChange(() => {
 });
 /** Editor options; the minimap only in IDE mode. */
 function editorPrefs(a = appearance.value): EditorPrefs {
-  return { lineNumbers: a.lineNumbers, activeLine: a.activeLine, spellcheck: a.spellcheck, closeBrackets: a.closeBrackets, minimap: ide.value && a.minimap };
+  return {
+    lineNumbers: a.lineNumbers,
+    activeLine: a.activeLine,
+    spellcheck: a.spellcheck,
+    closeBrackets: a.closeBrackets,
+    minimap: ide.value && a.minimap && !a.performance,
+    performance: a.performance,
+  };
 }
 
 /** IDE mode on/off: file tree and changes in the sidebar, "Go to" includes code files. */
@@ -382,7 +418,31 @@ const settingsDialog = new SettingsDialog({
   },
   beforeApply: () => buffers.flushAll(),
   openKeyboard: () => void openKeyboard(),
+  device: {
+    performance: () => appearance.value.performance,
+    setPerformance: (on) => appearance.set({ performance: on }),
+    openDiagnostics: () => void openDiagnostics(),
+  },
 });
+
+/** Settings → Diagnostics: loaded the first time it opens. */
+let diagnosticsDialog: import("./ui/diagnostics.ts").DiagnosticsDialog | null = null;
+async function openDiagnostics(): Promise<void> {
+  if (!diagnosticsDialog) {
+    const { DiagnosticsDialog } = await import("./ui/diagnostics.ts");
+    diagnosticsDialog = new DiagnosticsDialog({
+      facts: () => ({
+        openPanes: workspace.state.panes.length,
+        openBuffers: buffers.all().length,
+        largestOpenChars: Math.max(0, ...buffers.all().map((b) => b.doc.length)),
+        performanceMode: appearance.value.performance,
+      }),
+      onClosed: () => (settingsDialog.isOpen ? undefined : grid.focusActive()),
+    });
+    root.append(diagnosticsDialog.el);
+  }
+  diagnosticsDialog.show();
+}
 
 /** Settings → Keyboard shortcuts: its code loads the first time it opens. */
 let keyboardDialog: import("./ui/keyboard.ts").KeyboardDialog | null = null;
@@ -414,7 +474,7 @@ const scrim = h("div", { class: "scrim", onclick: () => setSidebarOpen(false) })
 const topbar = new TopBar(appearance, { goto: () => switcher.show(), ide });
 topbar.el.prepend(sidebarToggle);
 appearance.onChange((a, changed) => {
-  if (changed.some((k) => k === "lineNumbers" || k === "activeLine" || k === "spellcheck" || k === "closeBrackets" || k === "minimap")) {
+  if (changed.some((k) => k === "lineNumbers" || k === "activeLine" || k === "spellcheck" || k === "closeBrackets" || k === "minimap" || k === "performance")) {
     grid.applyEditorPrefs(editorPrefs(a));
   }
   // Fonts and sizes change line heights: let the editors re-measure.
@@ -496,7 +556,7 @@ window.addEventListener(
     }
     if (e.key === "Escape") {
       // Close whichever dialog is open, wherever the focus is.
-      for (const d of [keyboardDialog, historyDialog, trashDialog, settingsDialog, diffDialog]) {
+      for (const d of [keyboardDialog, diagnosticsDialog, historyDialog, trashDialog, settingsDialog, diffDialog]) {
         if (d?.isOpen) {
           e.preventDefault();
           d.close();
@@ -543,6 +603,12 @@ registerCommands([
   }),
   app("toggleIde", "Switch IDE mode on or off", [], () => ide.set(!ide.value)),
   app("dailyNote", "Today's note", ["Alt-d"], () => openDailyNote()),
+  app("togglePin", "Pin or unpin this note", ["Alt-p"], () => {
+    const p = workspace.active.notePath;
+    if (!p || !isNotePath(p)) return false;
+    sidebar.togglePin(p);
+    toast(sidebar.isPinned(p) ? "Pinned to the top of the list." : "Unpinned.", "info", [], 1500);
+  }),
   app("openToSide", "Open this note to the side", ["Mod-\\"], () => workspace.openToSide(workspace.active.notePath)),
   ...[1, 2, 3, 4].map((n) =>
     app(`focusPane${n}`, `Go to pane ${n}`, [`Alt-${n}`], () => {
@@ -557,6 +623,11 @@ registerCommands([
   app("save", "Save now", ["Mod-s"], () => saveAll()), // also stops the browser's "Save page" dialog
   app("settings", "Settings", ["Mod-,"], () => void settingsDialog.show()),
   app("keyboardShortcuts", "Keyboard shortcuts", ["Mod-k Mod-s"], () => void openKeyboard()),
+  app("performanceMode", "Performance mode on or off", [], () => {
+    appearance.set({ performance: !appearance.value.performance });
+    toast(`Performance mode ${appearance.value.performance ? "on" : "off"}.`, "info", [], 1500);
+  }),
+  app("diagnostics", "Diagnostics", [], () => void openDiagnostics()),
   app("zoomIn", "Zoom in (note text)", ["Mod-=", "Mod-+", "Mod-Shift-="], () => appearance.zoomBy(0.1)),
   app("zoomOut", "Zoom out (note text)", ["Mod--"], () => appearance.zoomBy(-0.1)),
   app("zoomReset", "Reset zoom", ["Mod-0"], () => appearance.set({ zoom: 1 })),
@@ -603,6 +674,9 @@ const connectEvents = () => subscribe(
         if (ide.value && explorer?.showingChanges) refreshChangesSoon();
         setTimeout(() => void warmOfflineCache(), 3000);
         break;
+      case "order-changed":
+        void refreshOrder();
+        break;
       case "reconfigured":
         // Another folder or sync setup: save what's open, then start fresh.
         void buffers.flushAll().finally(() => location.reload());
@@ -614,6 +688,7 @@ const connectEvents = () => subscribe(
     if (connected && !wasConnected) {
       // Catch up on anything missed while disconnected.
       void refreshNotes();
+      void refreshOrder();
       void buffers.revalidate();
       for (const b of buffers.all()) if (b.dirty) buffers.scheduleSave(b, 0);
     }

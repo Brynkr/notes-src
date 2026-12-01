@@ -12,6 +12,8 @@ import { dataDir, type Config } from "./config.ts";
 import { Git, Queue } from "./git.ts";
 import { NoteStore } from "./notes.ts";
 import { inMode, modeFolderOf, type Mode } from "../shared/modes.ts";
+import { ORDER_FILE } from "../shared/order.ts";
+import { timings } from "./diagnostics.ts";
 import { isNotePath, isTextFile } from "../shared/files.ts";
 import { SearchIndex } from "./search.ts";
 import { isEarlierVersion, SyncEngine, SyncScheduler } from "./sync.ts";
@@ -61,6 +63,7 @@ export class NotesRuntime extends EventEmitter<RuntimeEvents> {
   readonly git: Git;
   readonly store: NoteStore;
   readonly search: SearchIndex;
+  private readonly indexFile: string;
   readonly engine: SyncEngine;
   readonly scheduler: SyncScheduler;
   readonly watcher: NoteWatcher;
@@ -73,7 +76,7 @@ export class NotesRuntime extends EventEmitter<RuntimeEvents> {
     this.git = new Git(repoRoot);
     const worktreeLock = new Queue();
     this.store = new NoteStore({ root: this.notesRoot, worktreeLock, machineName: cfg.machineName });
-    const indexFile = path.join(dataDir(), "index", createHash("sha256").update(this.notesRoot).digest("hex").slice(0, 16) + ".sqlite");
+    const indexFile = (this.indexFile = path.join(dataDir(), "index", createHash("sha256").update(this.notesRoot).digest("hex").slice(0, 16) + ".sqlite"));
     this.search = new SearchIndex(indexFile);
     this.engine = new SyncEngine({ git: this.git, remote: cfg.remote, branch: cfg.branch, machineName: cfg.machineName, worktreeLock });
     this.scheduler = new SyncScheduler(this.engine, { idleMs: cfg.syncIdleSeconds * 1000, intervalMs: cfg.syncIntervalSeconds * 1000 });
@@ -143,11 +146,37 @@ export class NotesRuntime extends EventEmitter<RuntimeEvents> {
       this.emitEvent({ type: "notes-changed" });
       this.emitEvent({ type: "status", status: this.status() });
     });
-    this.engine.on("status", () => this.emitEvent({ type: "status", status: this.status() }));
+    let syncStarted = 0;
+    this.engine.on("status", (st: { state: string; lastAttemptMs: number | null }) => {
+      if (st.state === "syncing") syncStarted = st.lastAttemptMs ?? Date.now();
+      else if (syncStarted) {
+        timings.record("sync (whole run)", Date.now() - syncStarted);
+        syncStarted = 0;
+      }
+      this.emitEvent({ type: "status", status: this.status() });
+    });
     this.engine.on("merged", (repoPaths: string[]) => {
       const prefix = notesPrefix ? notesPrefix + "/" : "";
+      if (repoPaths.some((p) => p.endsWith("/" + ORDER_FILE) || p === ORDER_FILE)) this.emitEvent({ type: "order-changed" });
       this.watcher.poke(repoPaths.filter((p) => p.startsWith(prefix)).map((p) => p.slice(prefix.length)));
     });
+  }
+
+  /** Numbers for Settings → Diagnostics. */
+  diagnostics(): Record<string, number | string> {
+    const all = [...this.store.known.values()];
+    let indexBytes = 0;
+    try {
+      indexBytes = fs.statSync(this.indexFile).size;
+    } catch {
+      /* not written yet */
+    }
+    return {
+      notes: all.filter((k) => isNotePath(k.meta.path)).length,
+      files: all.length,
+      indexBytes,
+      syncState: this.status().state,
+    };
   }
 
   reindex(p: string): void {

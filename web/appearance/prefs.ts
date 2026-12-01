@@ -63,6 +63,8 @@ export interface Appearance {
   minimap: boolean;
   /** Text zoom for notes, 0.7–2. */
   zoom: number;
+  /** Performance mode: drop the heavier extras (see EditorPrefs.performance, [data-perf] in style.css). */
+  performance: boolean;
 }
 
 export const DEFAULTS: Appearance = {
@@ -89,6 +91,7 @@ export const DEFAULTS: Appearance = {
   tints: true,
   minimap: true,
   zoom: 1,
+  performance: false,
 };
 
 export const ZOOM_MIN = 0.7;
@@ -130,6 +133,7 @@ export function validate(raw: unknown): Appearance {
     tints: typeof r.tints === "boolean" ? r.tints : d.tints,
     minimap: typeof r.minimap === "boolean" ? r.minimap : d.minimap,
     zoom: typeof r.zoom === "number" && Number.isFinite(r.zoom) ? clampZoom(r.zoom) : d.zoom,
+    performance: typeof r.performance === "boolean" ? r.performance : d.performance,
   };
 }
 
@@ -234,10 +238,11 @@ export class AppearanceStore {
     root.dataset.cursor = a.cursor;
     root.dataset.cursorBlink = a.cursorBlink ? "on" : "off";
     root.dataset.colorblind = a.colorblind ? "on" : "off";
-    root.dataset.shadows = a.shadows ? "on" : "off";
+    root.dataset.shadows = a.shadows && !a.performance ? "on" : "off";
     root.dataset.labels = a.capsLabels ? "caps" : "plain";
     root.dataset.tints = a.tints ? "on" : "off";
     root.dataset.corners = a.corners;
+    root.dataset.perf = a.performance ? "on" : "off";
     for (const meta of document.querySelectorAll<HTMLMetaElement>('meta[name="theme-color"]')) {
       meta.content = c.bg;
       meta.removeAttribute("media");

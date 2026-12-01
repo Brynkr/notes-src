@@ -194,6 +194,8 @@ export type ServerEvent =
   | { type: "note-changed"; path: string; hash: string }
   | { type: "note-deleted"; path: string }
   | { type: "notes-changed" }
+  /** A mode's pinned notes or sidebar order changed (GET /api/order again). */
+  | { type: "order-changed" }
   /** Settings changed the notes folder or sync setup: reload the page. */
   | { type: "reconfigured" };
 

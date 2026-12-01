@@ -1,5 +1,6 @@
 // Thin client for the server's HTTP API.
 
+import type { NoteOrder } from "../shared/order.ts";
 import type {
   ChangeEntry,
   CommitEntry,
@@ -88,6 +89,9 @@ export const api = {
     return data;
   },
   /** Folders (including empty ones) of a mode. */
+  diagnostics: <T>() => call<T>("GET", "/api/diagnostics"),
+  order: (mode: Mode) => call<NoteOrder>("GET", `/api/order?mode=${mode}`),
+  saveOrder: (mode: Mode, o: NoteOrder) => call<NoteOrder>("PUT", "/api/order", { mode, ...o }),
   folders: (mode: Mode) => call<string[]>("GET", `/api/folders?mode=${mode}`),
   createFolder: (path: string) => call<{ path: string }>("POST", "/api/folders", { path }),
   /** IDE mode's outside folders (on this computer only; 403 over the network). */

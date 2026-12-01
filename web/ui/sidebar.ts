@@ -3,7 +3,8 @@
 import { MARK_END, MARK_START, type NoteMeta, type SearchHit } from "../../shared/types.ts";
 import { MODE_FOLDER, MODE_LABEL, MODES, pathInMode, type Mode } from "../../shared/modes.ts";
 import { api } from "../api.ts";
-import { makeNoteDraggable } from "./dnd.ts";
+import { dragKind, makeNoteDraggable, NOTE_DRAG } from "./dnd.ts";
+import { applyOrder, EMPTY_ORDER, type NoteOrder } from "../../shared/order.ts";
 import { h, icons, modKey, relativeTime } from "./dom.ts";
 import { onKeysChanged, shortcutLabel } from "../keys/keys.ts";
 
@@ -23,6 +24,8 @@ export interface SidebarDeps {
   collapse: () => void;
   mode: () => Mode;
   setMode: (mode: Mode) => void;
+  /** Save the current mode's pins and order (paths inside the mode folder). */
+  saveOrder: (o: NoteOrder) => void;
 }
 
 export class Sidebar {
@@ -42,6 +45,7 @@ export class Sidebar {
   private blurTimer: ReturnType<typeof setTimeout> | null = null;
   private notes: NoteMeta[] = [];
   private hits: SearchHit[] | null = null;
+  private order: NoteOrder = EMPTY_ORDER;
   private activePath: string | null = null;
   private cursor = -1;
   private searchTimer: ReturnType<typeof setTimeout> | null = null;
@@ -154,6 +158,43 @@ export class Sidebar {
     else this.runSearch(); // results may have changed
   }
 
+  /** The current mode's pinned notes and hand-made order. */
+  setOrder(o: NoteOrder): void {
+    this.order = o;
+    if (this.hits === null) this.render();
+  }
+
+  isPinned(path: string): boolean {
+    return this.order.pinned.includes(pathInMode(path));
+  }
+
+  /** Pin a note to the top of the list, or unpin it. */
+  togglePin(path: string): void {
+    const rel = pathInMode(path);
+    const pinned = this.order.pinned.includes(rel) ? this.order.pinned.filter((p) => p !== rel) : [...this.order.pinned, rel];
+    this.changeOrder({ pinned, order: this.order.order.filter((p) => p !== rel) });
+  }
+
+  private changeOrder(o: NoteOrder): void {
+    this.order = o;
+    this.render();
+    this.deps.saveOrder(o);
+  }
+
+  /** Drop `path` before or after `target` (both full paths); dropping among pinned notes pins it. */
+  private moveNote(path: string, target: string, after: boolean): void {
+    if (path === target) return;
+    const { pinned, rest } = applyOrder(this.notes, this.order, (n) => pathInMode(n.path));
+    const rel = (n: NoteMeta) => pathInMode(n.path);
+    const pins = pinned.map(rel).filter((p) => p !== pathInMode(path));
+    // Every unpinned note gets a place, so the order stays as shown from now on.
+    const others = rest.map(rel).filter((p) => p !== pathInMode(path));
+    const t = pathInMode(target);
+    const list = pins.includes(t) ? pins : others;
+    list.splice(list.indexOf(t) + (after ? 1 : 0), 0, pathInMode(path));
+    this.changeOrder({ pinned: pins, order: others });
+  }
+
   setActivePath(path: string | null): void {
     this.activePath = path;
     for (const el of this.list.querySelectorAll<HTMLElement>("[data-path]")) {
@@ -239,7 +280,19 @@ export class Sidebar {
     }
   }
 
-  private item(path: string, title: string, sub: Node | string, conflict: boolean): HTMLElement {
+  private item(path: string, title: string, sub: Node | string, conflict: boolean, reorder = false): HTMLElement {
+    const pinned = this.isPinned(path);
+    const pin = h("span", {
+      class: `note-pin${pinned ? " on" : ""}`,
+      role: "button",
+      title: pinned ? "Unpin" : "Pin to the top",
+      "aria-label": pinned ? "Unpin" : "Pin to the top",
+      html: icons.pin,
+      onclick: (e: MouseEvent) => {
+        e.stopPropagation();
+        this.togglePin(path);
+      },
+    });
     const el = h(
       "button",
       {
@@ -253,15 +306,43 @@ export class Sidebar {
           if (e.button === 1) this.deps.open(path, true);
         },
       },
-      h("span", { class: "note-title" }, title, conflict ? h("span", { class: "badge" }, "conflict") : null),
+      h("span", { class: "note-title" }, title, conflict ? h("span", { class: "badge" }, "conflict") : null, pin),
       h("span", { class: "note-sub" }, sub),
     );
-    makeNoteDraggable(el, path); // drop it on a pane to open it there
+    makeNoteDraggable(el, path); // drop it on a pane to open it there, or on the list to move it
+    if (reorder) {
+      const side = (e: DragEvent) => e.clientY > el.getBoundingClientRect().top + el.offsetHeight / 2;
+      el.addEventListener("dragover", (e) => {
+        if (dragKind(e) !== "note") return;
+        e.preventDefault();
+        if (e.dataTransfer) e.dataTransfer.dropEffect = "copy";
+        el.classList.toggle("drop-after", side(e));
+        el.classList.toggle("drop-before", !side(e));
+      });
+      el.addEventListener("dragleave", () => el.classList.remove("drop-before", "drop-after"));
+      el.addEventListener("drop", (e) => {
+        el.classList.remove("drop-before", "drop-after");
+        const from = e.dataTransfer?.getData(NOTE_DRAG);
+        if (!from || !this.notes.some((n) => n.path === from)) return;
+        e.preventDefault();
+        this.moveNote(from, path, side(e));
+      });
+    }
     return el;
   }
 
+  /** Shown once the list has a hand-made order: go back to newest first. */
+  private sortButton(): HTMLElement | null {
+    if (!this.order.order.length) return null;
+    return h(
+      "button",
+      { type: "button", class: "list-sort", title: "Forget the order you dragged and sort by last change", onclick: () => this.changeOrder({ pinned: this.order.pinned, order: [] }) },
+      "Newest first",
+    );
+  }
+
   render(): void {
-    const drawn = JSON.stringify([this.hits, this.cursor, this.activePath, this.notes.map((n) => [n.path, n.title, n.conflict, Math.floor(n.modifiedMs / 60000)])]);
+    const drawn = JSON.stringify([this.hits, this.cursor, this.activePath, this.order, this.notes.map((n) => [n.path, n.title, n.conflict, Math.floor(n.modifiedMs / 60000)])]);
     if (drawn === this.drawn && this.list.childElementCount) return;
     this.drawn = drawn;
     this.list.replaceChildren();
@@ -282,11 +363,18 @@ export class Sidebar {
       this.list.append(h("p", { class: "list-empty" }, "No notes yet. Press + to write your first one."));
       return;
     }
-    for (const n of this.notes) {
+    const { pinned, rest } = applyOrder(this.notes, this.order, (n) => pathInMode(n.path));
+    const row = (n: NoteMeta) => {
       const shown = pathInMode(n.path);
       const folder = shown.includes("/") ? shown.slice(0, shown.lastIndexOf("/")) + " · " : "";
-      this.list.append(this.item(n.path, n.title, folder + relativeTime(n.modifiedMs), n.conflict));
+      return this.item(n.path, n.title, folder + relativeTime(n.modifiedMs), n.conflict, true);
+    };
+    if (pinned.length) {
+      this.list.append(h("div", { class: "list-label" }, "Pinned"), ...pinned.map(row), h("div", { class: "list-label" }, "Notes", this.sortButton()));
+    } else if (this.order.order.length) {
+      this.list.append(h("div", { class: "list-label" }, "Notes", this.sortButton()));
     }
+    this.list.append(...rest.map(row));
   }
 }
 

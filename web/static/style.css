@@ -1026,3 +1026,31 @@ html:not([data-ide="on"]) .minimap-btn { display: none; }
 .key-remove:hover { color: var(--bad); }
 .key-add.recording { border-color: var(--accent); color: var(--accent); }
 .key-reset-space { width: 28px; }
+
+/* Pinned notes and hand-made order in the note list */
+.list-label { display: flex; align-items: center; justify-content: space-between; padding: 8px 10px 3px; font-size: 11px; color: var(--faint); }
+[data-labels="caps"] .list-label { text-transform: uppercase; letter-spacing: 0.06em; }
+.list-sort { border: 0; background: none; padding: 0; font: inherit; color: var(--faint); cursor: pointer; text-transform: none; letter-spacing: 0; }
+.list-sort:hover { color: var(--accent); }
+.note-title { position: relative; }
+.note-pin { display: inline-flex; margin-left: auto; padding-left: 6px; color: var(--faint); opacity: 0; cursor: pointer; flex: none; }
+.note-pin svg { width: 13px; height: 13px; }
+.note-item:hover .note-pin, .note-item:focus-visible .note-pin { opacity: 1; }
+.note-pin.on { opacity: 1; color: var(--accent); }
+.note-pin:hover { color: var(--accent); }
+.note-item.drop-before { box-shadow: inset 0 2px 0 var(--accent); }
+.note-item.drop-after { box-shadow: inset 0 -2px 0 var(--accent); }
+
+/* Performance mode (Settings): no animations, transitions or blur, and a steady cursor.
+   Decorative shadows go too: prefs.ts applies the "Shadows off" styles. */
+html[data-perf="on"] *, html[data-perf="on"] *::before, html[data-perf="on"] *::after {
+  animation: none !important;
+  transition: none !important;
+  backdrop-filter: none !important;
+}
+
+/* Settings → Diagnostics */
+.diag-dialog { width: min(640px, 100%); }
+.diag-list { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 3px 16px; margin: 0; font-size: 13.5px; }
+.diag-list dt { color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.diag-list dd { margin: 0; text-align: right; font-variant-numeric: tabular-nums; }

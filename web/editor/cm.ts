@@ -86,6 +86,8 @@ const codeTheme = EditorView.theme({
 
 /** True in editors showing a code or text file rather than a note. */
 const isCodeEditor = Facet.define<boolean, boolean>({ combine: (v) => v.some(Boolean) });
+/** The note an editor shows (for image paths when extras come back on). */
+const notePathFacet = Facet.define<string, string>({ combine: (v) => v[0] ?? "" });
 
 /** Editor options from the Appearance panel, switchable on live editors. */
 export interface EditorPrefs {
@@ -96,7 +98,24 @@ export interface EditorPrefs {
   minimap: boolean;
   /** Typing an opening bracket or quote adds the closing one. */
   closeBrackets: boolean;
+  /**
+   * Performance mode: no image previews, code-fence highlighting, Jama links,
+   * matching-word highlights, current-line highlight or spell check.
+   */
+  performance: boolean;
 }
+
+/** The optional extras performance mode drops (notes get images and fence highlighting too). */
+const extrasSlot = new Compartment();
+function extrasExtension(perf: boolean, notePath: string | null): Extension {
+  if (perf) return notePath ? markdownLang(false) : [];
+  return [jamaLinks, highlightSelectionMatches(), notePath ? [markdownLang(true), noteImages(notePath)] : []];
+}
+function markdownLang(fences: boolean): Extension {
+  return markdown({ base: markdownLanguage, codeLanguages: fences ? fenceLanguage : undefined });
+}
+/** Last performance setting applied to each editor, so other option changes don't re-parse. */
+const perfApplied = new WeakMap<EditorView, boolean>();
 
 /**
  * CodeMirror's own keys, minus every command the key table (web/keys) owns:
@@ -136,10 +155,10 @@ function setMinimap(view: EditorView, on: boolean): void {
 }
 
 function prefsExtension(p: EditorPrefs, code: boolean): Extension {
-  const spell = p.spellcheck && !code;
+  const spell = p.spellcheck && !code && !p.performance;
   return [
     p.lineNumbers || code ? [lineNumbers(), highlightActiveLineGutter()] : [],
-    p.activeLine ? highlightActiveLine() : [],
+    p.activeLine && !p.performance ? highlightActiveLine() : [],
     p.closeBrackets ? [closeBrackets(), keymap.of(closeBracketsKeymap)] : [],
     EditorView.contentAttributes.of({ spellcheck: String(spell), autocorrect: spell ? "on" : "off", autocapitalize: code ? "off" : "sentences" }),
   ];
@@ -147,7 +166,13 @@ function prefsExtension(p: EditorPrefs, code: boolean): Extension {
 
 /** Apply new editor options to an open editor (and re-measure after font changes). */
 export function applyEditorPrefs(view: EditorView, p: EditorPrefs): void {
-  view.dispatch({ effects: prefsSlot.reconfigure(prefsExtension(p, view.state.facet(isCodeEditor))) });
+  const code = view.state.facet(isCodeEditor);
+  const effects = [prefsSlot.reconfigure(prefsExtension(p, code))];
+  if (perfApplied.get(view) !== p.performance) {
+    perfApplied.set(view, p.performance);
+    effects.push(extrasSlot.reconfigure(extrasExtension(p.performance, code ? null : view.state.facet(notePathFacet))));
+  }
+  view.dispatch({ effects });
   setMinimap(view, p.minimap);
 }
 
@@ -178,13 +203,12 @@ export function createEditor(opts: {
     ? [isCodeEditor.of(true), langSlot.of([]), syntaxHighlighting(codeHighlight), Prec.high(codeTheme)]
     : [
         EditorView.lineWrapping,
-        markdown({ base: markdownLanguage, codeLanguages: fenceLanguage }),
+        notePathFacet.of(buffer.path),
         syntaxHighlighting(markdownHighlight),
         syntaxHighlighting(codeHighlight),
         placeholder("Start writing…"),
         wikiLinks(opts.links),
         taskCheckboxes(),
-        noteImages(buffer.path),
       ];
 
   let paneEditor!: PaneEditor;
@@ -204,10 +228,9 @@ export function createEditor(opts: {
         dropCursor(),
         prefsSlot.of(prefsExtension(opts.prefs, code)),
         mapSlot.of([]),
-        jamaLinks,
+        extrasSlot.of(extrasExtension(opts.prefs.performance, code ? null : buffer.path)),
         indentOnInput(),
         bracketMatching(),
-        highlightSelectionMatches(),
         search({ top: true }),
         kind,
         keymap.of([
@@ -287,6 +310,7 @@ export function createEditor(opts: {
     },
   };
   store.attach(buffer, paneEditor);
+  perfApplied.set(view, opts.prefs.performance);
   if (opts.prefs.minimap) setMinimap(view, true);
   if (code) {
     // The editor is usable at once; highlighting appears when the parser arrives.

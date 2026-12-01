@@ -10,6 +10,7 @@
 // - With a password set (required whenever other machines can reach the
 //   server), every request needs HTTP Basic auth.
 
+import { timings } from "./diagnostics.ts";
 import { createHash, timingSafeEqual } from "node:crypto";
 import fs from "node:fs";
 import http from "node:http";
@@ -53,6 +54,7 @@ export interface RuntimeLike {
   changes?(mode: Mode | null): Promise<ChangeEntry[]>;
   commits?(mode: Mode | null, limit?: number): Promise<CommitEntry[]>;
   fileAt?(commit: string, path: string): Promise<string | null>;
+  diagnostics?(): Record<string, number | string>;
 }
 
 export interface SettingsHandlers {
@@ -230,6 +232,22 @@ export function createApp(ctx: AppContext) {
     switch (route) {
       case "GET /api/info":
         return send(res, 200, ctx.info());
+      case "GET /api/diagnostics": {
+        const m = process.memoryUsage();
+        const r = ctx.runtime();
+        return send(res, 200, {
+          server: {
+            version: ctx.info().version,
+            node: process.version,
+            platform: `${process.platform} ${process.arch}`,
+            uptimeSeconds: Math.round(process.uptime()),
+            rssMB: Math.round(m.rss / 1048576),
+            heapUsedMB: Math.round(m.heapUsed / 1048576),
+          },
+          folder: r?.diagnostics?.() ?? null,
+          timings: timings.summary(),
+        });
+      }
       case "GET /api/status":
         return send(res, 200, rt().status());
       case "GET /api/notes": {
@@ -242,6 +260,21 @@ export function createApp(ctx: AppContext) {
         const mode = modeParam(url);
         const all = await rt().store.files();
         return send(res, 200, mode ? all.filter((n) => inMode(n.path, mode)) : all);
+      }
+      case "GET /api/order": {
+        // Pinned notes and hand-made sidebar order for a mode (paths inside the mode folder).
+        return send(res, 200, await rt().store.readOrder(modeParam(url) ?? "home"));
+      }
+      case "PUT /api/order": {
+        const body = await readJson<{ mode?: string; pinned?: unknown; order?: unknown }>(req);
+        const mode = body.mode ?? "home";
+        if (!isMode(mode)) throw new HttpError(400, 'mode must be "home" or "work"');
+        const list = (v: unknown) => (Array.isArray(v) ? v.filter((x): x is string => typeof x === "string") : []);
+        const r = rt();
+        const saved = await r.store.writeOrder(mode, { pinned: list(body.pinned), order: list(body.order) });
+        r.saved([]);
+        broadcast({ type: "order-changed" });
+        return send(res, 200, saved);
       }
       case "GET /api/folders": {
         // Folders, including empty ones (IDE mode's tree shows them).
@@ -614,7 +647,15 @@ export function createApp(ctx: AppContext) {
         res.end(JSON.stringify({ error: stopping ? "Notes is shutting down…" : "Notes is starting…" }));
         return;
       }
-      if (url.pathname.startsWith("/api/")) await api(req, res, url);
+      if (url.pathname.startsWith("/api/")) {
+        const t0 = performance.now();
+        try {
+          await api(req, res, url);
+        } finally {
+          // The event stream stays open for good: not a timing.
+          if (url.pathname !== "/api/events") timings.record(`${req.method ?? "GET"} ${url.pathname}`, performance.now() - t0);
+        }
+      }
       else serveStatic(req, res, url);
     } catch (err) {
       if (res.headersSent) {
