@@ -17,7 +17,8 @@ import http from "node:http";
 import path from "node:path";
 import zlib from "node:zlib";
 import { keysForNote } from "../shared/links.ts";
-import { inMode, isMode, type Mode } from "../shared/modes.ts";
+import { inMode, isMode, MODE_FOLDER, MODES, modeOf, type Mode } from "../shared/modes.ts";
+import { isNotePath } from "../shared/files.ts";
 import type {
   ChangeEntry,
   CommitEntry,
@@ -216,6 +217,29 @@ export function createApp(ctx: AppContext) {
     return { store: outside().store(o.id), rel: o.rel, prefix: `@${o.id}/` };
   }
 
+  /** Pinned or hand-ordered notes that moved keep their place (or leave it, when they moved to the other mode). */
+  async function followOrder(store: NoteStore, moved: [string, string][]): Promise<void> {
+    const to = new Map(moved);
+    if (!moved.some(([o]) => isNotePath(o))) return;
+    for (const mode of MODES) {
+      const o = await store.readOrder(mode);
+      const prefix = `${MODE_FOLDER[mode]}/`;
+      let changed = false;
+      const follow = (list: string[]) =>
+        list.flatMap((rel) => {
+          const n = to.get(prefix + rel);
+          if (n === undefined) return [rel];
+          changed = true;
+          return n.startsWith(prefix) ? [n.slice(prefix.length)] : [];
+        });
+      const next = { pinned: follow(o.pinned), order: follow(o.order) };
+      if (changed) {
+        await store.writeOrder(mode, next);
+        broadcast({ type: "order-changed" });
+      }
+    }
+  }
+
   /** Optional ?mode=home|work filter. */
   function modeParam(url: URL): Mode | null {
     const m = url.searchParams.get("mode");
@@ -298,6 +322,26 @@ export function createApp(ctx: AppContext) {
       }
       case "GET /api/outside":
         return send(res, 200, outside().list());
+      case "POST /api/move": {
+        // Rename or move a file or folder (IDE mode's tree). Both paths in the same place: the notes folder or one outside folder.
+        const body = await readJson<{ from?: string; to?: string }>(req);
+        const a = target(String(body.from ?? ""));
+        const b = target(String(body.to ?? ""));
+        if (a.prefix !== b.prefix) throw new HttpError(400, "Files can only move within the same folder tree.");
+        if (!a.prefix && MODES.some((m) => MODE_FOLDER[m].toLowerCase() === a.rel.replace(/\/+$/, "").toLowerCase())) {
+          throw new HttpError(400, `The ${MODE_FOLDER[modeOf(a.rel + "/x")]} folder itself can't be renamed or moved.`);
+        }
+        const moved = await a.store.move(a.rel, b.rel);
+        if (a.prefix) {
+          broadcast({ type: "notes-changed" });
+        } else {
+          const r = rt();
+          await followOrder(r.store, moved);
+          r.saved(moved.map(([, n]) => n));
+          broadcast({ type: "notes-changed" });
+        }
+        return send(res, 200, { moved: moved.map(([o, n]) => [a.prefix + o, a.prefix + n]) });
+      }
       case "GET /api/outside/browse":
         outside(); // local only, like everything else about outside folders
         return send(res, 200, browseFolders(url.searchParams.get("path")));

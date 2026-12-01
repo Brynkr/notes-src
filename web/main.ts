@@ -131,6 +131,27 @@ async function addOutside(absPath: string): Promise<void> {
   }
 }
 
+/**
+ * Rename or move a file or folder (IDE mode's tree). Open editors follow: their
+ * text is saved first, then each pane showing a moved file shows it at its new path.
+ */
+async function movePath(from: string, to: string): Promise<boolean> {
+  await buffers.flushAll();
+  try {
+    const { moved } = await api.move(from, to);
+    for (const [old, now] of moved) {
+      buffers.forget(old);
+      workspace.renamed(old, now);
+    }
+    await refreshNotes();
+    if (moved.length === 1) explorer?.setActivePath(workspace.active.notePath);
+    return true;
+  } catch (err) {
+    toast(`Couldn't move it: ${(err as Error).message}`, "error");
+    return false;
+  }
+}
+
 /** Move a note to the Trash, with an Undo button. */
 async function deleteNote(path: string): Promise<void> {
   const title = notes.find((n) => n.path === path)?.title ?? path;
@@ -257,6 +278,8 @@ function loadIde(): Promise<void> {
       },
       addOutside: () => void chooseOutsideFolder(m),
       local: () => serverIsLocal,
+      move: movePath,
+      trash: (path) => void deleteNote(path),
     });
     explorerSlot.replaceChildren(explorer.el);
   });
@@ -399,6 +422,11 @@ const grid = new PaneGrid({
     requestAnimationFrame(() => grid.focusActive());
   },
   showHistory: (target) => void historyDialog.show(target),
+  reveal: (folder) => {
+    setSidebarOpen(true);
+    explorer?.reveal(folder);
+  },
+  outsideName: (id) => explorer?.outsideName(id) ?? "Outside folder",
   editorPrefs: () => editorPrefs(),
   links: {
     notes: () => notes,

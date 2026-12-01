@@ -32,6 +32,10 @@ export interface PaneDeps {
   openInPane: (path: string, paneId: string) => void;
   showHistory: (target: HistoryTarget) => void;
   editorPrefs: () => EditorPrefs;
+  /** IDE mode's breadcrumbs: show this folder (full path) in the file tree. */
+  reveal: (folder: string) => void;
+  /** An outside folder's name, for breadcrumbs ("@ab12cd34/…"). */
+  outsideName: (id: string) => string;
 }
 
 const BACKLINKS_KEY = "notes-app:backlinks-open";
@@ -42,6 +46,9 @@ class Pane {
   private readonly titleEl: HTMLElement;
   private readonly dotEl: HTMLElement;
   private readonly langEl: HTMLElement;
+  /** Folder path of the open file, shown in IDE mode only (CSS). */
+  private readonly crumbsEl: HTMLElement;
+  private crumbsFor = "";
   private readonly body: HTMLElement;
   private readonly deleteBtn: HTMLButtonElement;
   private readonly historyBtn: HTMLButtonElement;
@@ -62,6 +69,7 @@ class Pane {
     this.titleEl = h("span", { class: "pane-title" });
     this.dotEl = h("span", { class: "dirty-dot", "aria-hidden": "true" });
     this.langEl = h("span", { class: "pane-lang", hidden: true });
+    this.crumbsEl = h("span", { class: "pane-crumbs" });
     this.historyBtn = h("button", {
       class: "icon-btn",
       title: "History",
@@ -122,6 +130,7 @@ class Pane {
             for (const el of document.querySelectorAll(".pane.drop-target")) el.classList.remove("drop-target");
           },
         },
+        this.crumbsEl,
         this.titleEl,
         this.dotEl,
         h("span", { class: "spacer" }),
@@ -165,7 +174,7 @@ class Pane {
 
   private onDragOver(e: DragEvent): void {
     const kind = dragKind(e);
-    if (!kind || (kind === "pane" && draggingPane === this.id)) return;
+    if (!kind || kind === "folder" || (kind === "pane" && draggingPane === this.id)) return;
     e.preventDefault();
     e.stopPropagation();
     if (e.dataTransfer) e.dataTransfer.dropEffect = kind === "pane" ? "move" : "copy";
@@ -175,7 +184,7 @@ class Pane {
   /** A note dropped here opens here; a pane dropped here swaps places with this one. */
   private onDrop(e: DragEvent): void {
     const kind = dragKind(e);
-    if (!kind) return;
+    if (!kind || kind === "folder") return;
     e.preventDefault();
     e.stopPropagation();
     this.el.classList.remove("drop-target");
@@ -363,6 +372,8 @@ class Pane {
   private showEmpty(): void {
     this.titleEl.textContent = "No note";
     this.titleEl.removeAttribute("title");
+    this.crumbsEl.replaceChildren();
+    this.crumbsFor = "";
     this.langEl.hidden = true;
     this.imageBtn.hidden = true;
     this.dotEl.className = "dirty-dot";
@@ -386,6 +397,31 @@ class Pane {
     );
   }
 
+  /** "Work › sensor ›" before the file name; each part shows that folder in the tree. */
+  private renderCrumbs(path: string): void {
+    this.crumbsFor = path;
+    const parts = path.split("/").slice(0, -1);
+    const out: Node[] = [];
+    parts.forEach((part, i) => {
+      const full = parts.slice(0, i + 1).join("/");
+      const label = i === 0 && /^@[0-9a-f]{8}$/.test(part) ? this.deps.outsideName(part.slice(1)) : part;
+      out.push(
+        h("button", {
+          type: "button",
+          class: "crumb",
+          title: `Show ${full} in the file tree`,
+          draggable: "false",
+          onclick: (e: Event) => {
+            e.stopPropagation();
+            this.deps.reveal(full);
+          },
+        }, label),
+        h("span", { class: "crumb-sep", "aria-hidden": "true" }, "›"),
+      );
+    });
+    this.crumbsEl.replaceChildren(...out);
+  }
+
   private refreshHeader(): void {
     if (this.titleFrame) return;
     this.titleFrame = requestAnimationFrame(() => {
@@ -397,6 +433,7 @@ class Pane {
       const note = isNotePath(b.path);
       this.titleEl.textContent = note ? extractTitle(b.doc.sliceString(0, 4000), b.path) /* the title is near the top: don't copy the whole note per keystroke */ : baseName(b.path);
       this.titleEl.title = b.path;
+      if (this.crumbsFor !== b.path) this.renderCrumbs(b.path);
       this.langEl.hidden = note;
       this.imageBtn.hidden = !note;
       this.langEl.textContent = note ? "" : (languageName(b.path) ?? "");

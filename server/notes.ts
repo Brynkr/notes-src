@@ -459,6 +459,42 @@ export class NoteStore extends EventEmitter<NoteStoreEvents> {
     });
   }
 
+  /**
+   * Rename or move a file or a folder inside this store (IDE mode's tree).
+   * Never overwrites: refused if the target exists. Returns each moved file as
+   * [old path, new path].
+   */
+  async move(from: string, to: string): Promise<[string, string][]> {
+    const src = typeof from === "string" ? from.replace(/\/+$/, "") : "";
+    const dst = typeof to === "string" ? to.replace(/\/+$/, "") : "";
+    if (!src || !dst || src === dst) throw new BadPath("Choose a different name or place");
+    let isFile = false;
+    try {
+      isFile = (await fs.stat(this.resolve(src))).isFile();
+    } catch {
+      /* not a file path, or not there: try it as a folder */
+    }
+    // Folders are validated like a file inside them (no "..", no hidden segments, under the root).
+    const srcAbs = isFile ? this.resolve(src) : path.dirname(resolveNotePath(this.root, `${src}/x.md`));
+    const dstAbs = isFile ? this.resolve(dst) : path.dirname(resolveNotePath(this.root, `${dst}/x.md`));
+    if (!isFile) {
+      const st = await fs.stat(srcAbs).catch(() => null);
+      if (!st?.isDirectory()) throw new NotFound(`No such file or folder: ${src}`);
+      if (dst.startsWith(`${src}/`)) throw new BadPath("A folder can't go inside itself");
+    }
+    return this.lock.run(async () => {
+      if (await exists(dstAbs)) throw new Exists(`${dst} already exists`);
+      const movedFrom = isFile ? [src] : [...this.known.keys()].filter((k) => k.startsWith(`${src}/`));
+      await fs.mkdir(path.dirname(dstAbs), { recursive: true });
+      if (isFile) await moveFile(srcAbs, dstAbs);
+      else await fs.rename(srcAbs, dstAbs);
+      const pairs: [string, string][] = movedFrom.map((p) => [p, dst + p.slice(src.length)]);
+      for (const [old] of pairs) this.known.delete(old);
+      await this.scan(pairs.map(([, n]) => n));
+      return pairs;
+    });
+  }
+
   /** Notes in the Trash, most recently deleted first. */
   async listTrash(): Promise<TrashItem[]> {
     const items: TrashItem[] = [];

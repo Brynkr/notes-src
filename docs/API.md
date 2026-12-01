@@ -59,6 +59,7 @@ Raspberry Pi (web UI + API) ──────git───┘
 | `POST /api/outside` | `{ path }` | `{ id, name, path }`: add a folder by its absolute path. `400` for drives, the home folder, the notes folder, or a missing folder |
 | `DELETE /api/outside?id=I` | | forget a folder (its files stay where they are) |
 | `GET /api/outside/files?id=I` | | like `/api/files`, with paths `@I/…` |
+| `POST /api/move` | `{ from, to }` | `{ moved: [[old, new], …] }`: rename or move a file or a folder (IDE mode). Both paths in the notes folder, or both in the same outside folder (`@I/…`). Never overwrites (`409`); the `Home`/`Work` folders themselves can't move (`400`); a file keeps an allowed type. Pins and hand-made order follow a moved note (`order-changed`). The next sync commits it as a rename |
 | `GET /api/outside/browse[?path=P]` | | `{ path, parent, dirs, places }`: the sub-folder names of `P` (default: the home folder), hidden ones left out, for the in-app folder chooser. Folder names only, never files; `400` if `P` isn't a folder; `403` like every outside-folder call when other machines can reach the server |
 | `GET /api/outside/folders?id=I` | | like `/api/folders`, with paths `@I/…` |
 | `GET /api/outside/git?id=I` | | `{ id, repo, branch, upstream, ahead, behind, changes: [{ path, status }] }` for a folder inside a git repository (`repo: false` otherwise) |

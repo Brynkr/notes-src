@@ -287,6 +287,47 @@ describe("HTTP API: IDE folders and outside folders", () => {
     }
   });
 
+  test("move: rename a file, move a folder, never overwrite; pins follow the note", async () => {
+    const s = await start();
+    const H = { "Content-Type": "application/json", "X-Notes-App": "1" };
+    const move = (from: string, to: string) => fetch(`${s.base}/api/move`, { method: "POST", headers: H, body: JSON.stringify({ from, to }) });
+    try {
+      for (const [p, t] of [["Work/sensor/read.py", "print(1)\n"], ["Work/sensor/lib/util.py", "x = 1\n"], ["Work/plan.md", "# Plan\n"], ["Work/other.md", "# Other\n"]] as const) {
+        fs.mkdirSync(path.dirname(path.join(s.dir, p)), { recursive: true });
+        fs.writeFileSync(path.join(s.dir, p), t);
+      }
+      await fetch(`${s.base}/api/notes`); // let the store see them
+      await fetch(`${s.base}/api/order`, { method: "PUT", headers: H, body: JSON.stringify({ mode: "work", pinned: ["plan.md"], order: ["other.md"] }) });
+
+      const r1 = await move("Work/sensor/read.py", "Work/sensor/reader.py");
+      assert.equal(r1.status, 200);
+      assert.deepEqual((await r1.json()).moved, [["Work/sensor/read.py", "Work/sensor/reader.py"]]);
+      assert.equal(fs.readFileSync(path.join(s.dir, "Work/sensor/reader.py"), "utf8"), "print(1)\n");
+
+      const r2 = await move("Work/sensor", "Work/devices/sensor");
+      assert.equal(r2.status, 200);
+      assert.deepEqual((await r2.json()).moved.map((m: string[]) => m[1]).sort(), ["Work/devices/sensor/lib/util.py", "Work/devices/sensor/reader.py"]);
+      assert.ok(fs.existsSync(path.join(s.dir, "Work/devices/sensor/lib/util.py")));
+      const files = (await (await fetch(`${s.base}/api/files?mode=work`)).json()).map((f: { path: string }) => f.path);
+      assert.ok(files.includes("Work/devices/sensor/reader.py") && !files.some((f: string) => f.startsWith("Work/sensor/")), files.join(" "));
+
+      assert.equal((await move("Work/plan.md", "Work/other.md")).status, 409, "never overwrites");
+      assert.equal((await move("Work/devices", "Work/devices/inner")).status, 400, "not into itself");
+      assert.equal((await move("Work", "Home/Work")).status, 400, "mode folders stay");
+      assert.equal((await move("Work/plan.md", "Work/plan.exe")).status, 400, "still an allowed file type");
+      assert.equal((await move("Work/plan.md", "../plan.md")).status, 400);
+
+      // A pinned note keeps its pin when renamed, and loses it when it moves to Home.
+      assert.equal((await move("Work/plan.md", "Work/plans/plan.md")).status, 200);
+      assert.deepEqual(await (await fetch(`${s.base}/api/order?mode=work`)).json(), { pinned: ["plans/plan.md"], order: ["other.md"] });
+      assert.equal((await move("Work/other.md", "Home/other.md")).status, 200);
+      assert.deepEqual(await (await fetch(`${s.base}/api/order?mode=work`)).json(), { pinned: ["plans/plan.md"], order: [] });
+    } finally {
+      await s.close();
+      fs.rmSync(s.dir, { recursive: true, force: true });
+    }
+  });
+
   test("outside folders: @id paths read, save and create; no delete; refused when not local", async () => {
     const proj = fs.mkdtempSync(path.join(os.tmpdir(), "notes-proj-"));
     fs.writeFileSync(path.join(proj, "main.py"), "print(1)\n");
@@ -315,6 +356,11 @@ describe("HTTP API: IDE folders and outside folders", () => {
       assert.deepEqual(await (await fetch(`${s.base}/api/backlinks?path=${p}`)).json(), []);
       assert.equal((await fetch(`${s.base}/api/note?path=${encodeURIComponent(`@${id}/../escape.py`)}`)).status, 400);
       assert.equal((await fetch(`${s.base}/api/note?path=${encodeURIComponent("@00000000/x.py")}`)).status, 400, "unknown folder");
+      // Moves stay inside the outside folder.
+      const mv = (from: string, to: string) => fetch(`${s.base}/api/move`, { method: "POST", headers: H, body: JSON.stringify({ from, to }) });
+      assert.equal((await mv(`@${id}/lib/util.py`, `@${id}/lib/helpers.py`)).status, 200);
+      assert.ok(fs.existsSync(path.join(proj, "lib", "helpers.py")));
+      assert.equal((await mv(`@${id}/lib/helpers.py`, "Home/helpers.py")).status, 400, "not out of the outside folder");
       // The in-app folder chooser: folder names only, hidden ones left out.
       fs.mkdirSync(path.join(proj, ".hidden"));
       const b = await (await fetch(`${s.base}/api/outside/browse?path=${encodeURIComponent(proj)}`)).json();

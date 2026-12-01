@@ -7,7 +7,7 @@ import { MODE_FOLDER, pathInMode, type Mode } from "../../shared/modes.ts";
 import { baseName } from "../../shared/files.ts";
 import { api } from "../api.ts";
 import { h, icons, relativeTime, toast } from "./dom.ts";
-import { makeNoteDraggable } from "./dnd.ts";
+import { dragKind, FOLDER_DRAG, makeFolderDraggable, makeNoteDraggable, NOTE_DRAG } from "./dnd.ts";
 
 export interface ExplorerDeps {
   mode: () => Mode;
@@ -19,6 +19,15 @@ export interface ExplorerDeps {
   addOutside: () => void;
   /** Outside folders are offered only when this server is reachable from this computer alone. */
   local: () => boolean;
+  /** Rename or move a file or folder (full paths); true when it worked. */
+  move: (from: string, to: string) => Promise<boolean>;
+  /** Move a file in the notes folder to the Trash (with Undo). */
+  trash: (path: string) => void;
+}
+
+/** The tree a path belongs to: "" for the notes folder, "@<id>/" for an outside folder. */
+function treeOf(full: string): string {
+  return /^@[0-9a-f]{8}\//.exec(full)?.[0] ?? "";
 }
 
 /** One file's change. Each side is a commit ("HEAD" or a hash), "now" (the file as saved), or null (no file). */
@@ -47,6 +56,15 @@ interface TreeItem {
 }
 
 type OutsideData = { files: NoteMeta[]; folders: string[] } | { error: string };
+
+async function copy(text: string): Promise<void> {
+  try {
+    await navigator.clipboard.writeText(text);
+    toast("Path copied.", "info", [], 1500);
+  } catch {
+    toast(text, "info", [], 6000); // no clipboard here (plain http): show it to copy by hand
+  }
+}
 
 const STATUS_LABEL: Record<ChangeEntry["status"], string> = { A: "Added", M: "Modified", D: "Deleted" };
 
@@ -79,6 +97,20 @@ export class Explorer {
       h("button", { type: "button", "data-tab": t, "aria-pressed": String(t === this.tab), onclick: () => this.setTab(t) }, t === "files" ? "Files" : "Changes"),
     );
     this.filesEl = h("div", { class: "tree", role: "tree", "aria-label": "Files" });
+    this.filesEl.addEventListener("contextmenu", (e) => this.onContextMenu(e));
+    this.filesEl.addEventListener("keydown", (e) => this.onTreeKey(e));
+    // Dropping on empty space in the tree moves a file or folder to the top of the mode's folder.
+    this.filesEl.addEventListener("dragover", (e) => {
+      if ((e.target as Element).closest(".tree-row") || !dragKind(e)) return;
+      e.preventDefault();
+    });
+    this.filesEl.addEventListener("drop", (e) => {
+      if ((e.target as Element).closest(".tree-row")) return;
+      const from = e.dataTransfer?.getData(NOTE_DRAG) || e.dataTransfer?.getData(FOLDER_DRAG);
+      if (!from || treeOf(from)) return;
+      e.preventDefault();
+      void this.deps.move(from, `${MODE_FOLDER[this.deps.mode()]}/${baseName(from)}`);
+    });
     this.changesEl = h("div", { class: "changes", hidden: true, "aria-label": "Changes" });
     this.el = h(
       "div",
@@ -94,6 +126,25 @@ export class Explorer {
           "aria-label": "New folder",
           html: icons.folderPlus,
           onclick: () => this.deps.newIn("folder", `${MODE_FOLDER[this.deps.mode()]}/`),
+        }),
+        h("button", {
+          type: "button",
+          class: "icon-btn explorer-reveal",
+          title: "Show the open file in the tree",
+          "aria-label": "Show the open file in the tree",
+          html: icons.target,
+          onclick: () => this.reveal(this.activePath),
+        }),
+        h("button", {
+          type: "button",
+          class: "icon-btn explorer-collapse",
+          title: "Collapse all folders",
+          "aria-label": "Collapse all folders",
+          html: icons.collapse,
+          onclick: () => {
+            this.expanded.clear();
+            this.renderTree();
+          },
         }),
       ),
       this.filesEl,
@@ -258,7 +309,12 @@ export class Explorer {
         const rel = relPrefix ? `${relPrefix}/${name}` : name;
         const key = `${keyBase}:${rel}`;
         const sub = dir.dirs.get(name)!;
-        rows.push(this.dirLine(key, name, depth, `${sub.full}/`, sub.full, null, false));
+        const line = this.dirLine(key, name, depth, `${sub.full}/`, sub.full, null, false);
+        const dirRow = line.querySelector<HTMLElement>(".tree-dir")!;
+        dirRow.dataset.full = sub.full;
+        makeFolderDraggable(dirRow, sub.full);
+        this.acceptDrops(dirRow, sub.full, key);
+        rows.push(line);
         if (this.expanded.has(key)) walk(sub, rel, depth + 1);
       }
       for (const f of [...dir.files].sort((a, b) => baseName(a.path).localeCompare(baseName(b.path)))) {
@@ -269,6 +325,7 @@ export class Explorer {
             class: `tree-row tree-file${f.path === this.activePath ? " active" : ""}${f.conflict ? " is-conflict" : ""}`,
             role: "treeitem",
             "data-path": f.path,
+            "data-full": f.path,
             title: f.path,
             style: `--depth:${depth}`,
             onclick: (e: MouseEvent) => this.deps.open(f.path, e.metaKey || e.ctrlKey),
@@ -347,6 +404,157 @@ export class Explorer {
         extra,
       ),
     );
+  }
+
+  // --- tree actions ---------------------------------------------------------------
+
+  outsideName(id: string): string | undefined {
+    return this.outside.find((o) => o.id === id)?.name;
+  }
+
+  /** Unfold the folders above `path`, select it, and scroll it into view. */
+  reveal(path: string | null): void {
+    if (!path) return;
+    if (this.tab !== "files") this.setTab("files");
+    const file = this.files.some((f) => f.path === path) || /\.[^/]+$/.test(path);
+    if (file) this.setActivePath(path);
+    else {
+      // A folder: unfold it and the ones above it.
+      const m = /^@([0-9a-f]{8})(?:\/(.*))?$/.exec(path);
+      const parts = (m ? (m[2] ?? "") : pathInMode(`${path}/x`).slice(0, -2)).split("/").filter(Boolean);
+      if (m) this.expanded.add(`o:${m[1]}`);
+      for (let i = 1; i <= parts.length; i++) this.expanded.add(m ? `o:${m[1]}:${parts.slice(0, i).join("/")}` : `m:${parts.slice(0, i).join("/")}`);
+      this.renderTree();
+    }
+    requestAnimationFrame(() => this.filesEl.querySelector<HTMLElement>(`.tree-file[data-path="${CSS.escape(path)}"], .tree-dir[data-full="${CSS.escape(path)}"]`)?.scrollIntoView({ block: "nearest" }));
+  }
+
+  /** Dropping a file or folder on a folder row moves it inside. */
+  private acceptDrops(row: HTMLElement, folder: string, key: string): void {
+    row.addEventListener("dragover", (e) => {
+      if (!dragKind(e)) return;
+      e.preventDefault();
+      row.classList.add("drop-target");
+    });
+    row.addEventListener("dragleave", () => row.classList.remove("drop-target"));
+    row.addEventListener("drop", (e) => {
+      row.classList.remove("drop-target");
+      const from = e.dataTransfer?.getData(NOTE_DRAG) || e.dataTransfer?.getData(FOLDER_DRAG);
+      if (!from) return;
+      e.preventDefault();
+      e.stopPropagation();
+      if (treeOf(from) !== treeOf(folder)) return void toast("Files can only move within the same folder tree.", "info", [], 3000);
+      if (from === folder || folder.startsWith(`${from}/`)) return;
+      const to = `${folder}/${baseName(from)}`;
+      if (to === from) return;
+      this.expanded.add(key);
+      void this.deps.move(from, to);
+    });
+  }
+
+  private menu: HTMLElement | null = null;
+
+  private closeMenu = (): void => {
+    this.menu?.remove();
+    this.menu = null;
+    document.removeEventListener("mousedown", this.onOutsideMenu, true);
+  };
+
+  private onOutsideMenu = (e: MouseEvent): void => {
+    if (this.menu && !this.menu.contains(e.target as Node)) this.closeMenu();
+  };
+
+  private onContextMenu(e: MouseEvent): void {
+    const row = (e.target as Element).closest<HTMLElement>(".tree-row");
+    const full = row?.dataset.full;
+    if (!row || !full) return;
+    e.preventDefault();
+    const isDir = row.classList.contains("tree-dir");
+    const inNotes = !treeOf(full);
+    const items: [string, () => void][] = isDir
+      ? [
+          ["New file…", () => this.deps.newIn("file", `${full}/`)],
+          ["New folder…", () => this.deps.newIn("folder", `${full}/`)],
+          ["Rename…", () => this.startRename(row, full)],
+          ["Copy path", () => void copy(full)],
+        ]
+      : [
+          ["Open to the side", () => this.deps.open(full, true)],
+          ["Rename…", () => this.startRename(row, full)],
+          ...(inNotes ? ([["Move to Trash", () => this.deps.trash(full)]] as [string, () => void][]) : []),
+          ["Copy path", () => void copy(full)],
+        ];
+    this.closeMenu();
+    this.menu = h(
+      "div",
+      { class: "context-menu", role: "menu" },
+      ...items.map(([label, run]) =>
+        h("button", { type: "button", role: "menuitem", onclick: () => (this.closeMenu(), run()) }, label),
+      ),
+    );
+    document.body.append(this.menu);
+    const r = this.menu.getBoundingClientRect();
+    this.menu.style.left = `${Math.min(e.clientX, innerWidth - r.width - 4)}px`;
+    this.menu.style.top = `${Math.min(e.clientY, innerHeight - r.height - 4)}px`;
+    this.menu.querySelector<HTMLElement>("button")?.focus();
+    this.menu.addEventListener("keydown", (k) => {
+      if (k.key === "Escape") this.closeMenu();
+    });
+    document.addEventListener("mousedown", this.onOutsideMenu, true);
+  }
+
+  /** F2 renames, Delete moves to the Trash (notes folder only). */
+  private onTreeKey(e: KeyboardEvent): void {
+    const row = (e.target as Element).closest<HTMLElement>(".tree-row");
+    const full = row?.dataset.full;
+    if (!row || !full || (e.target as Element).tagName === "INPUT") return;
+    if (e.key === "F2") {
+      e.preventDefault();
+      this.startRename(row, full);
+    } else if (e.key === "Delete" && row.classList.contains("tree-file") && !treeOf(full)) {
+      e.preventDefault();
+      this.deps.trash(full);
+    }
+  }
+
+  /** Rename in place: Enter keeps it, Escape (or clicking away) doesn't. */
+  private startRename(row: HTMLElement, full: string): void {
+    const old = baseName(full);
+    const input = h("input", { class: "tree-rename", value: old, spellcheck: "false", "aria-label": `New name for ${old}` }) as HTMLInputElement;
+    let done = false;
+    const finish = async (keep: boolean) => {
+      if (done) return;
+      done = true;
+      const name = input.value.trim();
+      if (keep && name && name !== old && !name.includes("/")) {
+        const dir = full.slice(0, full.length - old.length);
+        if (!(await this.deps.move(full, dir + name))) {
+          this.treeDrawn = "";
+          this.renderTree();
+        }
+      } else {
+        this.treeDrawn = "";
+        this.renderTree();
+      }
+    };
+    input.addEventListener("keydown", (e) => {
+      e.stopPropagation();
+      if (e.key === "Enter") {
+        e.preventDefault();
+        void finish(true);
+      } else if (e.key === "Escape") {
+        e.preventDefault();
+        void finish(false);
+      }
+    });
+    input.addEventListener("blur", () => void finish(false));
+    // A text field inside the row's <button> doesn't take typing in every browser: swap the whole row.
+    const editRow = h("div", { class: `tree-row tree-renaming ${row.classList.contains("tree-dir") ? "tree-dir" : "tree-file"}`, style: row.getAttribute("style") ?? "" }, h("span", { class: "tree-chevron", "aria-hidden": "true" }), input);
+    row.replaceWith(editRow);
+    input.focus();
+    // Select the name without its extension, like other editors.
+    const dot = old.lastIndexOf(".");
+    input.setSelectionRange(0, dot > 0 && row.classList.contains("tree-file") ? dot : old.length);
   }
 
   // --- changes -----------------------------------------------------------------

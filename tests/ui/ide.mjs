@@ -212,6 +212,71 @@ try {
     await shot("28-ide-folders");
   });
 
+  await step("tree actions: rename (F2 and menu), drag a file into a folder, collapse all, reveal, breadcrumbs", async () => {
+    // spi.c is open (previous step). Breadcrumbs show its folders in IDE mode.
+    await waitFor(() => page.$$eval(".pane.active .pane-crumbs .crumb", (els) => els.map((e) => e.textContent).join("/") === "Work/drivers"), "breadcrumbs");
+    // F2 on the tree row renames in place; the open editor follows.
+    await page.focus('.tree-file[data-path="Work/drivers/spi.c"]');
+    await page.keyboard.press("F2");
+    await page.waitForSelector(".tree-rename");
+    assert.equal(await page.evaluate(() => document.activeElement.value.slice(document.activeElement.selectionStart, document.activeElement.selectionEnd)), "spi", "name selected without its extension");
+    await page.keyboard.type("bus");
+    await page.keyboard.press("Enter");
+    await page.waitForSelector('.tree-file[data-path="Work/drivers/bus.c"]');
+    assert.ok(fs.existsSync(path.join(repo, "Work/drivers/bus.c")) && !fs.existsSync(path.join(repo, "Work/drivers/spi.c")));
+    await waitFor(async () => (await activeTitle()) === "bus.c", "open pane follows the rename");
+    // Right-click a folder: rename from the menu.
+    await page.click('.tree-dir[data-key="m:drivers"]', { button: "right" });
+    await page.waitForSelector(".context-menu");
+    await shot("29-ide-context-menu");
+    await page.$$eval(".context-menu button", (els) => els.find((b) => b.textContent === "Rename…").click());
+    await page.waitForSelector(".tree-rename");
+    await page.evaluate(() => {
+      document.activeElement.value = "hw";
+    });
+    await page.keyboard.press("Enter");
+    await page.waitForSelector('.tree-file[data-path="Work/hw/bus.c"]');
+    await waitFor(async () => (await page.$eval(".pane.active .pane-title", (e) => e.title)) === "Work/hw/bus.c", "pane follows the folder");
+    // Drag config.json onto the hw folder.
+    if ((await page.$eval('.tree-dir[data-key="m:sensor"]', (e) => e.getAttribute("aria-expanded"))) !== "true") await clickSafe('.tree-dir[data-key="m:sensor"]');
+    await page.waitForSelector('.tree-file[data-path="Work/sensor/config.json"]');
+    const moved = await page.evaluate(() => {
+      const src = document.querySelector('.tree-file[data-path="Work/sensor/config.json"]');
+      const dst = document.querySelector('.tree-dir[data-key="m:hw"]');
+      const dt = new DataTransfer();
+      const fire = (el, type) => el.dispatchEvent(new DragEvent(type, { bubbles: true, cancelable: true, dataTransfer: dt }));
+      fire(src, "dragstart");
+      const accepted = !fire(dst, "dragover");
+      fire(dst, "drop");
+      fire(src, "dragend");
+      return accepted;
+    });
+    assert.equal(moved, true, "a folder accepts a file");
+    await waitFor(() => fs.existsSync(path.join(repo, "Work/hw/config.json")), "moved on disk");
+    await page.waitForSelector('.tree-file[data-path="Work/hw/config.json"]');
+    // Collapse all, then reveal the open file.
+    await page.click(".explorer-collapse");
+    await waitFor(async () => !(await page.$('.tree-file[data-path="Work/hw/bus.c"]')), "collapsed");
+    await page.click(".explorer-reveal");
+    await page.waitForSelector('.tree-file.active[data-path="Work/hw/bus.c"]');
+    // A breadcrumb shows its folder in the tree.
+    await page.click(".explorer-collapse");
+    await page.$$eval(".pane.active .pane-crumbs .crumb", (els) => els.find((b) => b.textContent === "hw").click());
+    await page.waitForSelector('.tree-dir[data-key="m:hw"][aria-expanded="true"]');
+    // Renaming onto an existing name is refused and nothing changes.
+    await page.focus('.tree-file[data-path="Work/hw/config.json"]');
+    await page.keyboard.press("F2");
+    await page.waitForSelector(".tree-rename");
+    await page.evaluate(() => {
+      document.activeElement.value = "bus.c";
+    });
+    await page.keyboard.press("Enter");
+    await page.waitForSelector(".toast-error");
+    assert.ok(fs.existsSync(path.join(repo, "Work/hw/config.json")), "not overwritten");
+    assert.equal(fs.readFileSync(path.join(repo, "Work/hw/bus.c"), "utf8"), "", "bus.c untouched");
+    await page.waitForSelector('.tree-file[data-path="Work/hw/config.json"] .tree-name');
+  });
+
   await step("outside folders: add one from this computer, open and edit a file there, remove it from the list", async () => {
     const proj = path.join(root, "my-project");
     fs.mkdirSync(path.join(proj, "src"), { recursive: true });

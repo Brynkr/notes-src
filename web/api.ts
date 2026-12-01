@@ -96,6 +96,7 @@ export const api = {
   createFolder: (path: string) => call<{ path: string }>("POST", "/api/folders", { path }),
   /** IDE mode's outside folders (on this computer only; 403 over the network). */
   outside: () => call<OutsideFolder[]>("GET", "/api/outside"),
+  move: (from: string, to: string) => call<{ moved: [string, string][] }>("POST", "/api/move", { from, to }),
   browse: <T>(path: string) => call<T>("GET", `/api/outside/browse?path=${q(path)}`),
   addOutside: (path: string) => call<OutsideFolder>("POST", "/api/outside", { path }),
   removeOutside: (id: string) => call<{ ok: true }>("DELETE", `/api/outside?id=${q(id)}`),
