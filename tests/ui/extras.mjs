@@ -86,6 +86,9 @@ try {
     await sleep(500);
     assert.ok(requests.includes("/app.js"));
     assert.equal(requests.filter((p) => /\/chunks\/(ide|languages|minimap|keyboard|diagnostics)-/.test(p)).length, 0, requests.join(" "));
+    // Start-up budget: about 555 KB in Dec 2026 (the HTML/CSS/JS parsers stay out: scripts/build.mjs, web/editor/htmllite.ts).
+    const jsBytes = await page.evaluate(() => performance.getEntriesByType("resource").filter((r) => r.name.endsWith(".js")).reduce((a, r) => a + r.decodedBodySize, 0));
+    assert.ok(jsBytes < 620 * 1024, `start-up JavaScript ${Math.round(jsBytes / 1024)} KB`);
     assert.equal(await page.$(".minimap-btn:not([hidden])") && (await page.$eval(".minimap-btn", (e) => getComputedStyle(e).display)), "none", "minimap button hidden outside IDE mode");
   });
 

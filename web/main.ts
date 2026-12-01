@@ -672,7 +672,7 @@ const connectEvents = () => subscribe(
       case "notes-changed":
         refreshNotesSoon();
         if (ide.value && explorer?.showingChanges) refreshChangesSoon();
-        setTimeout(() => void warmOfflineCache(), 3000);
+        warmSoon();
         break;
       case "order-changed":
         void refreshOrder();
@@ -821,6 +821,16 @@ function registerOffline(): void {
 }
 
 let warming = false;
+/** Re-warm once things go quiet: every save changes the list, and typing shouldn't trigger a fetch each time. */
+let warmTimer: ReturnType<typeof setTimeout> | null = null;
+function warmSoon(): void {
+  if (warmTimer) clearTimeout(warmTimer);
+  warmTimer = setTimeout(() => {
+    warmTimer = null;
+    void warmOfflineCache();
+  }, 15_000);
+}
+
 async function warmOfflineCache(): Promise<void> {
   if (warming || !navigator.serviceWorker.controller) return;
   warming = true;

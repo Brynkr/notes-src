@@ -37,8 +37,22 @@ const server = {
 };
 // The web UI is split: app.js holds notes mode; IDE mode and the code
 // languages load on demand from dist/web/chunks/ (smaller, faster start).
+// @codemirror/lang-markdown imports the full HTML language (with the CSS and
+// JavaScript parsers) for raw HTML inside notes; give it a small stand-in so
+// none of that is in the start-up code. Everything else (code fences, IDE
+// mode) still imports the real package, on demand.
+const markdownHtmlLite = {
+  name: "markdown-html-lite",
+  setup(b) {
+    b.onResolve({ filter: /^@codemirror\/lang-html$/ }, (args) =>
+      /[\\/]@codemirror[\\/]lang-markdown[\\/]/.test(args.importer) ? { path: path.resolve("web/editor/htmllite.ts") } : undefined,
+    );
+  },
+};
+
 const web = {
   entryPoints: { app: "web/main.ts" },
+  plugins: [markdownHtmlLite],
   outdir: "dist/web",
   entryNames: "[name]",
   chunkNames: "chunks/[name]-[hash]",
