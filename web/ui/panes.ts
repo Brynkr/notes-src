@@ -11,6 +11,7 @@ import { refreshLinks, type LinkHost } from "../editor/wikilinks.ts";
 import type { BufferStore, NoteBuffer } from "../state/buffers.ts";
 import type { PaneState, Workspace } from "../state/workspace.ts";
 import { h, icons, modKey } from "./dom.ts";
+import { shortcutLabel } from "../keys/keys.ts";
 import { dragKind, NOTE_DRAG, PANE_DRAG } from "./dnd.ts";
 import { insertImages } from "../editor/images.ts";
 
@@ -373,7 +374,14 @@ class Pane {
         { class: "pane-empty" },
         h("p", { class: "pane-empty-lead" }, "Pick a note from the list, or start a new one."),
         h("button", { class: "btn", onclick: () => this.deps.newNote() }, "New note"),
-        h("p", { class: "pane-empty-hint" }, `${modKey}+P go to note · ${modKey}+N new note · ${modKey}+K search · ${modKey}+\\ split`),
+        h(
+          "p",
+          { class: "pane-empty-hint" },
+          [["app.quickOpen", "go to note"], ["app.newNote", "new note"], ["app.search", "search"], ["app.openToSide", "split"]]
+            .filter(([id]) => shortcutLabel(id))
+            .map(([id, what]) => `${shortcutLabel(id)} ${what}`)
+            .join(" · "),
+        ),
       ),
     );
   }

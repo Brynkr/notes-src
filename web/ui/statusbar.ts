@@ -21,6 +21,7 @@ export class StatusBar {
   private readonly detail: HTMLElement;
   private readonly syncBtn: HTMLButtonElement;
   private readonly machine: HTMLElement;
+  private readonly hintEl: HTMLElement;
   private readonly layoutBtns = new Map<LayoutPreset, HTMLButtonElement>();
   private status: SyncStatusDto | null = null;
   private connected = true;
@@ -32,6 +33,7 @@ export class StatusBar {
     this.detail = h("span", { class: "sync-detail" });
     this.syncBtn = h("button", { class: "icon-btn", title: "Sync now", "aria-label": "Sync now", html: icons.sync, onclick: () => opts.syncNow() });
     this.machine = h("span", { class: "machine" });
+    this.hintEl = h("span", { class: "key-hint", hidden: true });
     const layouts = h("div", { class: "layouts", role: "group", "aria-label": "Layout" });
     for (const p of PRESETS) {
       const b = h("button", { class: "icon-btn layout-btn", title: LAYOUT_NAMES[p], "aria-label": LAYOUT_NAMES[p], html: layoutIcon(p), onclick: () => opts.setLayout(p) });
@@ -43,6 +45,7 @@ export class StatusBar {
       { class: "statusbar" },
       h("div", { class: "sync", "aria-live": "polite" }, this.dot, this.label, this.syncBtn, this.detail),
       h("span", { class: "spacer" }),
+      this.hintEl,
       layouts,
       this.machine,
     );
@@ -71,6 +74,12 @@ export class StatusBar {
   setSaveError(msg: string | null): void {
     this.saveError = msg;
     this.render();
+  }
+
+  /** A short-lived hint, e.g. while a two-key shortcut waits for its second key. */
+  hint(text: string | null): void {
+    this.hintEl.textContent = text ?? "";
+    this.hintEl.hidden = !text;
   }
 
   setMachine(name: string): void {

@@ -406,6 +406,65 @@ try {
     await page.click('.layouts [aria-label="One pane"]');
   });
 
+  await step("Sublime keys: duplicate, add cursors, chords, auto-closed brackets; rebinding moves a command", async () => {
+    await combo(["Control"], "KeyP");
+    await page.type(".switcher-input", "Key practice");
+    await page.waitForSelector(".switcher-row.create");
+    await page.keyboard.press("Enter");
+    await waitFor(async () => (await activeTitle()) === "Key practice", "created note");
+    await page.keyboard.type("alpha\nbeta");
+    await combo(["Control", "Shift"], "KeyD"); // duplicate line
+    await waitFor(async () => (await activeText()).includes("beta\nbeta"), "line duplicated");
+    await combo(["Control"], "End");
+    await page.keyboard.press("ArrowUp");
+    await page.keyboard.press("ArrowUp");
+    await page.keyboard.press("Home");
+    await combo(["Control", "Alt"], "ArrowDown"); // a second cursor on the line below
+    await combo(["Control", "Alt"], "ArrowDown");
+    await page.keyboard.type("- ");
+    await waitFor(async () => (await activeText()).includes("- alpha\n- beta\n- beta"), "typed with three cursors");
+    await sleep(300); // let the [[link]] completion finish looking (Esc would close it first)
+    await page.keyboard.press("Escape");
+    await waitFor(() => page.$$eval(".pane.active .cm-cursor", (c) => c.length === 1), "Esc: back to one cursor", 3000);
+    // Ctrl+K, Ctrl+U: upper-case the word under the cursor (a chord).
+    await combo(["Control"], "KeyK");
+    await waitFor(() => page.$eval(".key-hint", (e) => !e.hidden), "chord hint shown");
+    await combo(["Control"], "KeyU");
+    await waitFor(async () => (await activeText()).includes("- alpha\n- beta\n- BETA"), "chord ran on the remaining cursor's word");
+    assert.equal(await page.$eval(".key-hint", (e) => e.hidden), true, "hint cleared");
+    // Brackets close themselves.
+    await combo(["Control"], "End");
+    await page.keyboard.type("\nsee (");
+    await waitFor(async () => (await activeText()).endsWith("see ()"), "bracket closed");
+    // Rebinding in Settings → Keyboard shortcuts (Ctrl+K, Ctrl+S): move "duplicate" to Alt+J.
+    await combo(["Control"], "KeyK");
+    await combo(["Control"], "KeyS");
+    await page.waitForSelector(".keys-dialog");
+    await page.type(".keys-dialog input[type=search]", "duplicate");
+    const row = '.key-row[data-command="editor.duplicate"]';
+    await page.waitForSelector(row);
+    await shot("27-keys-dialog");
+    await page.click(`${row} .key-remove`);
+    await page.click(`${row} .key-add`);
+    await combo(["Alt"], "KeyJ");
+    // One key, then a moment with no second key: recorded as a single-key shortcut.
+    await waitFor(() => page.$eval(row, (e) => !e.querySelector(".recording") && e.textContent.includes("Alt+J") && !e.textContent.includes("Ctrl+Shift+D")), "recorded");
+    await page.keyboard.press("Escape");
+    await waitFor(async () => (await page.$(".keys-dialog")) && page.$eval(".keys-dialog", (e) => e.closest(".dialog-backdrop").hidden), "dialog closed");
+    await page.click(".pane.active .cm-content");
+    await combo(["Control"], "End");
+    const before = await activeText();
+    await combo(["Control", "Shift"], "KeyD");
+    await sleep(200);
+    assert.equal(await activeText(), before, "old key unbound");
+    await combo(["Alt"], "KeyJ");
+    await waitFor(async () => (await activeText()) !== before, "new key duplicates");
+    const stored = await page.evaluate(() => localStorage.getItem("notes-app:keys:v1"));
+    assert.match(stored, /"editor.duplicate":\["Alt-j"\]/);
+    await page.evaluate(() => localStorage.removeItem("notes-app:keys:v1"));
+    await shot("27-keys");
+  });
+
   // The setup refusal above is an expected 400. While Settings restarts the
   // notes runtime, reads get 409 ("not set up") for a moment; the UI retries.
   const unexpected = errors.filter(

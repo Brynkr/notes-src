@@ -119,13 +119,15 @@ Don't forward port 4747 on your router, and don't use `tailscale funnel` (that p
 | Checklists | `- [ ] item` shows a checkbox; click or tap it to tick |
 | Images | paste or drop an image into a note, or use the picture button on the note. It's shrunk (to 1600 px, WebP), saved in `Home/images/` or `Work/images/`, and shown under its `![](…)` line. Synced like notes |
 | Jama links | set your Jama address in **Settings → Links**; IDs like `PROJ-REQ-123` and `GID-4567` become links. **Ctrl/⌘+click** (or **Alt+Enter**) opens Jama's search for that ID |
-| Several cursors | **Ctrl/⌘+Alt+↑/↓** adds a cursor on the line above/below; **Alt+drag** selects a column; **Esc** goes back to one cursor |
-| Search inside notes | **Ctrl/⌘+K** (in IDE mode it finds files by name) |
+| Several cursors | **Ctrl+Alt+↑/↓** (or Alt+Shift+↑/↓; ⌃⇧↑/↓ on a Mac) adds a cursor on the line above/below; **Ctrl+D** adds the next match, **Alt+F3** all matches, **Ctrl+Shift+L** a cursor on every selected line; **Alt+drag** selects a column; **Esc** goes back to one cursor |
+| Editing keys | Sublime Text's: **Ctrl+Shift+D** duplicate, **Ctrl+Shift+K** delete line, **Ctrl+Shift+↑/↓** move line, **Ctrl+L** select line, **Ctrl+J** join lines, **Ctrl+/** comment, **Ctrl+Enter / Ctrl+Shift+Enter** new line below/above, **Ctrl+K Ctrl+U / Ctrl+K Ctrl+L** upper/lower case, **F9** sort lines, **Ctrl+G** go to line, **Ctrl+B / Ctrl+I** bold/italic. Brackets and quotes close themselves (Appearance → Editor turns that off) |
+| Change shortcuts | **Settings → Keyboard shortcuts…** (or **Ctrl+K Ctrl+S**): every app and editor command, filterable; click **+** and press the new keys (two in a row for a chord). Saved per device |
+| Search inside notes | **Ctrl/⌘+Shift+F** (was Ctrl+K, which now starts two-key shortcuts like Sublime's; in IDE mode it finds files by name) |
 | Link to a note | type `[[` and pick a title. `[[Title|shown text]]` and `[[Title#Heading]]` work too |
 | Follow a link | **Ctrl/⌘+click** it (or **Alt+Enter** with the cursor on it). A link to a note that doesn't exist yet (dashed) creates it |
 | Backlinks | "Linked from N notes" under each note |
 | Split screen | **Ctrl/⌘+\\**, Ctrl/⌘+click a note, or the layout buttons at the bottom right. **Alt+1…4** focuses a pane, **Alt+W** closes it. Drag a note from the list onto a pane to open it there; drag a pane's title bar onto another pane to swap them |
-| Note list | the button at the top left hides it; the same spot shows it again |
+| Note list | the button at the top left hides it; the same spot shows it again (or **Ctrl+K Ctrl+B**) |
 | IDE mode | the **`</>`** button at the top right. Adds a file tree (with folders, and **Outside folders** for projects elsewhere on this computer, desktop only), code highlighting (Python, C/C++, JS/TS, Rust, Go, Java, SQL…), a **Changes** view with diffs, git for outside project folders (tick files, commit, pull, push), and a minimap (its button sits next to `</>`). Notes mode is unchanged |
 | Delete / Trash | the bin button on a note moves it to the **Trash** (Undo in the message that pops up). The bin button in the sidebar opens the Trash: preview, restore, or delete forever. The Trash syncs to all your devices |
 | History | the clock button on a note: every synced version, with what restoring it would change. Restoring is an ordinary edit (Ctrl/⌘+Z undoes it) |

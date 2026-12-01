@@ -537,3 +537,11 @@ Baseline before changes: typecheck, build and all 74 unit tests pass on the owne
 - *Auto-closing brackets*: CodeMirror `closeBrackets`, toggle in Appearance → Editor.
 - *More granular text styling*: per-heading size/weight, bold/italic/code/quote styling, letter and paragraph spacing, custom font family by name.
 - *GitHub rate limits*: current load is roughly 20 fetches an hour per machine plus a push per burst of edits, far below anything GitHub throttles for git traffic. Hardening: recognise "rate limit"/429/"Too Many Requests" responses as their own state, and back off exponentially (30 s → 10 min) on repeated offline/rate-limited failures instead of retrying every 30 s for ever.
+
+**2 Dec 2026: built so far in this round.**
+
+- *Sync backoff:* offline retries double from 30 s to every 10 min (`SyncScheduler.retryDelay`); `classifyGitError` has a `rate-limited` kind (429, "rate limit", "too many requests"), shown as offline with a plain message, and it pauses automatic syncs (save, timer, focus) for at least 5 min. "Sync now" still goes through. Tests 8c, 8d (a local HTTP server answering 429).
+- *Keys:* `web/keys/keys.ts` is the one key table and dispatcher (window, capture phase; chords; per-device overrides in `notes-app:keys:v1`). Editor commands live in `web/editor/commands.ts` with Sublime defaults; CodeMirror keeps only the keys of commands the table doesn't own (`ownedRuns`), so a rebind really moves a command. App shortcuts are registered in `web/main.ts`. **Ctrl+K is now a chord prefix**; note search moved to Ctrl+Shift+F (it was already a second key for it). Settings → Keyboard shortcuts (`web/ui/keyboard.ts`, loaded on first open; Ctrl+K Ctrl+S) lists, filters, records and resets shortcuts; recording an exact key that another command had moves it here (with a message). Not rebindable: Escape (dialogs, one cursor), Alt+Enter (follow link), Tab.
+- *Auto-close brackets:* Appearance → Editor, on by default (`closeBrackets` in the prefs compartment).
+- Note: the `[[` link completion briefly runs after each keystroke, and Escape closes it first, so a very quick Escape right after typing doesn't yet collapse multiple cursors (as before).
+- Test fix: smoke's "merge conflict" step clicked a banner chip that could redraw mid-click (failed on the old code too); it now uses `clickSafe`.

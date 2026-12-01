@@ -5,6 +5,7 @@ import { MODE_FOLDER, MODE_LABEL, MODES, pathInMode, type Mode } from "../../sha
 import { api } from "../api.ts";
 import { makeNoteDraggable } from "./dnd.ts";
 import { h, icons, modKey, relativeTime } from "./dom.ts";
+import { onKeysChanged, shortcutLabel } from "../keys/keys.ts";
 
 export interface SidebarDeps {
   showTrash: () => void;
@@ -115,8 +116,17 @@ export class Sidebar {
       this.newForm,
       this.list,
       deps.explorer,
-      (this.footEl = h("div", { class: "sidebar-foot" }, `${modKey}+P go to note · ${modKey}+K search`)),
+      (this.footEl = h("div", { class: "sidebar-foot" })),
     );
+    this.renderFoot();
+    onKeysChanged(() => this.renderFoot());
+  }
+
+  /** Shortcut reminder at the foot of the list, from the current key bindings. */
+  private renderFoot(): void {
+    const k = (id: string, what: string) => (shortcutLabel(id) ? `${shortcutLabel(id)} ${what}` : "");
+    const parts = this.ide ? [k("app.quickOpen", "go to file"), "Ctrl+click opens to the side"] : [k("app.quickOpen", "go to note"), k("app.search", "search")];
+    this.footEl.textContent = parts.filter(Boolean).join(" · ");
   }
 
   /** IDE mode: file tree instead of the note list; + makes a file instead of a note. */
@@ -127,8 +137,7 @@ export class Sidebar {
     this.list.hidden = on;
     this.countEl.hidden = on;
     this.deps.explorer.hidden = !on;
-    this.footEl.textContent = on ? `${modKey}+P go to file · Ctrl+click opens to the side` : `${modKey}+P go to note · ${modKey}+K search`;
-
+    this.renderFoot();
   }
 
   /** Show which mode is on; results from the other mode are re-queried. */

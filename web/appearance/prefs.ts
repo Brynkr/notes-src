@@ -46,6 +46,8 @@ export interface Appearance {
   lineNumbers: boolean;
   activeLine: boolean;
   spellcheck: boolean;
+  /** Typing ( [ { " ' adds the closing one. */
+  closeBrackets: boolean;
   motion: boolean;
   cursor: CursorStyle;
   cursorBlink: boolean;
@@ -77,6 +79,7 @@ export const DEFAULTS: Appearance = {
   lineNumbers: false,
   activeLine: true,
   spellcheck: true,
+  closeBrackets: true,
   motion: true,
   cursor: "line",
   cursorBlink: true,
@@ -117,6 +120,7 @@ export function validate(raw: unknown): Appearance {
     lineNumbers: typeof r.lineNumbers === "boolean" ? r.lineNumbers : d.lineNumbers,
     activeLine: typeof r.activeLine === "boolean" ? r.activeLine : d.activeLine,
     spellcheck: typeof r.spellcheck === "boolean" ? r.spellcheck : d.spellcheck,
+    closeBrackets: typeof r.closeBrackets === "boolean" ? r.closeBrackets : d.closeBrackets,
     motion: typeof r.motion === "boolean" ? r.motion : d.motion,
     cursor: oneOf(r.cursor, Object.keys(CURSORS) as CursorStyle[], d.cursor),
     cursorBlink: typeof r.cursorBlink === "boolean" ? r.cursorBlink : d.cursorBlink,

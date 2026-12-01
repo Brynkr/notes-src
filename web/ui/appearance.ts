@@ -256,6 +256,7 @@ export class AppearancePanel {
         this.switchRow("Line numbers", a.lineNumbers, (v) => this.store.set({ lineNumbers: v })),
         this.switchRow("Highlight the current line", a.activeLine, (v) => this.store.set({ activeLine: v })),
         this.switchRow("Spell check", a.spellcheck, (v) => this.store.set({ spellcheck: v })),
+        this.switchRow("Auto-close brackets and quotes", a.closeBrackets, (v) => this.store.set({ closeBrackets: v })),
         this.segmented(
           "Cursor",
           a.cursor,

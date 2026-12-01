@@ -12,7 +12,9 @@ import { BufferStore } from "./state/buffers.ts";
 import { Workspace } from "./state/workspace.ts";
 import { h, icons, isMac, toast } from "./ui/dom.ts";
 import { PaneGrid } from "./ui/panes.ts";
-import type { EditorPrefs } from "./editor/cm.ts";
+import { editorForTarget, type EditorPrefs } from "./editor/cm.ts";
+import { editorCommands } from "./editor/commands.ts";
+import { installKeys, registerCommands, type KeyCommand } from "./keys/keys.ts";
 import { setJamaUrl } from "./editor/jama.ts";
 import { Sidebar } from "./ui/sidebar.ts";
 import { ConflictBanner, originalOf, StatusBar } from "./ui/statusbar.ts";
@@ -280,7 +282,7 @@ mode.onChange(() => {
 });
 /** Editor options; the minimap only in IDE mode. */
 function editorPrefs(a = appearance.value): EditorPrefs {
-  return { lineNumbers: a.lineNumbers, activeLine: a.activeLine, spellcheck: a.spellcheck, minimap: ide.value && a.minimap };
+  return { lineNumbers: a.lineNumbers, activeLine: a.activeLine, spellcheck: a.spellcheck, closeBrackets: a.closeBrackets, minimap: ide.value && a.minimap };
 }
 
 /** IDE mode on/off: file tree and changes in the sidebar, "Go to" includes code files. */
@@ -351,15 +353,7 @@ const grid = new PaneGrid({
     follow: followLink,
   },
   newNote: () => showNewNote(),
-  extraKeys: () => [
-    {
-      key: "Mod-s",
-      run: () => {
-        saveAll();
-        return true;
-      },
-    },
-  ],
+  extraKeys: () => [],
 });
 
 const switcher = new QuickSwitcher({
@@ -387,7 +381,19 @@ const settingsDialog = new SettingsDialog({
     }, () => undefined);
   },
   beforeApply: () => buffers.flushAll(),
+  openKeyboard: () => void openKeyboard(),
 });
+
+/** Settings → Keyboard shortcuts: its code loads the first time it opens. */
+let keyboardDialog: import("./ui/keyboard.ts").KeyboardDialog | null = null;
+async function openKeyboard(): Promise<void> {
+  if (!keyboardDialog) {
+    const { KeyboardDialog } = await import("./ui/keyboard.ts");
+    keyboardDialog = new KeyboardDialog({ onClosed: () => (settingsDialog.isOpen ? undefined : grid.focusActive()) });
+    root.append(keyboardDialog.el);
+  }
+  keyboardDialog.show();
+}
 
 const statusbar = new StatusBar({ syncNow: () => void syncNow(), setLayout: (l) => workspace.setLayout(l) });
 const banner = new ConflictBanner(compareConflict, (path) => notes.find((n) => n.path === path)?.title);
@@ -408,7 +414,7 @@ const scrim = h("div", { class: "scrim", onclick: () => setSidebarOpen(false) })
 const topbar = new TopBar(appearance, { goto: () => switcher.show(), ide });
 topbar.el.prepend(sidebarToggle);
 appearance.onChange((a, changed) => {
-  if (changed.some((k) => k === "lineNumbers" || k === "activeLine" || k === "spellcheck" || k === "minimap")) {
+  if (changed.some((k) => k === "lineNumbers" || k === "activeLine" || k === "spellcheck" || k === "closeBrackets" || k === "minimap")) {
     grid.applyEditorPrefs(editorPrefs(a));
   }
   // Fonts and sizes change line heights: let the editors re-measure.
@@ -483,30 +489,14 @@ resizer.addEventListener("pointerdown", (e) => {
 window.addEventListener(
   "keydown",
   (e) => {
-    const mod = isMac ? e.metaKey : e.ctrlKey;
     if (e.key === "Escape" && topbar.panel.isOpen) {
       e.preventDefault();
       topbar.panel.close();
       return;
     }
-    if (mod && !e.altKey && (e.key === "=" || e.key === "+")) {
-      e.preventDefault(); // text zoom instead of page zoom
-      appearance.zoomBy(0.1);
-      return;
-    }
-    if (mod && !e.altKey && (e.key === "-" || e.key === "_")) {
-      e.preventDefault();
-      appearance.zoomBy(-0.1);
-      return;
-    }
-    if (mod && !e.altKey && e.key === "0") {
-      e.preventDefault();
-      appearance.set({ zoom: 1 });
-      return;
-    }
     if (e.key === "Escape") {
       // Close whichever dialog is open, wherever the focus is.
-      for (const d of [historyDialog, trashDialog, settingsDialog, diffDialog]) {
+      for (const d of [keyboardDialog, historyDialog, trashDialog, settingsDialog, diffDialog]) {
         if (d?.isOpen) {
           e.preventDefault();
           d.close();
@@ -519,52 +509,63 @@ window.addEventListener(
         return;
       }
     }
-    if ((e.altKey && !mod && e.code === "KeyN") || (mod && !e.altKey && !e.shiftKey && e.code === "KeyN")) {
-      // Alt+N, or Ctrl/Cmd+N (in an installed app window; a plain browser tab keeps Ctrl+N for a new window).
-      e.preventDefault();
-      showNewNote();
-    } else if (e.altKey && !mod && e.code === "KeyM") {
-      e.preventDefault();
-      mode.set(mode.value === "home" ? "work" : "home");
-      toast(`${MODE_LABEL[mode.value]} notes`, "info", [], 1500);
-    } else if (e.altKey && !mod && e.code === "KeyD") {
-      e.preventDefault();
-      openDailyNote();
-    } else if (mod && !e.shiftKey && !e.altKey && (e.key === "p" || e.key === "o")) {
-      e.preventDefault();
-      if (switcher.isOpen) switcher.close(true);
-      else switcher.show();
-    } else if (mod && ((!e.shiftKey && e.key === "k") || (e.shiftKey && e.code === "KeyF"))) {
-      e.preventDefault();
-      if (ide.value) {
-        // IDE mode has a file tree instead of the search box: find files by name.
-        if (!switcher.isOpen) switcher.show();
-      } else {
-        switcher.close(false);
-        setSidebarOpen(true);
-        sidebar.focusSearch();
-      }
-    } else if (mod && e.key === "\\") {
-      e.preventDefault();
-      workspace.openToSide(workspace.active.notePath);
-    } else if (e.altKey && !mod && /^Digit[1-4]$/.test(e.code)) {
-      e.preventDefault();
-      workspace.focusIndex(Number(e.code.slice(5)) - 1);
-      grid.focusActive();
-    } else if (e.altKey && !mod && e.code === "KeyW") {
-      e.preventDefault();
-      workspace.close(workspace.state.activePaneId);
-      grid.focusActive();
-    } else if (mod && e.key === ",") {
-      e.preventDefault();
-      void settingsDialog.show();
-    } else if (mod && e.key === "s") {
-      e.preventDefault(); // never show the browser's "Save page" dialog
-      saveAll();
-    }
   },
   { capture: true },
 );
+
+/** App shortcuts (Sublime-style defaults; all rebindable in Settings → Keyboard). */
+const app = (id: string, label: string, keys: string[], run: () => boolean | void, mac?: string[]): KeyCommand => ({
+  id: `app.${id}`,
+  label,
+  group: "App",
+  scope: "app",
+  keys,
+  mac,
+  run,
+});
+registerCommands([
+  app("newNote", "New note", ["Mod-n", "Alt-n"], () => showNewNote()),
+  app("quickOpen", "Go to note or file", ["Mod-p", "Mod-o"], () => (switcher.isOpen ? switcher.close(true) : switcher.show())),
+  app("search", "Search notes", ["Mod-Shift-f"], () => {
+    if (ide.value) {
+      // IDE mode has a file tree instead of the search box: find files by name.
+      if (!switcher.isOpen) switcher.show();
+      return;
+    }
+    switcher.close(false);
+    setSidebarOpen(true);
+    sidebar.focusSearch();
+  }),
+  app("toggleSidebar", "Show or hide the sidebar", ["Mod-k Mod-b"], () => setSidebarOpen(!sidebarOpen())),
+  app("toggleMode", "Switch Home / Work", ["Alt-m"], () => {
+    mode.set(mode.value === "home" ? "work" : "home");
+    toast(`${MODE_LABEL[mode.value]} notes`, "info", [], 1500);
+  }),
+  app("toggleIde", "Switch IDE mode on or off", [], () => ide.set(!ide.value)),
+  app("dailyNote", "Today's note", ["Alt-d"], () => openDailyNote()),
+  app("openToSide", "Open this note to the side", ["Mod-\\"], () => workspace.openToSide(workspace.active.notePath)),
+  ...[1, 2, 3, 4].map((n) =>
+    app(`focusPane${n}`, `Go to pane ${n}`, [`Alt-${n}`], () => {
+      workspace.focusIndex(n - 1);
+      grid.focusActive();
+    }),
+  ),
+  app("closePane", "Close pane", ["Alt-w"], () => {
+    workspace.close(workspace.state.activePaneId);
+    grid.focusActive();
+  }),
+  app("save", "Save now", ["Mod-s"], () => saveAll()), // also stops the browser's "Save page" dialog
+  app("settings", "Settings", ["Mod-,"], () => void settingsDialog.show()),
+  app("keyboardShortcuts", "Keyboard shortcuts", ["Mod-k Mod-s"], () => void openKeyboard()),
+  app("zoomIn", "Zoom in (note text)", ["Mod-=", "Mod-+", "Mod-Shift-="], () => appearance.zoomBy(0.1)),
+  app("zoomOut", "Zoom out (note text)", ["Mod--"], () => appearance.zoomBy(-0.1)),
+  app("zoomReset", "Reset zoom", ["Mod-0"], () => appearance.set({ zoom: 1 })),
+  ...editorCommands,
+]);
+installKeys({
+  editorFor: editorForTarget,
+  chordHint: (text) => statusbar.hint(text),
+});
 
 // Show links as clickable while Ctrl/Cmd is held.
 const setModHeld = (on: boolean) => root.classList.toggle("mod-held", on);

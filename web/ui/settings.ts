@@ -88,8 +88,11 @@ export class SettingsDialog {
   private readonly onClosed: () => void;
   private readonly beforeApply: () => Promise<void>;
 
-  constructor(opts: { onClosed: () => void; beforeApply: () => Promise<void> }) {
+  private readonly openKeyboard: () => void;
+
+  constructor(opts: { onClosed: () => void; beforeApply: () => Promise<void>; openKeyboard: () => void }) {
     this.onClosed = opts.onClosed;
+    this.openKeyboard = opts.openKeyboard;
     this.beforeApply = opts.beforeApply;
     this.body = h("div", { class: "dialog-body" });
     this.status = h("span", { class: "dialog-status", "aria-live": "polite" });
@@ -185,6 +188,12 @@ export class SettingsDialog {
       ),
       h("section", {}, h("h3", {}, "This machine"),
         row("Name", this.bind("machineName", input({ value: s.machineName })), "Shown in sync history and on conflict copies."),
+      ),
+      h("section", {}, h("h3", {}, "Keyboard"),
+        h("div", { class: "inline" },
+          h("button", { type: "button", class: "btn btn-small", onclick: () => this.openKeyboard() }, "Keyboard shortcuts…"),
+          h("span", { class: "field-hint" }, "Sublime Text–style defaults; change any of them. Kept on this device."),
+        ),
       ),
       h("section", {}, h("h3", {}, "Links"),
         row("Jama address", this.bind("jamaUrl", input({ value: s.jamaUrl, placeholder: "https://yourcompany.jamacloud.com" })), "Jama IDs in your notes (like PROJ-REQ-123 or GID-4567) become links to Jama's search. Ctrl+click to open. Leave empty to turn off."),

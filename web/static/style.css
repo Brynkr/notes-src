@@ -346,6 +346,7 @@ html[data-hover="strong"] .pane:not(.active):hover .pane-head .icon-btn { opacit
 .layouts { display: flex; gap: 1px; }
 .layout-btn.on { color: var(--accent); background: var(--accent-soft); }
 .machine { padding: 0 6px 0 8px; color: var(--faint); border-left: 1px solid var(--divider); }
+.key-hint { padding: 0 8px; color: var(--muted); white-space: nowrap; }
 
 .toasts {
   position: fixed;
@@ -1009,3 +1010,19 @@ html:not([data-ide="on"]) .minimap-btn { display: none; }
 .ap-syn-sample { font: 12px var(--mono); white-space: nowrap; overflow: hidden; }
 .ap-syn-sample span { margin-right: 6px; }
 .ap-hint { margin: -2px 0 6px; font-size: 12px; color: var(--muted); }
+
+/* Settings → Keyboard shortcuts */
+.keys-dialog { width: min(760px, 100%); }
+.keys-dialog .dialog-body > .text-input { width: 100%; margin: 12px 0 4px; }
+.keys-group { padding: 10px 0 4px; }
+.key-row { display: grid; grid-template-columns: minmax(0, 1fr) auto 28px; align-items: center; gap: 8px; padding: 4px 0; border-bottom: 1px solid var(--divider); font-size: 14px; }
+.key-row:last-child { border-bottom: 0; }
+.key-row.changed .key-label { font-weight: 600; }
+.key-scope { color: var(--faint); font-size: 12px; }
+.key-chips { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 4px; }
+.key-chip { display: inline-flex; align-items: center; border: 1px solid var(--line); border-radius: var(--r-sm); background: var(--panel); }
+.key-chip kbd { font-family: var(--ui-font); font-size: 12px; padding: 2px 6px; }
+.key-remove { border: 0; background: none; color: var(--faint); cursor: pointer; padding: 0 6px 0 2px; font-size: 14px; }
+.key-remove:hover { color: var(--bad); }
+.key-add.recording { border-color: var(--accent); color: var(--accent); }
+.key-reset-space { width: 28px; }

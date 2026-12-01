@@ -218,11 +218,11 @@ try {
     await shot("35-image-in-note");
   });
 
-  await step("Ctrl+K in IDE mode finds files by name (the search box is replaced by the tree there)", async () => {
+  await step("Ctrl+Shift+F in IDE mode finds files by name (the search box is replaced by the tree there)", async () => {
     await page.click(".ide-btn");
     await page.waitForSelector(".explorer .tree-row");
     await page.click(".pane.active .cm-content");
-    await combo(["Control"], "KeyK");
+    await combo(["Control", "Shift"], "KeyF");
     await page.waitForSelector(".switcher-backdrop:not([hidden]) .switcher-input");
     await page.keyboard.press("Escape");
     await page.click(".ide-btn");

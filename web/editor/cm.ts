@@ -3,7 +3,9 @@
 // edit is replayed into the other views of the same buffer. One document,
 // many views, so two panes can never overwrite each other.
 
-import { addCursorAbove, addCursorBelow, defaultKeymap, history, historyKeymap, indentWithTab } from "@codemirror/commands";
+import { closeBrackets, closeBracketsKeymap } from "@codemirror/autocomplete";
+import { defaultKeymap, history, historyKeymap, indentWithTab } from "@codemirror/commands";
+import { ownedRuns } from "./commands.ts";
 import { markdown, markdownLanguage } from "@codemirror/lang-markdown";
 import { HighlightStyle, syntaxHighlighting, indentOnInput, bracketMatching } from "@codemirror/language";
 import { highlightSelectionMatches, search, searchKeymap } from "@codemirror/search";
@@ -92,6 +94,24 @@ export interface EditorPrefs {
   spellcheck: boolean;
   /** Show the minimap (IDE mode, when turned on). */
   minimap: boolean;
+  /** Typing an opening bracket or quote adds the closing one. */
+  closeBrackets: boolean;
+}
+
+/**
+ * CodeMirror's own keys, minus every command the key table (web/keys) owns:
+ * those are dispatched by the table, so rebinding one really moves it.
+ */
+const basicKeys = [...defaultKeymap, ...historyKeymap, ...searchKeymap].filter((b) => !ownedRuns.has(b.run));
+
+/** The editor view a key event came from, for the key table. */
+export function editorForTarget(target: EventTarget | null): { view: EditorView; inPanel: boolean } | null {
+  if (!(target instanceof Element)) return null;
+  const dom = target.closest(".cm-editor");
+  if (!(dom instanceof HTMLElement)) return null;
+  const view = EditorView.findFromDOM(dom);
+  if (!view) return null;
+  return { view, inPanel: !target.closest(".cm-content") };
 }
 
 const prefsSlot = new Compartment();
@@ -120,6 +140,7 @@ function prefsExtension(p: EditorPrefs, code: boolean): Extension {
   return [
     p.lineNumbers || code ? [lineNumbers(), highlightActiveLineGutter()] : [],
     p.activeLine ? highlightActiveLine() : [],
+    p.closeBrackets ? [closeBrackets(), keymap.of(closeBracketsKeymap)] : [],
     EditorView.contentAttributes.of({ spellcheck: String(spell), autocorrect: spell ? "on" : "off", autocapitalize: code ? "off" : "sentences" }),
   ];
 }
@@ -175,8 +196,8 @@ export function createEditor(opts: {
       extensions: [
         history(),
         drawSelection(),
-        // Several cursors, Sublime-style: Ctrl/Cmd+Alt+Up/Down adds one above/below,
-        // Alt+drag selects a column; Esc goes back to one cursor.
+        // Several cursors, Sublime-style: Ctrl+Alt+Up/Down adds one above/below
+        // (web/editor/commands.ts), Alt+drag selects a column; Esc goes back to one cursor.
         EditorState.allowMultipleSelections.of(true),
         rectangularSelection(),
         crosshairCursor(),
@@ -191,8 +212,6 @@ export function createEditor(opts: {
         kind,
         keymap.of([
           ...(opts.extraKeys ?? []),
-          { key: "Mod-Alt-ArrowUp", run: addCursorAbove, preventDefault: true },
-          { key: "Mod-Alt-ArrowDown", run: addCursorBelow, preventDefault: true },
           {
             key: "Alt-Enter",
             run: (v) => {
@@ -204,9 +223,7 @@ export function createEditor(opts: {
               return true;
             },
           },
-          ...defaultKeymap,
-          ...historyKeymap,
-          ...searchKeymap,
+          ...basicKeys,
           indentWithTab,
         ]),
         theme,

@@ -186,7 +186,7 @@ try {
     for (const f of files()) assert.doesNotMatch(fs.readFileSync(path.join(desk, f), "utf8"), /^<<<<<<< /m, f);
     assert.match(fs.readFileSync(path.join(desk, notePath), "utf8"), /DESK VERSION/);
     assert.match(await editorText(), /DESK VERSION/);
-    await page.click(".banner .chip");
+    await clickSafe(".banner .chip"); // the banner can redraw as the merge settles
     const allText = () => page.$$eval(".pane .cm-content", (els) => els.map((e) => e.innerText).join("\n---\n"));
     await waitFor(async () => (await allText()).includes("OTHER MACHINE VERSION"), "copy opened beside the original");
     await shot("4-merge-conflict");
