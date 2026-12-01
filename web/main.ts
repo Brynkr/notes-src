@@ -280,6 +280,11 @@ function loadIde(): Promise<void> {
       local: () => serverIsLocal,
       move: movePath,
       trash: (path) => void deleteNote(path),
+      openAt: (path, line, col, len) => {
+        openNote(path, false);
+        void grid.selectInActive(path, line, col, len);
+      },
+      flush: () => buffers.flushAll(),
     });
     explorerSlot.replaceChildren(explorer.el);
   });
@@ -347,6 +352,7 @@ mode.onChange(() => {
   if (ide.value) {
     void refreshNotes();
     if (explorer?.showingChanges) void explorer.refreshChanges();
+    explorer?.modeChanged();
   }
 });
 /** Editor options; the minimap only in IDE mode. */
@@ -631,10 +637,13 @@ const app = (id: string, label: string, keys: string[], run: () => boolean | voi
 registerCommands([
   app("newNote", "New note", ["Mod-n", "Alt-n"], () => showNewNote()),
   app("quickOpen", "Go to note or file", ["Mod-p", "Mod-o"], () => (switcher.isOpen ? switcher.close(true) : switcher.show())),
-  app("search", "Search notes", ["Mod-Shift-f"], () => {
+  app("search", "Search notes (IDE mode: find in files)", ["Mod-Shift-f"], () => {
     if (ide.value) {
-      // IDE mode has a file tree instead of the search box: find files by name.
-      if (!switcher.isOpen) switcher.show();
+      // IDE mode: find in files, starting with the selected text.
+      switcher.close(false);
+      setSidebarOpen(true);
+      const sel = document.activeElement?.closest(".cm-editor") ? getSelection()?.toString() : "";
+      void loadIde().then(() => explorer?.showSearch(sel || undefined));
       return;
     }
     switcher.close(false);

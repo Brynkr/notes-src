@@ -277,6 +277,40 @@ try {
     await page.waitForSelector('.tree-file[data-path="Work/hw/config.json"] .tree-name');
   });
 
+  await step("find in files: results by file, a click opens the match, replace all (after a confirm)", async () => {
+    await page.click('.explorer-tabs [data-tab="search"]');
+    await page.waitForSelector(".find-panel:not([hidden]) .find-query");
+    await page.type(".find-query", "todo");
+    await page.waitForSelector('.find-file[data-path="Work/sensor/read.py"]');
+    assert.match(await page.$eval(".find-status", (e) => e.textContent), /^1 result in 1 file/);
+    assert.equal(await page.$eval(".find-match mark", (e) => e.textContent), "TODO");
+    await page.click(".find-match");
+    await waitFor(async () => (await activeTitle()) === "read.py", "match opened");
+    await waitFor(() => page.evaluate(() => getSelection().toString() === "TODO" || document.querySelector(".pane.active .cm-selectionBackground") !== null), "match selected");
+    // Case-sensitive "todo" finds nothing; turning it off again finds it.
+    await page.click('.find-opt[data-opt="case"]');
+    await waitFor(async () => (await page.$eval(".find-status", (e) => e.textContent)) === "No results.", "case-sensitive");
+    await page.click('.find-opt[data-opt="case"]');
+    await page.waitForSelector(".find-match");
+    // Regex replace across files, with a group.
+    await page.click('.find-opt[data-opt="regex"]');
+    await page.$eval(".find-query", (e) => {
+      e.value = "#\\s*(TODO)";
+      e.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    await page.waitForSelector(".find-match");
+    await page.type(".find-replace", "# DONE (was $1)");
+    await page.click(".find-replace-all");
+    assert.match(await page.$eval(".find-replace-all", (e) => e.textContent), /Replace 1 in 1 file\?/);
+    await shot("30-find-in-files");
+    await page.click(".find-replace-all");
+    await waitFor(() => fs.readFileSync(path.join(repo, "Work/sensor/read.py"), "utf8").includes("return 0.0  # DONE (was TODO)"), "replaced on disk");
+    await waitFor(async () => (await page.$eval(".pane.active .cm-content", (e) => e.innerText)).includes("# DONE (was TODO)"), "open editor shows it");
+    await waitFor(async () => (await page.$eval(".find-status", (e) => e.textContent)) === "No results.", "searched again");
+    await page.click('.find-opt[data-opt="regex"]');
+    await page.click('.explorer-tabs [data-tab="files"]');
+  });
+
   await step("outside folders: add one from this computer, open and edit a file there, remove it from the list", async () => {
     const proj = path.join(root, "my-project");
     fs.mkdirSync(path.join(proj, "src"), { recursive: true });

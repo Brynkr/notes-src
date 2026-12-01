@@ -1,5 +1,6 @@
 // The main area: a CSS grid of 1-4 panes, each with a header and an editor.
 
+import { EditorView } from "@codemirror/view";
 import { conflictInfo, originalOf } from "../../shared/conflicts.ts";
 import { extractTitle } from "../../shared/markdown.ts";
 import { baseName, isNotePath, languageName } from "../../shared/files.ts";
@@ -364,6 +365,23 @@ class Pane {
     this.refreshHeader();
   }
 
+  /** Select a range (1-based line, 0-based column) once `path` is showing here; false if it never shows. */
+  async selectAt(path: string, line: number, col: number, len: number): Promise<boolean> {
+    for (let i = 0; i < 60; i++) {
+      const view = this.editor?.view;
+      if (view && this.notePath === path && this.buffer?.path === path) {
+        const doc = view.state.doc;
+        const l = doc.line(Math.max(1, Math.min(line, doc.lines)));
+        const from = Math.min(l.from + col, l.to);
+        view.dispatch({ selection: { anchor: from, head: Math.min(from + len, l.to) }, effects: EditorView.scrollIntoView(from, { y: "center" }) });
+        view.focus();
+        return true;
+      }
+      await new Promise((r) => setTimeout(r, 50));
+    }
+    return false;
+  }
+
   focus(): void {
     if (this.editor) this.editor.view.focus();
     else this.el.querySelector<HTMLElement>(".pane-empty button")?.focus();
@@ -517,6 +535,11 @@ export class PaneGrid {
       pane.refreshLinks();
       void pane.loadBacklinks();
     }
+  }
+
+  /** In the active pane, select a match once its file has opened (find in files). */
+  selectInActive(path: string, line: number, col: number, len: number): Promise<boolean> {
+    return this.panes.get(this.deps.workspace.state.activePaneId)?.selectAt(path, line, col, len) ?? Promise.resolve(false);
   }
 
   focusActive(): void {

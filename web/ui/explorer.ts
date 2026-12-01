@@ -7,6 +7,7 @@ import { MODE_FOLDER, pathInMode, type Mode } from "../../shared/modes.ts";
 import { baseName } from "../../shared/files.ts";
 import { api } from "../api.ts";
 import { h, icons, relativeTime, toast } from "./dom.ts";
+import { FindPanel } from "./findinfiles.ts";
 import { dragKind, FOLDER_DRAG, makeFolderDraggable, makeNoteDraggable, NOTE_DRAG } from "./dnd.ts";
 
 export interface ExplorerDeps {
@@ -23,6 +24,10 @@ export interface ExplorerDeps {
   move: (from: string, to: string) => Promise<boolean>;
   /** Move a file in the notes folder to the Trash (with Undo). */
   trash: (path: string) => void;
+  /** Open a file with a range selected (find in files). */
+  openAt: (path: string, line: number, col: number, len: number) => void;
+  /** Save open editors (before replacing in files). */
+  flush: () => Promise<void>;
 }
 
 /** The tree a path belongs to: "" for the notes folder, "@<id>/" for an outside folder. */
@@ -39,7 +44,7 @@ export interface DiffRequest {
   after: string | null;
 }
 
-type Tab = "files" | "changes";
+type Tab = "files" | "changes" | "search";
 
 interface TreeDir {
   /** Full path of this folder ("Work/sensor", "@ab12cd34/src"). */
@@ -73,6 +78,8 @@ export class Explorer {
   private readonly tabButtons: HTMLButtonElement[];
   private readonly filesEl: HTMLElement;
   private readonly changesEl: HTMLElement;
+  private readonly find: FindPanel;
+  private filesView!: HTMLElement;
   private tab: Tab = "files";
   private files: NoteMeta[] = [];
   private folders: string[] = [];
@@ -93,9 +100,10 @@ export class Explorer {
 
   constructor(deps: ExplorerDeps) {
     this.deps = deps;
-    this.tabButtons = (["files", "changes"] as Tab[]).map((t) =>
-      h("button", { type: "button", "data-tab": t, "aria-pressed": String(t === this.tab), onclick: () => this.setTab(t) }, t === "files" ? "Files" : "Changes"),
+    this.tabButtons = (["files", "search", "changes"] as Tab[]).map((t) =>
+      h("button", { type: "button", "data-tab": t, "aria-pressed": String(t === this.tab), onclick: () => this.setTab(t) }, { files: "Files", search: "Search", changes: "Changes" }[t]),
     );
+    this.find = new FindPanel({ mode: deps.mode, outside: () => (deps.local() ? this.outside : []), openAt: deps.openAt, flush: deps.flush });
     this.filesEl = h("div", { class: "tree", role: "tree", "aria-label": "Files" });
     this.filesEl.addEventListener("contextmenu", (e) => this.onContextMenu(e));
     this.filesEl.addEventListener("keydown", (e) => this.onTreeKey(e));
@@ -119,6 +127,8 @@ export class Explorer {
         "div",
         { class: "explorer-bar" },
         h("div", { class: "segmented mode-switch explorer-tabs", role: "group", "aria-label": "Explorer view" }, ...this.tabButtons),
+      ),
+      (this.filesView = h("div", { class: "files-view" }, h("div", { class: "tree-tools" },
         h("button", {
           type: "button",
           class: "icon-btn explorer-newfolder",
@@ -146,8 +156,8 @@ export class Explorer {
             this.renderTree();
           },
         }),
-      ),
-      this.filesEl,
+      ), this.filesEl)),
+      this.find.el,
       this.changesEl,
     );
   }
@@ -159,8 +169,10 @@ export class Explorer {
   setTab(t: Tab): void {
     this.tab = t;
     for (const b of this.tabButtons) b.setAttribute("aria-pressed", String(b.dataset.tab === t));
-    this.filesEl.hidden = t !== "files";
+    this.filesView.hidden = t !== "files";
     this.changesEl.hidden = t !== "changes";
+    this.find.el.hidden = t !== "search";
+    if (t === "search") this.find.focus();
     if (t === "changes") void this.refreshChanges();
   }
 
@@ -407,6 +419,17 @@ export class Explorer {
   }
 
   // --- tree actions ---------------------------------------------------------------
+
+  /** Ctrl+Shift+F in IDE mode: the Search tab, starting with `text` if given. */
+  showSearch(text?: string): void {
+    this.setTab("search");
+    this.find.focus(text);
+  }
+
+  /** The mode changed: Search looks there now. */
+  modeChanged(): void {
+    this.find.modeChanged();
+  }
 
   outsideName(id: string): string | undefined {
     return this.outside.find((o) => o.id === id)?.name;

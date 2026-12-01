@@ -19,6 +19,7 @@ import zlib from "node:zlib";
 import { keysForNote } from "../shared/links.ts";
 import { inMode, isMode, MODE_FOLDER, MODES, modeOf, type Mode } from "../shared/modes.ts";
 import { isNotePath } from "../shared/files.ts";
+import { buildPattern, findInText, replaceInText, type GrepOptions, type LineMatch } from "../shared/grep.ts";
 import type {
   ChangeEntry,
   CommitEntry,
@@ -240,6 +241,24 @@ export function createApp(ctx: AppContext) {
     }
   }
 
+  /** Find in files: where to look. "home"/"work" (that mode's folder) or "@<id>" (an outside folder). */
+  async function grepScope(scope: string): Promise<{ store: NoteStore; prefix: string; paths: string[] }> {
+    if (scope.startsWith("@")) {
+      const o = parseOutsidePath(`${scope}/x`);
+      if (!o) throw new HttpError(400, "Unknown folder");
+      const store = outside().store(o.id);
+      return { store, prefix: `@${o.id}/`, paths: (await store.files()).map((f) => f.path) };
+    }
+    if (!isMode(scope)) throw new HttpError(400, 'in must be "home", "work" or "@<id>"');
+    const store = rt().store;
+    return { store, prefix: "", paths: (await store.files()).map((f) => f.path).filter((p) => inMode(p, scope)) };
+  }
+
+  function grepOptions(o: { regex?: unknown; case?: unknown; word?: unknown }): GrepOptions {
+    const on = (v: unknown) => v === true || v === "1";
+    return { regex: on(o.regex), caseSensitive: on(o.case), wholeWord: on(o.word) };
+  }
+
   /** Optional ?mode=home|work filter. */
   function modeParam(url: URL): Mode | null {
     const m = url.searchParams.get("mode");
@@ -322,6 +341,63 @@ export function createApp(ctx: AppContext) {
       }
       case "GET /api/outside":
         return send(res, 200, outside().list());
+      case "GET /api/grep": {
+        // Find in files (IDE mode). Capped by matches and time so a huge folder can't hold the server up.
+        const opts = grepOptions({ regex: url.searchParams.get("regex"), case: url.searchParams.get("case"), word: url.searchParams.get("word") });
+        const re = buildPattern(url.searchParams.get("q") ?? "", opts);
+        if (typeof re === "string") throw new HttpError(400, re);
+        const { store, prefix, paths } = await grepScope(url.searchParams.get("in") ?? "home");
+        const MAX = 2000;
+        const deadline = performance.now() + 3000;
+        const files: { path: string; matches: LineMatch[] }[] = [];
+        let total = 0;
+        let truncated = false;
+        let searched = 0;
+        for (const rel of paths) {
+          if (total >= MAX || performance.now() > deadline) {
+            truncated = true;
+            break;
+          }
+          let text: string;
+          try {
+            text = await fs.promises.readFile(store.resolve(rel), "utf8");
+          } catch {
+            continue;
+          }
+          searched++;
+          const matches = findInText(text, re, Math.min(200, MAX - total));
+          if (!matches.length) continue;
+          total += matches.length;
+          files.push({ path: prefix + rel, matches });
+        }
+        return send(res, 200, { files, total, truncated, searched });
+      }
+      case "POST /api/replace": {
+        // Replace in files: each file read fresh and written through the normal save path (with its hash).
+        const body = await readJson<{ in?: string; q?: string; replace?: string; regex?: boolean; case?: boolean; word?: boolean; paths?: unknown }>(req);
+        const opts = grepOptions(body);
+        const re = buildPattern(String(body.q ?? ""), opts);
+        if (typeof re === "string") throw new HttpError(400, re);
+        if (typeof body.replace !== "string") throw new HttpError(400, "replace is required");
+        const { store, prefix, paths } = await grepScope(String(body.in ?? "home"));
+        const only = Array.isArray(body.paths) ? new Set(body.paths.filter((p): p is string => typeof p === "string")) : null;
+        const changed: { path: string; count: number }[] = [];
+        for (const rel of paths) {
+          if (only && !only.has(prefix + rel)) continue;
+          const cur = await store.read(rel).catch(() => null);
+          if (!cur) continue;
+          const out = replaceInText(cur.text, re, body.replace, !!opts.regex);
+          if (!out.count) continue;
+          const result = await store.write(rel, out.text, cur.hash);
+          changed.push({ path: prefix + rel, count: out.count });
+          broadcast({ type: "note-changed", path: prefix + (result.path ?? rel), hash: result.hash });
+        }
+        if (changed.length) {
+          if (!prefix) rt().saved(changed.map((c) => c.path));
+          broadcast({ type: "notes-changed" });
+        }
+        return send(res, 200, { changed, total: changed.reduce((a, c) => a + c.count, 0) });
+      }
       case "POST /api/move": {
         // Rename or move a file or folder (IDE mode's tree). Both paths in the same place: the notes folder or one outside folder.
         const body = await readJson<{ from?: string; to?: string }>(req);

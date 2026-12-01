@@ -328,6 +328,42 @@ describe("HTTP API: IDE folders and outside folders", () => {
     }
   });
 
+  test("find and replace in files: per mode, options, replace through the normal save", async () => {
+    const s = await start();
+    const H = { "Content-Type": "application/json", "X-Notes-App": "1" };
+    try {
+      for (const [p, t] of [["Work/a.py", "pin = 4\nread_pin(pin)\n"], ["Work/b.md", "# B\n\nThe PIN is set.\n"], ["Home/c.md", "# C\n\npin here too\n"]] as const) {
+        fs.mkdirSync(path.dirname(path.join(s.dir, p)), { recursive: true });
+        fs.writeFileSync(path.join(s.dir, p), t);
+      }
+      await fetch(`${s.base}/api/notes`);
+      const grep = async (q: string, extra = "") => (await fetch(`${s.base}/api/grep?in=work&q=${encodeURIComponent(q)}${extra}`)).json();
+      const all = await grep("pin");
+      assert.deepEqual(all.files.map((f: { path: string }) => f.path).sort(), ["Work/a.py", "Work/b.md"], "Work only");
+      assert.equal(all.total, 4);
+      assert.equal((await grep("pin", "&case=1")).total, 3);
+      assert.equal((await grep("pin", "&word=1")).total, 3, "not read_pin");
+      assert.equal((await grep("read_\\w+", "&regex=1")).total, 1);
+      assert.equal((await fetch(`${s.base}/api/grep?in=work&q=(&regex=1`)).status, 400);
+      assert.equal((await fetch(`${s.base}/api/grep?in=elsewhere&q=x`)).status, 400);
+
+      const rep = await fetch(`${s.base}/api/replace`, { method: "POST", headers: H, body: JSON.stringify({ in: "work", q: "pin", replace: "gpio", word: true, case: true }) });
+      assert.equal(rep.status, 200);
+      const out = await rep.json();
+      assert.equal(out.total, 2);
+      assert.equal(fs.readFileSync(path.join(s.dir, "Work/a.py"), "utf8"), "gpio = 4\nread_pin(gpio)\n");
+      assert.equal(fs.readFileSync(path.join(s.dir, "Work/b.md"), "utf8"), "# B\n\nThe PIN is set.\n", "case kept it");
+      assert.equal(fs.readFileSync(path.join(s.dir, "Home/c.md"), "utf8"), "# C\n\npin here too\n", "other mode untouched");
+      assert.ok(s.saved.flat().includes("Work/a.py"), "goes to sync like any save");
+      // Only the files asked for.
+      const only = await (await fetch(`${s.base}/api/replace`, { method: "POST", headers: H, body: JSON.stringify({ in: "work", q: "the", replace: "A", paths: ["Work/b.md"] }) })).json();
+      assert.deepEqual(only.changed, [{ path: "Work/b.md", count: 1 }]);
+    } finally {
+      await s.close();
+      fs.rmSync(s.dir, { recursive: true, force: true });
+    }
+  });
+
   test("outside folders: @id paths read, save and create; no delete; refused when not local", async () => {
     const proj = fs.mkdtempSync(path.join(os.tmpdir(), "notes-proj-"));
     fs.writeFileSync(path.join(proj, "main.py"), "print(1)\n");
