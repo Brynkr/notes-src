@@ -1,6 +1,8 @@
 // HANDOVER section 13: sync scenarios against real git in temp repos.
 
 import assert from "node:assert/strict";
+import http from "node:http";
+import type { AddressInfo } from "node:net";
 import { afterEach, beforeEach, describe, test } from "node:test";
 import { classifyGitError } from "../../server/git.ts";
 import { isConflictCopy, SyncScheduler } from "../../server/sync.ts";
@@ -240,6 +242,48 @@ describe("sync scenarios (HANDOVER 13)", () => {
     assert.equal(B.read("a.md"), "# A\n\nsaved with no connection\n");
   });
 
+  test("8c. offline retries back off, doubling up to a cap", () => {
+    const A = world.machine("A");
+    const sched = new SyncScheduler(A.engine, { offlineRetryMs: 30_000, maxRetryMs: 600_000, rateLimitMs: 300_000 });
+    assert.deepEqual([1, 2, 3, 4, 5, 6, 9].map((n) => sched.retryDelay(n, false) / 1000), [30, 60, 120, 240, 480, 600, 600]);
+    assert.equal(sched.retryDelay(1, true), 300_000, "throttled: at least rateLimitMs");
+    assert.equal(sched.retryDelay(6, true), 600_000);
+  });
+
+  test("8d. rate limited (HTTP 429): offline, automatic syncs pause, and it recovers afterwards", async () => {
+    const { A, B } = await pair();
+    let hits = 0;
+    const server = http.createServer((_req, res) => {
+      hits++;
+      res.writeHead(429, { "Content-Type": "text/plain", "Retry-After": "60" });
+      res.end("Too Many Requests\n");
+    });
+    await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
+    const port = (server.address() as AddressInfo).port;
+    sh(A.dir, "remote", "set-url", "origin", `http://127.0.0.1:${port}/notes.git`);
+    A.write("a.md", "# A\n\nwritten while throttled\n");
+    const sched = new SyncScheduler(A.engine, { intervalMs: 100, idleMs: 50, focusMinGapMs: 0, offlineRetryMs: 100, rateLimitMs: 1_500 });
+    sched.start();
+    try {
+      await waitUntil(() => A.engine.status.state === "offline", "offline");
+      assert.equal(A.engine.lastErrorKind, "rate-limited");
+      assert.match(A.engine.status.message ?? "", /limiting requests/);
+      const before = hits;
+      // Timer, saves and focus all fire during the hold; none may reach the remote.
+      sched.noteSaved();
+      sched.focus();
+      await new Promise((r) => setTimeout(r, 700));
+      assert.equal(hits, before, "no requests while held");
+      sh(A.dir, "remote", "set-url", "origin", world.remote); // limit lifted
+      await waitUntil(() => A.engine.status.state === "synced" && A.engine.status.ahead === 0, "pushed after the hold", 20_000);
+    } finally {
+      await sched.shutdown(5_000);
+      server.close();
+    }
+    await B.sync();
+    assert.equal(B.read("a.md"), "# A\n\nwritten while throttled\n");
+  });
+
   test("9. sync requested while another runs: operations are serialised", async () => {
     let active = 0;
     let maxActive = 0;
@@ -340,6 +384,8 @@ describe("helpers", () => {
     assert.equal(classifyGitError("fatal: '/x.git' does not appear to be a git repository\nfatal: Could not read from remote repository."), "other");
     assert.equal(classifyGitError("remote: Repository not found.\nfatal: repository 'https://github.com/a/b.git/' not found"), "other");
     assert.equal(classifyGitError("fatal: could not read Username for 'https://github.com': terminal prompts disabled"), "auth");
+    assert.equal(classifyGitError("fatal: unable to access 'https://github.com/a/b.git/': The requested URL returned error: 429"), "rate-limited");
+    assert.equal(classifyGitError("remote: You have exceeded a secondary rate limit.\nfatal: unable to access 'https://github.com/a/b.git/': The requested URL returned error: 403"), "rate-limited");
   });
 
   test("isConflictCopy", () => {

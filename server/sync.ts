@@ -9,7 +9,7 @@
 import { EventEmitter } from "node:events";
 import fs from "node:fs/promises";
 import path from "node:path";
-import { Git, GitError, Queue, splitZ, type GitResult, type RunOptions } from "./git.ts";
+import { Git, GitError, Queue, splitZ, type GitErrorKind, type GitResult, type RunOptions } from "./git.ts";
 
 export type SyncState = "synced" | "syncing" | "offline" | "conflict" | "error" | "local";
 
@@ -78,6 +78,8 @@ function sanitizeHost(h: string): string {
 export class SyncEngine extends EventEmitter {
   readonly opts: Required<Omit<SyncOptions, "hooks">> & { hooks: SyncHooks };
   status: SyncStatus = { state: "syncing", lastSyncMs: null, lastAttemptMs: null, message: null, conflicts: [], ahead: 0, skipped: [] };
+  /** Kind of the last failure (null after a success), so the scheduler can tell throttling from a dropped connection. */
+  lastErrorKind: GitErrorKind | null = null;
 
   private chain: Promise<unknown> = Promise.resolve();
   private queued: Promise<SyncStatus> | null = null;
@@ -139,6 +141,7 @@ export class SyncEngine extends EventEmitter {
       await this.pushPhase();
 
       const conflicts = await this.listConflicts();
+      this.lastErrorKind = null;
       this.setStatus({
         state: conflicts.length ? "conflict" : "synced",
         lastSyncMs: Date.now(),
@@ -149,7 +152,10 @@ export class SyncEngine extends EventEmitter {
     } catch (err) {
       const conflicts = await this.listConflicts().catch(() => this.status.conflicts);
       const ahead = await this.countAhead().catch(() => this.status.ahead);
-      if (err instanceof GitError && err.kind === "network") {
+      this.lastErrorKind = err instanceof GitError ? err.kind : "other";
+      if (err instanceof GitError && err.kind === "rate-limited") {
+        this.setStatus({ state: "offline", message: `The remote is limiting requests from this machine; notes are saved here and will sync when it allows. git said: ${err.message}`, conflicts, ahead });
+      } else if (err instanceof GitError && err.kind === "network") {
         this.setStatus({ state: "offline", message: err.message, conflicts, ahead });
       } else if (err instanceof GitError && err.kind === "auth") {
         this.setStatus({ state: "error", message: `Authentication failed. git said: ${err.message}`, conflicts, ahead });
@@ -475,28 +481,44 @@ export class SyncScheduler {
   private offlineTimer: NodeJS.Timeout | null = null;
   private stopped = false;
   private lastFocusSync = 0;
+  /** Failed attempts in a row while offline or throttled; drives the backoff. */
+  private failures = 0;
+  /** While throttled, automatic syncs (save, timer, focus) wait until this time. "Sync now" doesn't. */
+  private holdUntil = 0;
   readonly engine: SyncEngine;
   readonly idleMs: number;
   readonly intervalMs: number;
   readonly focusMinGapMs: number;
-  /** While offline, try again this often, so saved work reaches GitHub soon after the connection is back. */
+  /** While offline, first retry after this long, so saved work reaches GitHub soon after the connection is back. */
   readonly offlineRetryMs: number;
+  /** Retries back off (doubling) up to this. */
+  readonly maxRetryMs: number;
+  /** When the remote says it is rate limiting, wait at least this long. */
+  readonly rateLimitMs: number;
 
-  constructor(engine: SyncEngine, opts: { idleMs?: number; intervalMs?: number; focusMinGapMs?: number; offlineRetryMs?: number } = {}) {
+  constructor(engine: SyncEngine, opts: { idleMs?: number; intervalMs?: number; focusMinGapMs?: number; offlineRetryMs?: number; maxRetryMs?: number; rateLimitMs?: number } = {}) {
     this.engine = engine;
     this.idleMs = opts.idleMs ?? 8_000;
     this.intervalMs = opts.intervalMs ?? 3 * 60_000;
     this.focusMinGapMs = opts.focusMinGapMs ?? 30_000;
     this.offlineRetryMs = opts.offlineRetryMs ?? 30_000;
+    this.maxRetryMs = opts.maxRetryMs ?? 10 * 60_000;
+    this.rateLimitMs = opts.rateLimitMs ?? 5 * 60_000;
   }
 
   start(): void {
     this.engine.on("status", this.onStatus);
     void this.engine.request();
     if (this.intervalMs > 0) {
-      this.interval = setInterval(() => void this.engine.request(), this.intervalMs);
+      this.interval = setInterval(() => this.auto(), this.intervalMs);
       this.interval.unref();
     }
+  }
+
+  /** An automatic sync, skipped while the remote has asked us to slow down. */
+  private auto(): void {
+    if (Date.now() < this.holdUntil) return;
+    void this.engine.request();
   }
 
   /** A note was saved: sync once the editor has been idle for a while. */
@@ -504,7 +526,7 @@ export class SyncScheduler {
     if (this.idleTimer) clearTimeout(this.idleTimer);
     this.idleTimer = setTimeout(() => {
       this.idleTimer = null;
-      void this.engine.request();
+      this.auto();
     }, this.idleMs);
     this.idleTimer.unref();
   }
@@ -513,20 +535,39 @@ export class SyncScheduler {
     const now = Date.now();
     if (now - this.lastFocusSync < this.focusMinGapMs) return;
     this.lastFocusSync = now;
-    void this.engine.request();
+    this.auto();
   }
 
   now(): Promise<SyncStatus> {
     return this.engine.request();
   }
 
-  /** Offline: keep retrying at offlineRetryMs until a sync gets through. */
+  /** The delay before the next retry, after `failures` failed attempts in a row. */
+  retryDelay(failures: number, rateLimited: boolean): number {
+    const base = Math.min(this.offlineRetryMs * 2 ** Math.max(0, failures - 1), this.maxRetryMs);
+    return rateLimited ? Math.max(base, this.rateLimitMs) : base;
+  }
+
+  /**
+   * Offline or throttled: retry with backoff (30 s, 1, 2, 4, 8, then every
+   * 10 min) until a sync gets through. Throttling also pauses automatic syncs.
+   */
   private readonly onStatus = (s: SyncStatus): void => {
-    if (this.stopped || s.state !== "offline" || this.offlineTimer) return;
+    if (this.stopped || s.state === "syncing") return;
+    if (s.state !== "offline") {
+      this.failures = 0;
+      this.holdUntil = 0;
+      return;
+    }
+    this.failures++;
+    const rateLimited = this.engine.lastErrorKind === "rate-limited";
+    const delay = this.retryDelay(this.failures, rateLimited);
+    this.holdUntil = rateLimited ? Date.now() + delay : 0;
+    if (this.offlineTimer) clearTimeout(this.offlineTimer);
     this.offlineTimer = setTimeout(() => {
       this.offlineTimer = null;
       void this.engine.request();
-    }, this.offlineRetryMs);
+    }, delay);
     this.offlineTimer.unref();
   };
 

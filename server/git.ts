@@ -13,7 +13,7 @@ export interface GitResult {
   stderr: string;
 }
 
-export type GitErrorKind = "network" | "auth" | "missing-git" | "rejected" | "other";
+export type GitErrorKind = "network" | "rate-limited" | "auth" | "missing-git" | "rejected" | "other";
 
 export class GitError extends Error {
   readonly kind: GitErrorKind;
@@ -37,6 +37,10 @@ export class Queue {
     return next;
   }
 }
+
+// GitHub (or another host) throttling this machine. Checked before the auth
+// patterns, since a throttled HTTPS request can come back as a 403.
+const RATE_LIMIT_PATTERNS = [/rate limit/i, /too many requests/i, /returned error: 429/i, /secondary rate/i];
 
 const AUTH_PATTERNS = [
   /permission denied \(publickey/i,
@@ -80,6 +84,7 @@ const REJECTED_PATTERNS = [
 const NOT_FOUND_PATTERNS = [/does not appear to be a git repository/i, /repository '.*' not found/i, /remote: repository not found/i];
 
 export function classifyGitError(stderr: string): GitErrorKind {
+  if (RATE_LIMIT_PATTERNS.some((re) => re.test(stderr))) return "rate-limited";
   if (AUTH_PATTERNS.some((re) => re.test(stderr))) return "auth";
   if (NOT_FOUND_PATTERNS.some((re) => re.test(stderr))) return "other";
   if (REJECTED_PATTERNS.some((re) => re.test(stderr))) return "rejected";
