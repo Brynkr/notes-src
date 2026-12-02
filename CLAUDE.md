@@ -36,4 +36,5 @@ NOTES_APP_CONFIG_DIR=/tmp/c NOTES_APP_DATA_DIR=/tmp/d node dist/server.js   # fr
 - Colours come from `web/appearance/themes.ts` (checked for contrast by `tests/shared/themes.test.ts`); use the CSS variables, never hard-coded colours. Structural lines use `--divider` (the Borders option), radii use `--r-sm/md/lg` (Corners).
 - No GitHub Actions, for builds or tests: everything is run by hand, locally. Don't add workflows.
 - Merging (owner's rule): if no other branches are in progress in the background (no unmerged branches, worktrees with uncommitted work, or open PRs), merge finished work straight into `main` and push, without a PR. If something else is in progress, ask first.
+- Auto-install: `scripts/git-hooks/post-merge` rebuilds and installs after main changes in the main checkout (not on other branches or worktrees), so the installed Notes matches `main`. Enable once per clone: `git config core.hooksPath scripts/git-hooks`. Skip with `NOTES_NO_AUTO_INSTALL=1`; log in `%TEMP%\notes-auto-install.log`.
 - Installers are bash/PowerShell; `bash -n installer/install.sh` at least. Windows/macOS runs have to be done by the owner on those machines; say what to run.

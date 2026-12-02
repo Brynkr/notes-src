@@ -40,6 +40,7 @@ if (major < 22 || (major === 22 && minor < 13)) fail(`Node.js 22.13 or newer is 
 
 // npm ships beside node; make sure both are found, however this was started.
 const env = { ...process.env };
+env.NOTES_UPDATING = "1"; // the post-merge hook must not start a second update from our own pull
 const pathKey = Object.keys(env).find((k) => k.toUpperCase() === "PATH") ?? "PATH";
 env[pathKey] = `${path.dirname(process.execPath)}${path.delimiter}${env[pathKey] ?? ""}`;
 
