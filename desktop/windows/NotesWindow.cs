@@ -297,6 +297,7 @@ namespace NotesApp
                     return;
                 }
                 loaded = e.IsSuccess;
+                starting.Visible = false; // it sits above the page, so it must go
                 view.Visible = true;
                 view.Focus();
             };
