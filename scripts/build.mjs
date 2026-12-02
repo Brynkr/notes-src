@@ -5,8 +5,10 @@ import { createHash } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { buildWindow } from "./build-window.mjs";
+import { buildInfo } from "./buildinfo.mjs";
 
 const watch = process.argv.includes("--watch");
+const define = { __BUILD__: JSON.stringify(buildInfo()) };
 fs.rmSync("dist", { recursive: true, force: true });
 fs.mkdirSync("dist/web", { recursive: true });
 fs.cpSync("web/static", "dist/web", { recursive: true });
@@ -33,6 +35,7 @@ const server = {
   target: "node22",
   sourcemap: true,
   banner: { js: "#!/usr/bin/env node" },
+  define,
   logLevel: "info",
 };
 // The web UI is split: app.js holds notes mode; IDE mode and the code
@@ -64,6 +67,7 @@ const web = {
   target: ["chrome110", "firefox115", "safari16"],
   minify: !watch,
   sourcemap: true,
+  define,
   logLevel: "info",
 };
 

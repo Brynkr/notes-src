@@ -132,6 +132,8 @@ export interface AppInfo {
   remote: string;
   branch: string;
   version: string;
+  /** The version plus what was built, e.g. "0.4.2+9 54e4443" (commits since the release, then the commit). */
+  build: string;
   defaultRepoPath: string;
   platform: string;
   /** True when this server only listens on this computer (desktop use). */
@@ -158,6 +160,7 @@ export interface SettingsDto {
   configFile: string;
   dataDir: string;
   version: string;
+  build: string;
   /** Settings currently forced by command-line flags (saved changes apply once started without them). */
   fromCommandLine: string[];
   /** This machine's SSH public key, to add to GitHub as a deploy key. */

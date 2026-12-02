@@ -7,7 +7,7 @@ import { perfSnapshot } from "../perfmon.ts";
 import { h, icons, toast } from "./dom.ts";
 
 interface ServerDiagnostics {
-  server: { version: string; node: string; platform: string; uptimeSeconds: number; rssMB: number; heapUsedMB: number };
+  server: { version: string; build: string; node: string; platform: string; uptimeSeconds: number; rssMB: number; heapUsedMB: number };
   folder: { notes: number; files: number; indexBytes: number; syncState: string } | null;
   timings: { name: string; count: number; lastMs: number; avgMs: number; maxMs: number }[];
 }
@@ -125,7 +125,7 @@ export class DiagnosticsDialog {
       rows.push([
         "Server",
         [
-          ["Notes", `${d.server.version}, Node ${d.server.node}, ${d.server.platform}`],
+          ["Notes", `${d.server.build}, Node ${d.server.node}, ${d.server.platform}`],
           ["Running for", ms(d.server.uptimeSeconds * 1000)],
           ["Memory", `${d.server.rssMB} MB (heap ${d.server.heapUsedMB} MB)`],
           ...(d.folder

@@ -38,6 +38,7 @@ async function start(passwordHash?: string, opts: { allowedHosts?: string[]; noR
       remote: "origin",
       branch: "main",
       version: "test",
+      build: "test",
       defaultRepoPath: dir,
       platform: process.platform,
       local: true,

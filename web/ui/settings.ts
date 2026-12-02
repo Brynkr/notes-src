@@ -240,7 +240,7 @@ export class SettingsDialog {
         ),
       ),
       h("section", { class: "about" }, h("h3", {}, "About"),
-        h("p", {}, `Notes ${s.version}`),
+        h("p", {}, `Notes ${s.build}`),
         h("p", { class: "muted" }, "Settings file: ", h("code", {}, s.configFile)),
         h("p", { class: "muted" }, "Search index and logs: ", h("code", {}, s.dataDir)),
       ),

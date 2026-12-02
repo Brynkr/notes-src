@@ -10,7 +10,7 @@ import path from "node:path";
 import readline from "node:readline";
 import { fileURLToPath } from "node:url";
 import type { AppInfo, SettingsDto, SettingsPatch, SettingsResult } from "../shared/types.ts";
-import { VERSION } from "../shared/version.ts";
+import { BUILD, VERSION } from "../shared/version.ts";
 import {
   configFile,
   dataDir,
@@ -168,6 +168,7 @@ async function serve(cli: Cli, initialFileCfg: Partial<Config>): Promise<void> {
       remote: cfg.remote,
       branch: cfg.branch,
       version: VERSION,
+      build: BUILD,
       defaultRepoPath: defaultRepoPath(),
       platform: process.platform,
       local: !exposed(),
@@ -193,6 +194,7 @@ async function serve(cli: Cli, initialFileCfg: Partial<Config>): Promise<void> {
       configFile: configFile(),
       dataDir: dataDir(),
       version: VERSION,
+      build: BUILD,
       fromCommandLine: Object.keys(cli.overrides),
       sshPublicKey: readSshPublicKey(),
       jamaUrl: cfg.jamaUrl ?? "",

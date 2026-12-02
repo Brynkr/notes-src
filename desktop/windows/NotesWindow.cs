@@ -213,7 +213,7 @@ namespace NotesApp
             this.url = url;
             this.cfg = cfg;
             this.data = data;
-            Text = "Notes";
+            Text = "Notes " + BuildLabel();
             Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath);
             RestorePlacement();
             starting.Text = "Starting Notes\u2026";
@@ -244,6 +244,13 @@ namespace NotesApp
                 done = true;
                 Close();
             }
+        }
+
+        // "0.4.2+9 54e4443": which build this window is (set when it was compiled).
+        static string BuildLabel()
+        {
+            try { return FileVersionInfo.GetVersionInfo(Application.ExecutablePath).ProductVersion; }
+            catch (Exception) { return ""; }
         }
 
         void Setup(CoreWebView2 core)
