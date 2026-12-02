@@ -16,10 +16,13 @@ import { Terminals } from "../../server/terminal.ts";
 import { MusicLibrary } from "../../server/music.ts";
 import { PNG, wav } from "../musicfiles.ts";
 import { tempDir } from "../helpers.ts";
+import { JamaClient } from "../../server/jama.ts";
+// @ts-expect-error: plain JS helper shared with the UI tests
+import { CLIENT_ID, CLIENT_SECRET, startFakeJama } from "../fakejama.mjs";
 
 const status: SyncStatusDto = { state: "synced", lastSyncMs: 0, lastAttemptMs: 0, message: null, conflicts: [], ahead: 0, skipped: [] };
 
-async function start(passwordHash?: string, opts: { allowedHosts?: string[]; noRuntime?: boolean; onShutdown?: () => void; outside?: OutsideFolders | null; starting?: () => boolean; terminals?: Terminals | null; music?: MusicLibrary | null } = {}) {
+async function start(passwordHash?: string, opts: { allowedHosts?: string[]; noRuntime?: boolean; onShutdown?: () => void; outside?: OutsideFolders | null; starting?: () => boolean; terminals?: Terminals | null; music?: MusicLibrary | null; jama?: JamaClient; jamaUrl?: string } = {}) {
   const dir = await tempDir("notes-http-");
   const store = new NoteStore({ root: dir, worktreeLock: new Queue(), machineName: "t" });
   const saved: string[][] = [];
@@ -49,6 +52,7 @@ async function start(passwordHash?: string, opts: { allowedHosts?: string[]; noR
       terminal: true,
       music: true,
       jamaUrl: "",
+      jamaPreview: false,
     }),
     host: "127.0.0.1",
     passwordHash: () => passwordHash,
@@ -59,6 +63,8 @@ async function start(passwordHash?: string, opts: { allowedHosts?: string[]; noR
     outside: () => opts.outside ?? null,
     terminals: () => opts.terminals ?? null,
     music: () => opts.music ?? null,
+    jama: () => opts.jama ?? null,
+    jamaUrl: () => opts.jamaUrl ?? "",
     starting: opts.starting,
   });
   await new Promise<void>((r) => app.server.listen(0, "127.0.0.1", r));
@@ -559,6 +565,47 @@ describe("HTTP API: music", () => {
       fs.rmSync(s.dir, { recursive: true, force: true });
       fs.rmSync(folder, { recursive: true, force: true });
       fs.rmSync(folder + "-cache.json", { force: true });
+    }
+  });
+});
+
+describe("HTTP API: Jama previews", () => {
+  const H = { "Content-Type": "application/json", "X-Notes-App": "1" };
+
+  test("item lookups, not found, not set up; the test button never sends the saved secret elsewhere", async () => {
+    const fake = await startFakeJama();
+    let secret: string | null = CLIENT_SECRET;
+    const jama = new JamaClient({ creds: async () => ({ url: fake.url, clientId: CLIENT_ID, secret }) });
+    const s = await start(undefined, { jama, jamaUrl: fake.url });
+    try {
+      const ok = await fetch(`${s.base}/api/jama/item?id=PROJ-REQ-123`);
+      assert.equal(ok.status, 200);
+      const item = await ok.json();
+      assert.equal(item.name, "Brake light turns on within 100 ms");
+      assert.equal(item.type, "Requirement");
+      assert.equal((await fetch(`${s.base}/api/jama/item?id=PROJ-REQ-999`)).status, 404);
+      assert.equal((await fetch(`${s.base}/api/jama/item?id=nonsense`)).status, 400);
+
+      const t = await fetch(`${s.base}/api/jama/test`, { method: "POST", headers: H, body: "{}" });
+      assert.equal(t.status, 200);
+      assert.equal((await t.json()).message, "Connected to Jama.");
+      // Another address with no secret typed: refused before anything is sent.
+      const tokenCalls = fake.stats.token;
+      const elsewhere = await fetch(`${s.base}/api/jama/test`, { method: "POST", headers: H, body: JSON.stringify({ url: "https://evil.example.com" }) });
+      assert.equal(elsewhere.status, 400);
+      assert.match((await elsewhere.json()).error, /secret again/);
+      assert.equal(fake.stats.token, tokenCalls);
+      // Without X-Notes-App (another web page): refused like every change.
+      assert.equal((await fetch(`${s.base}/api/jama/test`, { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" })).status, 403);
+
+      secret = null;
+      jama.reset();
+      const notSet = await fetch(`${s.base}/api/jama/item?id=PROJ-REQ-123`);
+      assert.equal(notSet.status, 409);
+    } finally {
+      await s.close();
+      await fake.close();
+      fs.rmSync(s.dir, { recursive: true, force: true });
     }
   });
 });

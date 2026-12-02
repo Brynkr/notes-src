@@ -101,6 +101,8 @@ export interface Appearance {
   performance: boolean;
   /** Smooth (animated) wheel scrolling, the browser's default. Off = each wheel step scrolls at once (web/ui/scrolling.ts). */
   smoothScroll: boolean;
+  /** Show a Jama preview card when hovering an ID (once an API client is set up in Settings). */
+  jamaPreview: boolean;
   /** The music player add-on (desktop only): off = none of its code is loaded. */
   music: boolean;
   /** Where the now-playing bar sits. */
@@ -154,6 +156,7 @@ export const DEFAULTS: Appearance = {
   customMono: "",
   performance: false,
   smoothScroll: true,
+  jamaPreview: true,
   music: false,
   musicBar: "sidebar",
   musicView: "albums",
@@ -217,6 +220,7 @@ export function validate(raw: unknown): Appearance {
     customMono: cleanFontName(r.customMono),
     performance: typeof r.performance === "boolean" ? r.performance : d.performance,
     smoothScroll: typeof r.smoothScroll === "boolean" ? r.smoothScroll : d.smoothScroll,
+    jamaPreview: typeof r.jamaPreview === "boolean" ? r.jamaPreview : d.jamaPreview,
     music: typeof r.music === "boolean" ? r.music : d.music,
     musicBar: oneOf(r.musicBar, MUSIC_BARS, d.musicBar),
     musicView: oneOf(r.musicView, MUSIC_VIEWS, d.musicView),

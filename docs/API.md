@@ -32,7 +32,7 @@ Raspberry Pi (web UI + API) ──────git───┘
 
 | Method and path | Body / query | Returns |
 | --- | --- | --- |
-| `GET /api/info` | | `{ machineName, repoPath, notesDir, remote, branch, version, build, local, jamaUrl, terminal, music }` (`jamaUrl` is the Jama address from Settings, `""` when not set; `terminal` and `music` say whether those desktop-only features can be used) |
+| `GET /api/info` | | `{ machineName, repoPath, notesDir, remote, branch, version, build, local, jamaUrl, jamaPreview, terminal, music }` (`jamaUrl` is the Jama address from Settings, `""` when not set; `jamaPreview` says an API client is set up for hover previews; `terminal` and `music` say whether those desktop-only features can be used) |
 | `GET /api/status` | | sync status (see below) |
 | `GET /api/notes[?mode=home\|work]` | | `NoteMeta[]`, newest first; optionally only one mode |
 | `GET /api/note?path=P` | | `{ path, text, hash }` (`path` is where the note is now; see Home and Work) |
@@ -79,6 +79,8 @@ Raspberry Pi (web UI + API) ──────git───┘
 | `POST /api/terminal` | `{ shell?, path?, cols?, rows? }` | `201 { id, label, exited: null }`: start a shell (default: the first in `shells`) in the folder of `path` (a note, file, folder or `@I/…`; default the notes folder) |
 | `POST /api/terminal/ticket` | `{ id }` | `{ ticket }`: one-time, 30-second ticket for the terminal's WebSocket; `404` if the terminal has ended |
 | `DELETE /api/terminal?id=T` | | end a terminal |
+| `GET /api/jama/item?id=ID` | | `{ id, jamaId, documentKey, globalId, name, type, project, description, modified, url }`: a Jama item for a hover preview, looked up through Jama's REST API (see below); `404` if Jama has no such item, `409` if no API client is set up, `502` if Jama refuses or can't be reached |
+| `POST /api/jama/test` | `{ url?, clientId?, secret? }` | `{ message }`: checks the address and API client (unsaved values override the saved ones) |
 | `GET /api/music` | | `{ folder, scanning, error, tracks: [{ id, path, title, artist, album, albumArtist, track, disc, year, genre, duration, cover, folder }] }`: the music player's library (desktop only, see below) |
 | `POST /api/music/rescan` | | read the music folder again; answers at once with the library so far (`scanning: true`) |
 | `GET`/`HEAD /api/music/file?id=X` | | the audio file, with `Range` support (`206`/`416`) so players can seek |
@@ -141,6 +143,10 @@ The shell's input and output go over a WebSocket at `/api/terminal/socket?id=T&t
 - page → server: `d<text>` keyboard input, `r<cols>,<rows>` the window's size.
 
 A second attach takes the terminal over and closes the first with code `4000` (a pop-out window, or the panel taking it back). A terminal nobody is attached to is ended after 5 minutes (1 minute once its shell has ended).
+
+### Jama previews
+
+Optional. With the Jama address plus an API client (`jamaClientId` and the write-only `jamaClientSecret` in `PUT /api/settings`; `null` removes the secret), the server signs in with OAuth client credentials (`POST <jama>/rest/oauth/token`) and looks IDs up with `GET <jama>/rest/v1/abstractitems?documentKey=…` (document keys) or `contains=…` matched exactly against `globalId` (Global IDs; Jama has no filter for them). Answers are cached for 5 minutes. The secret is kept only in the OS credential store (Windows Credential Manager, macOS Keychain, Secret Service via `secret-tool` on Linux), never in the settings file, and never sent back (`GET /api/settings` has `jamaSecretSet` and `jamaSecretStore`). The secret is tied to the address it was saved with (`jamaSecretUrl` in the config file): after the address changes it is not used, and `jamaSecretSet` is false, until it is entered again. Likewise `POST /api/jama/test` with a `url` other than the saved one needs `secret` too. So the saved secret only ever goes to the address it was saved for.
 
 ### Music (desktop only)
 

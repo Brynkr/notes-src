@@ -73,6 +73,20 @@ export function validateFolder(raw: unknown): string {
   return path.resolve(s);
 }
 
+/** A Jama API client ID: "" or printable characters without spaces. */
+export function validateJamaClientId(raw: unknown): string {
+  const s = String(raw ?? "").trim();
+  if (s.length > 200 || !/^[\x21-\x7e]*$/.test(s)) throw new SettingsError("Jama client ID: paste the ID exactly as Jama shows it (no spaces).");
+  return s;
+}
+
+/** A Jama API client secret: one line of printable text. */
+export function validateJamaSecret(raw: unknown): string {
+  const s = String(raw ?? "").trim();
+  if (s.length > 500 || /[\x00-\x1f]/.test(s)) throw new SettingsError("Jama client secret: paste the secret exactly as Jama showed it.");
+  return s;
+}
+
 /** The music folder: "" (none) or an existing folder. */
 export function validateMusicFolder(raw: unknown): string {
   let s = String(raw ?? "").trim();

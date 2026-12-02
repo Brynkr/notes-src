@@ -1,7 +1,7 @@
 // 28 Nov additions, in headless Chrome: IDE code loading on demand, the IDE
 // minimap, Ctrl+N, the top-left sidebar toggle, multiple cursors, the "AI
 // look" appearance switches, Jama links, images in notes, the terminal panel
-// and the music player add-on.
+// the music player add-on and Jama hover previews (against a fake Jama).
 // Run: npm run test:ui
 
 import assert from "node:assert/strict";
@@ -11,6 +11,7 @@ import os from "node:os";
 import path from "node:path";
 import puppeteer from "puppeteer-core";
 import { CHROME } from "./chrome.mjs";
+import { CLIENT_ID, CLIENT_SECRET, startFakeJama } from "../fakejama.mjs";
 
 const SHOTS = process.env.SHOTS ?? path.resolve("tests/ui/screenshots");
 const PORT = 4793;
@@ -21,7 +22,10 @@ const env = {
   GIT_CONFIG_NOSYSTEM: "1",
   NOTES_APP_CONFIG_DIR: path.join(root, "c"),
   NOTES_APP_DATA_DIR: path.join(root, "d"),
+  // Secrets in memory, not this PC's credential store.
+  NOTES_APP_SECRETS: "memory",
 };
+const fakeJama = await startFakeJama();
 fs.writeFileSync(env.GIT_CONFIG_GLOBAL, "[user]\n\tname = T\n\temail = t@example.com\n[init]\n\tdefaultBranch = main\n");
 const repo = path.join(root, "notes");
 const put = (rel, text) => {
@@ -219,6 +223,66 @@ try {
     assert.deepEqual(await page.evaluate(() => window.__opened), ["https://acme.jamacloud.com/perspective.req#/search?term=PROJ-REQ-123"]);
     await page.evaluate(() => (window.open = window.__realOpen));
     await shot("34-jama-links");
+  });
+
+  await step("Jama previews: with an API client set up, hovering an ID shows the item; the secret is never sent back; per-device switch", async () => {
+    const put = (body) => page.evaluate((b) => fetch("/api/settings", { method: "PUT", headers: { "Content-Type": "application/json", "X-Notes-App": "1" }, body: JSON.stringify(b) }).then((r) => r.json()), body);
+    const r = await put({ jamaUrl: fakeJama.url, jamaClientId: CLIENT_ID, jamaClientSecret: CLIENT_SECRET });
+    assert.equal(r.settings.jamaSecretSet, true);
+    assert.equal(JSON.stringify(r).includes(CLIENT_SECRET), false, "the secret never comes back");
+    assert.equal(fs.readFileSync(path.join(env.NOTES_APP_CONFIG_DIR, "config.json"), "utf8").includes(CLIENT_SECRET), false, "not in the settings file");
+    await page.reload({ waitUntil: "domcontentloaded" });
+    await openTasks();
+    await page.waitForSelector(".pane.active .cm-jama");
+    const hoverFirst = async () => {
+      await page.mouse.move(5, 5);
+      const box = await (await page.$(".pane.active .cm-jama")).boundingBox();
+      await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+    };
+    await hoverFirst();
+    await page.waitForSelector(".cm-jama-tip .cm-jama-tip-name", { timeout: 10_000 });
+    const tip = await page.$eval(".cm-jama-tip", (e) => e.innerText);
+    assert.match(tip, /Requirement · PROJ-REQ-123/);
+    assert.match(tip, /Brake light turns on within 100 ms/);
+    assert.match(tip, /Brakes · changed/);
+    assert.match(tip, /shall turn on within 100 ms/);
+    assert.equal(await page.$eval(".cm-jama-tip-open", (a) => a.href), `${fakeJama.url}/perspective.req#/items/101?projectId=7`);
+    assert.equal(await page.$eval(".pane.active .cm-jama", (e) => e.hasAttribute("title")), false, "no browser tooltip on top of the card");
+    await shot("35-jama-preview");
+
+    // Settings shows it's saved (not the value); Test works with what's saved.
+    await page.mouse.move(5, 5);
+    await page.click('.statusbar [aria-label="Settings"]');
+    await page.waitForSelector(".jama-secret");
+    assert.match(await page.$eval(".jama-secret", (e) => e.placeholder), /Saved in memory/);
+    assert.equal(await page.$eval(".jama-secret", (e) => e.value), "");
+    await page.click(".jama-test");
+    await waitFor(() => page.$eval(".jama-test-result", (e) => e.textContent === "Connected to Jama."), "test result");
+    await page.$eval(".jama-api", (e) => e.scrollIntoView({ block: "center" }));
+    await shot("36-jama-settings");
+    // The per-device switch turns hovering off at once.
+    await page.click(".jama-preview-toggle");
+    await page.keyboard.press("Escape");
+    await page.waitForSelector(".jama-secret", { hidden: true });
+    await hoverFirst();
+    await sleep(900);
+    assert.equal(await page.$(".cm-jama-tip"), null, "no preview when switched off");
+    assert.equal(await page.$eval(".pane.active .cm-jama", (e) => e.hasAttribute("title")), true, "the Ctrl+click hint is back");
+    await page.evaluate(() => {
+      const a = JSON.parse(localStorage.getItem("notes-app:appearance:v1"));
+      localStorage.setItem("notes-app:appearance:v1", JSON.stringify({ ...a, jamaPreview: true }));
+    });
+
+    // Another address: the saved secret isn't used (or sent) there until it's entered again.
+    const tokens = fakeJama.stats.token;
+    const moved = await put({ jamaUrl: "https://elsewhere.example.com" });
+    assert.equal(moved.settings.jamaSecretSet, false);
+    assert.equal((await page.evaluate(() => fetch("/api/info").then((r) => r.json()))).jamaPreview, false);
+    const lookup = await page.evaluate(() => fetch("/api/jama/item?id=PROJ-REQ-123").then((r) => r.status));
+    assert.equal(lookup, 409, "no secret for this address");
+    assert.equal(fakeJama.stats.token, tokens);
+    const back = await put({ jamaUrl: fakeJama.url });
+    assert.equal(back.settings.jamaSecretSet, true, "the old address gets it back");
   });
 
   await step("images: a pasted screenshot is shrunk, saved beside the notes, embedded and shown", async () => {
@@ -498,6 +562,7 @@ try {
 } finally {
   await browser.close();
   server.kill();
+  await fakeJama.close();
   await sleep(300);
   fs.rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 }); // Windows: the browser may still hold files for a moment
 }

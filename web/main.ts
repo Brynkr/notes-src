@@ -19,7 +19,7 @@ import { installKeys, registerCommands, type KeyCommand } from "./keys/keys.ts";
 import { startPerfMonitor } from "./perfmon.ts";
 
 startPerfMonitor();
-import { setJamaUrl } from "./editor/jama.ts";
+import { setJamaPreview, setJamaUrl } from "./editor/jama.ts";
 import { Sidebar } from "./ui/sidebar.ts";
 import { ConflictBanner, originalOf, StatusBar } from "./ui/statusbar.ts";
 import { QuickSwitcher } from "./ui/switcher.ts";
@@ -461,12 +461,20 @@ const trashDialog = new TrashDialog({
   mode: () => mode.value,
 });
 
+/** Jama hover previews: set up on the server (address, client ID, secret) and wanted on this device. */
+let jamaReady = false;
+function applyJamaPreview(): void {
+  setJamaPreview(jamaReady && appearance.value.jamaPreview ? api.jamaItem : null);
+}
+
 const settingsDialog = new SettingsDialog({
   onClosed: () => {
     grid.focusActive();
     // The Jama address may have changed: re-link without a reload.
     void api.info().then((i) => {
       setJamaUrl(i.jamaUrl ?? "");
+      jamaReady = i.jamaPreview === true;
+      applyJamaPreview();
       grid.notesChanged(); // redraws links in every pane
     }, () => undefined);
   },
@@ -477,6 +485,8 @@ const settingsDialog = new SettingsDialog({
     setPerformance: (on) => appearance.set({ performance: on }),
     smoothScroll: () => appearance.value.smoothScroll,
     setSmoothScroll: (on) => appearance.set({ smoothScroll: on }),
+    jamaPreview: () => appearance.value.jamaPreview,
+    setJamaPreview: (on) => appearance.set({ jamaPreview: on }),
     openDiagnostics: () => void openDiagnostics(),
   },
 });
@@ -626,6 +636,10 @@ topbar.el.prepend(sidebarToggle);
 setSmoothScrolling(appearance.value.smoothScroll);
 appearance.onChange((a, changed) => {
   if (changed.includes("smoothScroll")) setSmoothScrolling(a.smoothScroll);
+  if (changed.includes("jamaPreview")) {
+    applyJamaPreview();
+    grid.notesChanged();
+  }
   terminalPanel?.retheme();
   if (changed.includes("music")) applyMusic();
   else if (musicAddon && changed.some((k) => k.startsWith("music"))) musicAddon.applyPrefs(a);
@@ -952,6 +966,8 @@ async function boot(): Promise<void> {
   statusbar.setMachine(info.machineName);
   serverIsLocal = info.local === true;
   setJamaUrl(info.jamaUrl ?? "");
+  jamaReady = info.jamaPreview === true;
+  applyJamaPreview();
   document.title = `Notes · ${info.machineName}`;
   narrowSidebarOpen = !workspace.active.notePath;
   void applyIde();

@@ -1281,3 +1281,8 @@ body.term-window .term-view { padding: 6px 0 0 10px; }
 .mt-action { opacity: 0; }
 .music-track:hover .mt-action, .music-track:focus-within .mt-action { opacity: 1; }
 .music-track.playing .mt-title, .music-track.current .mt-title { color: var(--accent); font-weight: 600; }
+
+/* Settings → Links: Jama API client. */
+.jama-preview-row { margin-top: 12px; margin-bottom: 0; }
+.jama-test-result.good { color: var(--ok); }
+.jama-test-result.bad { color: var(--warn); }

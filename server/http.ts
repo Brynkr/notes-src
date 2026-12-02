@@ -44,6 +44,8 @@ import type { SearchIndex } from "./search.ts";
 import { SettingsError } from "./settings.ts";
 import { terminalCwd, type Terminals } from "./terminal.ts";
 import { audioType, type MusicLibrary } from "./music.ts";
+import { JamaError, type JamaClient } from "./jama.ts";
+import { validateJamaUrl } from "./settings.ts";
 import { acceptWebSocket } from "./ws.ts";
 
 /** What the API needs from a running notes folder (NotesRuntime, or a fake in tests). */
@@ -81,6 +83,10 @@ export interface AppContext {
   terminals?(): Terminals | null;
   /** The music library, or null when other machines can reach this server. */
   music?(): MusicLibrary | null;
+  /** Jama lookups for hover previews. */
+  jama?(): JamaClient | null;
+  /** The saved Jama address (so a test against another address can't be sent the saved secret). */
+  jamaUrl?(): string;
   /** True while the server holds its port but hasn't opened the notes folder yet: API calls get 503. */
   starting?(): boolean;
   /** True during the final sync before exit: the port is still held, API calls get 503. */
@@ -462,6 +468,34 @@ export function createApp(ctx: AppContext) {
         res.writeHead(200, { "Content-Type": cover.mime, "Cache-Control": "private, max-age=3600", "X-Content-Type-Options": "nosniff" });
         res.end(cover.data);
         return;
+      }
+      case "GET /api/jama/item": {
+        const j = ctx.jama?.();
+        if (!j) throw new HttpError(404, "Not found");
+        const id = url.searchParams.get("id") ?? "";
+        try {
+          const item = await j.item(id);
+          if (!item) throw new HttpError(404, `Jama has no item ${id}.`);
+          return send(res, 200, item);
+        } catch (err) {
+          if (err instanceof JamaError) throw new HttpError(err.status, err.message);
+          throw err;
+        }
+      }
+      case "POST /api/jama/test": {
+        const j = ctx.jama?.();
+        if (!j) throw new HttpError(404, "Not found");
+        const body = await readJson<{ url?: string; clientId?: string; secret?: string }>(req);
+        const testUrl = body.url === undefined ? undefined : validateJamaUrl(body.url);
+        const secret = typeof body.secret === "string" && body.secret.trim() ? body.secret.trim() : undefined;
+        // Never send the saved secret to an address other than the saved one.
+        if (testUrl !== undefined && testUrl !== (ctx.jamaUrl?.() ?? "") && !secret) throw new HttpError(400, "Enter the client secret again to test a different Jama address.");
+        try {
+          return send(res, 200, { message: await j.test({ url: testUrl, clientId: typeof body.clientId === "string" ? body.clientId.trim() : undefined, secret }) });
+        } catch (err) {
+          if (err instanceof JamaError) throw new HttpError(err.status, err.message);
+          throw err;
+        }
       }
       case "GET /api/outside":
         return send(res, 200, outside().list());

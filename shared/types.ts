@@ -144,6 +144,8 @@ export interface AppInfo {
   music: boolean;
   /** Jama Connect address for linking Jama IDs; "" when not set. */
   jamaUrl: string;
+  /** Hover previews can be shown: the address, an API client ID and its secret are all set. */
+  jamaPreview: boolean;
 }
 
 export interface SettingsDto {
@@ -170,13 +172,22 @@ export interface SettingsDto {
   /** This machine's SSH public key, to add to GitHub as a deploy key. */
   sshPublicKey: string | null;
   jamaUrl: string;
+  /** Jama API client ID for hover previews ("" = none). */
+  jamaClientId: string;
+  /** Whether the client secret is saved (the secret itself is never sent back). */
+  jamaSecretSet: boolean;
+  /** Where secrets are kept on this machine ("Windows Credential Manager", …), or null if there's no usable store. */
+  jamaSecretStore: string | null;
   /** The music player's folder ("" = none). Desktop only. */
   musicFolder: string;
 }
 
 export type SettingsPatch = Partial<
-  Pick<SettingsDto, "repoPath" | "notesDir" | "remote" | "branch" | "machineName" | "sync" | "syncIdleSeconds" | "syncIntervalSeconds" | "remoteUrl" | "host" | "port" | "allowedHosts" | "jamaUrl" | "musicFolder">
->;
+  Pick<SettingsDto, "repoPath" | "notesDir" | "remote" | "branch" | "machineName" | "sync" | "syncIdleSeconds" | "syncIntervalSeconds" | "remoteUrl" | "host" | "port" | "allowedHosts" | "jamaUrl" | "jamaClientId" | "musicFolder">
+> & {
+  /** Write-only: saved in the OS credential store. null or "" removes it. */
+  jamaClientSecret?: string | null;
+};
 
 export interface SettingsResult {
   settings: SettingsDto;
@@ -252,4 +263,23 @@ export interface MusicLibraryDto {
   scanning: boolean;
   error: string | null;
   tracks: MusicTrackDto[];
+}
+
+/** A Jama item for a hover preview (GET /api/jama/item). */
+export interface JamaItemDto {
+  /** The ID that was asked for. */
+  id: string;
+  jamaId: number;
+  documentKey: string;
+  globalId: string;
+  name: string;
+  /** Item type, e.g. "Requirement" ("" if unknown). */
+  type: string;
+  project: string;
+  /** Plain-text start of the description. */
+  description: string;
+  /** ISO date, when known. */
+  modified: string | null;
+  /** Opens the item itself in Jama. */
+  url: string;
 }

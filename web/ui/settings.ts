@@ -85,6 +85,8 @@ export interface DeviceOptions {
   setPerformance(on: boolean): void;
   smoothScroll(): boolean;
   setSmoothScroll(on: boolean): void;
+  jamaPreview(): boolean;
+  setJamaPreview(on: boolean): void;
   openDiagnostics(): void;
 }
 
@@ -231,6 +233,7 @@ export class SettingsDialog {
       ),
       h("section", {}, h("h3", {}, "Links"),
         row("Jama address", this.bind("jamaUrl", input({ value: s.jamaUrl, placeholder: "https://yourcompany.jamacloud.com" })), "Jama IDs in your notes (like PROJ-REQ-123 or GID-4567) become links to Jama's search. Ctrl+click to open. Leave empty to turn off."),
+        this.jamaSection(s),
       ),
       h("section", {}, h("h3", {}, "Access"),
         h("div", { class: "grid-2" },
@@ -274,6 +277,8 @@ export class SettingsDialog {
     if (str("remote") !== s.remote) p.remote = str("remote");
     if (str("machineName") !== s.machineName) p.machineName = str("machineName");
     if (str("jamaUrl") !== s.jamaUrl) p.jamaUrl = str("jamaUrl");
+    if (str("jamaClientId") !== s.jamaClientId) p.jamaClientId = str("jamaClientId");
+    if (this.jamaSecret && this.jamaSecret.value.trim()) p.jamaClientSecret = this.jamaSecret.value.trim();
     const host = (val("host") as HTMLSelectElement).value;
     if (host !== (s.host === "0.0.0.0" ? "0.0.0.0" : "127.0.0.1")) p.host = host;
     if (Number(str("port")) !== s.port) p.port = Number(str("port"));
@@ -301,6 +306,85 @@ export class SettingsDialog {
       this.status.textContent = (err as Error).message;
       this.status.className = "dialog-status bad";
     }
+  }
+
+  private jamaSecret: HTMLInputElement | null = null;
+
+  /** Hover previews: the API client (ID in settings, secret in the OS credential store) and a per-device switch. */
+  private jamaSection(s: SettingsDto): HTMLElement {
+    const store = s.jamaSecretStore;
+    const secret = input({
+      type: "password",
+      class: "text-input jama-secret",
+      autocomplete: "off",
+      placeholder: s.jamaSecretSet ? `Saved in ${store ?? "the credential store"}: type to replace` : "Client secret",
+      disabled: !store,
+    });
+    this.jamaSecret = secret;
+    const result = h("span", { class: "field-hint jama-test-result", "aria-live": "polite" });
+    const test = async () => {
+      result.textContent = "Testing…";
+      result.className = "field-hint jama-test-result";
+      try {
+        const r = await api.jamaTest({
+          url: (this.fields.get("jamaUrl") as HTMLInputElement).value.trim(),
+          clientId: (this.fields.get("jamaClientId") as HTMLInputElement).value.trim(),
+          secret: secret.value.trim() || undefined,
+        });
+        result.textContent = r.message;
+        result.classList.add("good");
+      } catch (err) {
+        result.textContent = (err as Error).message;
+        result.classList.add("bad");
+      }
+    };
+    const remove = async () => {
+      try {
+        const r = await api.updateSettings({ jamaClientSecret: null });
+        this.settings = r.settings;
+        this.render();
+        this.status.textContent = "Jama secret removed.";
+        this.status.className = "dialog-status good";
+      } catch (err) {
+        this.status.textContent = (err as Error).message;
+        this.status.className = "dialog-status bad";
+      }
+    };
+    return h(
+      "div",
+      { class: "jama-api" },
+      h(
+        "div",
+        { class: "grid-2" },
+        row("Jama API client ID", this.bind("jamaClientId", input({ value: s.jamaClientId, autocomplete: "off", spellcheck: "false" }))),
+        row("Client secret", secret),
+      ),
+      h(
+        "p",
+        { class: "field-hint" },
+        store
+          ? `For a preview when you hover over a Jama ID. In Jama: your profile → Set API Credentials. The secret is kept only in ${store}, never in the settings file, and only sent to the address it was saved with (change the address and enter it again).`
+          : "Previews need a credential store, and none was found on this machine (on Linux: install secret-tool and a keyring such as GNOME Keyring).",
+      ),
+      h(
+        "div",
+        { class: "inline" },
+        h("button", { type: "button", class: "btn btn-small jama-test", onclick: () => void test() }, "Test"),
+        s.jamaSecretSet ? h("button", { type: "button", class: "btn btn-small", onclick: () => void remove() }, "Remove secret") : null,
+        result,
+      ),
+      h(
+        "label",
+        { class: "check-row jama-preview-row" },
+        h("input", {
+          type: "checkbox",
+          class: "check jama-preview-toggle",
+          checked: this.device.jamaPreview(),
+          onchange: (e: Event) => this.device.setJamaPreview((e.target as HTMLInputElement).checked),
+        }),
+        " Show a preview when hovering over a Jama ID (this device)",
+      ),
+    );
   }
 
   private async setPassword(pw: string | null): Promise<void> {

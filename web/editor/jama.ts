@@ -1,9 +1,12 @@
 // Jama links: document keys (PROJ-REQ-123) and Global IDs (GID-4567) in the
 // text are underlined; Ctrl/Cmd+click (or Alt+Enter) opens Jama's search for
 // that ID on the owner's Jama site (Settings → Links). Off until it's set.
+// With an API client set up too, hovering an ID shows a preview card (the
+// server looks it up: GET /api/jama/item). Performance mode drops all of it.
 
 import { RangeSetBuilder } from "@codemirror/state";
-import { Decoration, EditorView, ViewPlugin, type DecorationSet, type ViewUpdate } from "@codemirror/view";
+import { Decoration, EditorView, hoverTooltip, ViewPlugin, type DecorationSet, type ViewUpdate } from "@codemirror/view";
+import type { JamaItemDto } from "../../shared/types.ts";
 
 /** PROJECT-TYPE-123 (document key) or GID-123 (Global ID). */
 export const JAMA_ID = /\b(?:[A-Z][A-Z0-9]{1,15}-[A-Z][A-Z0-9]{0,15}-\d{1,9}|GID-\d{1,12})\b/g;
@@ -17,6 +20,82 @@ export function setJamaUrl(url: string): void {
   base = url.replace(/\/+$/, "");
   version++;
 }
+
+type Fetcher = (id: string) => Promise<JamaItemDto>;
+let fetchItem: Fetcher | null = null;
+/** Answers for this page, kept a few minutes (the server caches too). */
+const answers = new Map<string, { at: number; p: Promise<JamaItemDto> }>();
+const ANSWER_MS = 5 * 60_000;
+
+/** Hover previews on (with the function that looks an ID up) or off. */
+export function setJamaPreview(fetcher: Fetcher | null): void {
+  if ((fetcher === null) === (fetchItem === null)) {
+    fetchItem = fetcher;
+    return;
+  }
+  fetchItem = fetcher;
+  answers.clear();
+  version++; // the marks drop or regain their "Ctrl+click" title
+}
+
+function lookup(id: string): Promise<JamaItemDto> {
+  const hit = answers.get(id);
+  if (hit && Date.now() - hit.at < ANSWER_MS) return hit.p;
+  const p = fetchItem!(id);
+  answers.set(id, { at: Date.now(), p });
+  p.catch(() => answers.delete(id)); // try again next time
+  return p;
+}
+
+function el<K extends keyof HTMLElementTagNameMap>(tag: K, cls: string, text?: string): HTMLElementTagNameMap[K] {
+  const e = document.createElement(tag);
+  e.className = cls;
+  if (text !== undefined) e.textContent = text;
+  return e;
+}
+
+/** The preview card: "Loading…", then the item (or why not). */
+function card(id: string): HTMLElement {
+  const dom = el("div", "cm-jama-tip");
+  dom.setAttribute("role", "tooltip");
+  dom.append(el("div", "cm-jama-tip-muted", `Looking up ${id} in Jama…`));
+  lookup(id).then(
+    (it) => {
+      const head = el("div", "cm-jama-tip-head");
+      head.append(el("span", "cm-jama-tip-type", [it.type, it.documentKey].filter(Boolean).join(" · ")), el("span", "cm-jama-tip-gid", it.globalId));
+      const parts: HTMLElement[] = [head, el("div", "cm-jama-tip-name", it.name)];
+      const when = it.modified ? new Date(it.modified.replace(/([+-]\d\d)(\d\d)$/, "$1:$2")) : null;
+      const meta = [it.project, when && !Number.isNaN(when.getTime()) ? `changed ${when.toLocaleDateString(undefined, { day: "numeric", month: "short", year: "numeric" })}` : ""].filter(Boolean).join(" · ");
+      if (meta) parts.push(el("div", "cm-jama-tip-muted", meta));
+      if (it.description) parts.push(el("div", "cm-jama-tip-desc", it.description));
+      const open = el("a", "cm-jama-tip-open", "Open in Jama ↗");
+      open.href = it.url;
+      open.target = "_blank";
+      open.rel = "noopener noreferrer";
+      parts.push(open);
+      dom.replaceChildren(...parts);
+    },
+    (err: Error) => dom.replaceChildren(el("div", "cm-jama-tip-muted", err.message || "Couldn't look that up in Jama.")),
+  );
+  return dom;
+}
+
+const jamaHover = hoverTooltip(
+  (view, pos, side) => {
+    if (!base || !fetchItem) return null;
+    const line = view.state.doc.lineAt(pos);
+    JAMA_ID.lastIndex = 0;
+    for (let m = JAMA_ID.exec(line.text); m; m = JAMA_ID.exec(line.text)) {
+      const from = line.from + m.index;
+      const to = from + m[0].length;
+      if (pos < from || pos > to || (pos === from && side < 0) || (pos === to && side > 0)) continue;
+      const id = m[0];
+      return { pos: from, end: to, above: true, create: () => ({ dom: card(id) }) };
+    }
+    return null;
+  },
+  { hoverTime: 350 },
+);
 
 export function jamaLink(id: string): string | null {
   return base ? `${base}/perspective.req#/search?term=${encodeURIComponent(id)}` : null;
@@ -49,13 +128,16 @@ function build(view: EditorView): DecorationSet {
     const text = view.state.doc.sliceString(from, to);
     JAMA_ID.lastIndex = 0;
     for (let m = JAMA_ID.exec(text); m; m = JAMA_ID.exec(text)) {
-      b.add(from + m.index, from + m.index + m[0].length, Decoration.mark({ class: "cm-jama", attributes: { title: `Jama ${m[0]}: Ctrl+click to open` } }));
+      // With previews the card says it all; a browser title would pop up over it.
+      const attributes: Record<string, string> = fetchItem ? {} : { title: `Jama ${m[0]}: Ctrl+click to open` };
+      b.add(from + m.index, from + m.index + m[0].length, Decoration.mark({ class: "cm-jama", attributes }));
     }
   }
   return b.finish();
 }
 
 export const jamaLinks = [
+  jamaHover,
   ViewPlugin.fromClass(
     class {
       decorations: DecorationSet;

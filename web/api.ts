@@ -4,6 +4,7 @@ import type { NoteOrder } from "../shared/order.ts";
 import type {
   ChangeEntry,
   MusicLibraryDto,
+  JamaItemDto,
   CommitEntry,
   AppInfo,
   Backlink,
@@ -72,6 +73,8 @@ export const api = {
   closeTerminal: (id: string) => call<{ ok: true }>("DELETE", `/api/terminal?id=${q(id)}`),
   music: () => call<MusicLibraryDto>("GET", "/api/music"),
   musicRescan: () => call<MusicLibraryDto>("POST", "/api/music/rescan"),
+  jamaItem: (id: string) => call<JamaItemDto>("GET", `/api/jama/item?id=${q(id)}`),
+  jamaTest: (body: { url?: string; clientId?: string; secret?: string }) => call<{ message: string }>("POST", "/api/jama/test", body),
   info: () => call<AppInfo>("GET", "/api/info"),
   status: () => call<SyncStatusDto>("GET", "/api/status"),
   list: () => call<NoteMeta[]>("GET", "/api/notes"),

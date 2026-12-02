@@ -30,6 +30,8 @@ import { NotesRuntime } from "./runtime.ts";
 import { OutsideFolders } from "./folders.ts";
 import { Terminals } from "./terminal.ts";
 import { MusicLibrary } from "./music.ts";
+import { JAMA_SECRET_KEY, JamaClient } from "./jama.ts";
+import { MemorySecrets, systemSecrets } from "./secrets.ts";
 import { isSea, seaAsset } from "./sea.ts";
 import {
   defaultRepoPath,
@@ -41,6 +43,8 @@ import {
   validateFolder,
   validateHosts,
   validateJamaUrl,
+  validateJamaClientId,
+  validateJamaSecret,
   validateMusicFolder,
   validateMachineName,
   validateName,
@@ -178,6 +182,8 @@ async function serve(cli: Cli, initialFileCfg: Partial<Config>): Promise<void> {
       terminal: !exposed(),
       music: !exposed(),
       jamaUrl: cfg.jamaUrl ?? "",
+      // Still being read from the credential store (undefined) counts as set: a missing one shows in the card.
+      jamaPreview: Boolean(cfg.jamaUrl && cfg.jamaClientId && cfg.jamaSecretUrl === cfg.jamaUrl && jamaSecret !== null),
     };
   }
 
@@ -203,6 +209,9 @@ async function serve(cli: Cli, initialFileCfg: Partial<Config>): Promise<void> {
       fromCommandLine: Object.keys(cli.overrides),
       sshPublicKey: readSshPublicKey(),
       jamaUrl: cfg.jamaUrl ?? "",
+      jamaClientId: cfg.jamaClientId ?? "",
+      jamaSecretSet: Boolean(await jamaSecretForUrl()),
+      jamaSecretStore: (await secrets.available().catch(() => false)) ? secrets.name : null,
       musicFolder: cfg.musicFolder ?? "",
     };
   }
@@ -230,6 +239,8 @@ async function serve(cli: Cli, initialFileCfg: Partial<Config>): Promise<void> {
       if (patch.allowedHosts !== undefined) set("allowedHosts", validateHosts(patch.allowedHosts));
       if (patch.jamaUrl !== undefined) set("jamaUrl", validateJamaUrl(patch.jamaUrl));
       if (patch.musicFolder !== undefined) set("musicFolder", validateMusicFolder(patch.musicFolder));
+      if (patch.jamaClientId !== undefined) set("jamaClientId", validateJamaClientId(patch.jamaClientId));
+      const newSecret = patch.jamaClientSecret === undefined ? undefined : patch.jamaClientSecret === null ? "" : validateJamaSecret(patch.jamaClientSecret);
       if (patch.remoteUrl !== undefined && patch.remoteUrl !== null && patch.remoteUrl !== "") validateRemoteUrl(patch.remoteUrl);
 
       const nowExposed = !isLoopback(next.host) || next.allowedHosts.length > 0;
@@ -242,6 +253,19 @@ async function serve(cli: Cli, initialFileCfg: Partial<Config>): Promise<void> {
         await setRemoteUrl(runtime.repoRoot, next.remote, patch.remoteUrl);
         remoteChanged = before !== (patch.remoteUrl || null);
       }
+
+      // The secret goes only to the OS credential store, before anything else is saved.
+      if (newSecret !== undefined) {
+        try {
+          if (newSecret) await secrets.set(JAMA_SECRET_KEY, newSecret);
+          else await secrets.delete(JAMA_SECRET_KEY);
+        } catch (err) {
+          throw new SettingsError(`Couldn't save the Jama secret in ${secrets.name}: ${(err as Error).message}`);
+        }
+        jamaSecret = newSecret || null;
+        set("jamaSecretUrl", newSecret ? next.jamaUrl : "");
+      }
+      if (newSecret !== undefined || next.jamaUrl !== cfg.jamaUrl || next.jamaClientId !== cfg.jamaClientId) jama.reset();
 
       fileCfg = { ...loadConfigFile(), ...saved };
       saveConfigFile(fileCfg);
@@ -256,7 +280,7 @@ async function serve(cli: Cli, initialFileCfg: Partial<Config>): Promise<void> {
         if (patch.remoteUrl !== undefined && runtime) await setRemoteUrl(runtime.repoRoot, next.remote, patch.remoteUrl);
       } else {
         // Settings that apply without reopening the notes folder.
-        cfg = { ...cfg, allowedHosts: next.allowedHosts, jamaUrl: next.jamaUrl, musicFolder: next.musicFolder };
+        cfg = { ...cfg, allowedHosts: next.allowedHosts, jamaUrl: next.jamaUrl, jamaClientId: next.jamaClientId, jamaSecretUrl: next.jamaSecretUrl, musicFolder: next.musicFolder };
         if (remoteChanged && runtime) void runtime.syncNow();
       }
       if (next.musicFolder !== (music.folderPath || "")) {
@@ -329,6 +353,31 @@ async function serve(cli: Cli, initialFileCfg: Partial<Config>): Promise<void> {
   const ptyHelper = process.platform === "win32" ? path.join(SEA ? dataDir() : APP_DIR, "window", "notes-pty.exe") : null;
   const terminals = new Terminals({ ptyHelper: ptyHelper && fs.existsSync(ptyHelper) ? ptyHelper : null });
 
+  // Jama hover previews. The client secret lives only in the OS credential store
+  // (NOTES_APP_SECRETS=memory keeps it in memory instead: tests). Read once, then cached.
+  const secrets = process.env.NOTES_APP_SECRETS === "memory" ? new MemorySecrets() : systemSecrets();
+  let jamaSecret: string | null | undefined;
+  let jamaSecretLoading: Promise<string | null> | null = null;
+  function getJamaSecret(): Promise<string | null> {
+    if (jamaSecret !== undefined) return Promise.resolve(jamaSecret);
+    jamaSecretLoading ??= secrets
+      .get(JAMA_SECRET_KEY)
+      .catch((err) => {
+        console.error(`Jama secret: ${(err as Error).message}`);
+        return null;
+      })
+      .then((v) => (jamaSecret ??= v));
+    return jamaSecretLoading;
+  }
+  /** The secret, but only for the address it was saved with: a changed address never gets it. */
+  async function jamaSecretForUrl(): Promise<string | null> {
+    const s = await getJamaSecret();
+    return s && cfg.jamaSecretUrl && cfg.jamaSecretUrl === cfg.jamaUrl ? s : null;
+  }
+  const jama = new JamaClient({ creds: async () => ({ url: cfg.jamaUrl ?? "", clientId: cfg.jamaClientId ?? "", secret: await jamaSecretForUrl() }) });
+  // Read it in the background, so /api/info knows whether previews are set up.
+  if (cfg.jamaClientId) void getJamaSecret();
+
   // The music player's library (desktop only too). Tags are cached in the data folder.
   const music = new MusicLibrary({ cacheFile: path.join(dataDir(), "music-library.json"), onChange: () => app.broadcast({ type: "music-changed" }) });
 
@@ -336,6 +385,8 @@ async function serve(cli: Cli, initialFileCfg: Partial<Config>): Promise<void> {
     controlToken,
     terminals: () => (exposed() ? null : terminals),
     music: () => (exposed() ? null : music),
+    jama: () => jama,
+    jamaUrl: () => cfg.jamaUrl ?? "",
     starting: () => starting,
     stopping: () => stopping,
     outside: () => (exposed() ? null : outside),

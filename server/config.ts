@@ -35,6 +35,10 @@ export interface Config {
   outsideFolders: string[];
   /** Jama Connect address (e.g. https://acme.jamacloud.com); Jama IDs in notes link to its search. "" = off. */
   jamaUrl: string;
+  /** Jama API client ID (hover previews). The secret is in the OS credential store, never here. */
+  jamaClientId: string;
+  /** The Jama address the secret was saved for: it's only ever sent there (a changed address needs the secret again). */
+  jamaSecretUrl: string;
   /** The music player's folder ("" = none). This computer only. */
   musicFolder: string;
 }
@@ -72,6 +76,8 @@ export function defaults(): Config {
     allowedHosts: [],
     outsideFolders: [],
     jamaUrl: "",
+    jamaClientId: "",
+    jamaSecretUrl: "",
     musicFolder: "",
   };
 }

@@ -77,6 +77,13 @@ const theme = EditorView.theme({
   ".cm-tooltip-autocomplete > ul > li[aria-selected]": { background: "var(--accent-soft)", color: "var(--ink)" },
   ".cm-completionMatchedText": { textDecoration: "none", color: "var(--accent)", fontWeight: "700" },
   ".cm-completionDetail": { color: "var(--faint)", marginLeft: "8px", fontStyle: "normal" },
+  ".cm-tooltip.cm-tooltip-hover": { border: "1px solid var(--line)", background: "var(--bg)", color: "var(--ink)", borderRadius: "var(--r-md)", boxShadow: "var(--shadow)" },
+  ".cm-jama-tip": { display: "grid", gap: "4px", maxWidth: "380px", padding: "10px 12px", fontFamily: "var(--ui-font)", fontSize: "13px", lineHeight: "1.4" },
+  ".cm-jama-tip-head": { display: "flex", gap: "12px", justifyContent: "space-between", fontSize: "11.5px", color: "var(--muted)" },
+  ".cm-jama-tip-name": { fontWeight: "600", fontSize: "14px" },
+  ".cm-jama-tip-muted": { color: "var(--muted)", fontSize: "12px" },
+  ".cm-jama-tip-desc": { color: "var(--ink)", whiteSpace: "pre-line", display: "-webkit-box", WebkitLineClamp: "5", WebkitBoxOrient: "vertical", overflow: "hidden" },
+  ".cm-jama-tip-open": { color: "var(--accent)", fontSize: "12.5px", textDecoration: "none", justifySelf: "start", marginTop: "2px" },
 });
 
 /** Code files (IDE mode): monospace, full width, no wrapping, always line numbers. */

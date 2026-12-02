@@ -409,6 +409,8 @@ try {
     await clickSafe('.explorer-tabs [data-tab="files"]');
     await clickSafe(".outside-add");
     await page.waitForSelector(".picker-dialog .picker-bar .text-input");
+    // Wait for the first listing: arriving after the path is typed, it would replace it (seen under load).
+    await page.waitForFunction(() => document.querySelector(".picker-bar .text-input")?.value !== "");
     await page.$eval(".picker-bar .text-input", (e, v) => {
       e.value = v;
     }, gadget);
