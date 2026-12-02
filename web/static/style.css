@@ -96,7 +96,7 @@ button { font: inherit; color: inherit; }
 
 .main {
   display: grid;
-  grid-template-rows: auto auto 1fr auto;
+  grid-template-rows: auto auto 1fr auto auto;
   /* A long status message is cut off with "…" rather than widening the window. */
   grid-template-columns: minmax(0, 1fr);
   min-width: 0;
@@ -106,7 +106,8 @@ button { font: inherit; color: inherit; }
 .main > .topbar { grid-row: 1; }
 .main > .banner { grid-row: 2; }
 .main > .pane-grid { grid-row: 3; }
-.main > .statusbar { grid-row: 4; }
+.main > .terminal-host { grid-row: 4; }
+.main > .statusbar { grid-row: 5; }
 
 .icon-btn {
   display: inline-grid;
@@ -1132,3 +1133,44 @@ html[data-ide="on"] .pane-tabs:not(:empty) { display: flex; overflow-x: auto; ov
 .sidebar, .pane { contain: layout paint style; }
 .note-item, .tree-row { content-visibility: auto; contain-intrinsic-size: auto 48px; }
 .tree-row { contain-intrinsic-size: auto 28px; }
+
+/* --- terminal panel ------------------------------------------------------------------ */
+
+.terminal-host {
+  position: relative;
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr);
+  height: var(--terminal-h, 260px);
+  min-height: 0;
+  border-top: 1px solid var(--divider);
+  background: var(--bg);
+  contain: layout paint style;
+}
+.terminal-host[hidden] { display: none; }
+.term-resizer { position: absolute; left: 0; right: 0; top: -3px; height: 6px; cursor: row-resize; z-index: 2; }
+.row-resizing, .row-resizing * { cursor: row-resize !important; user-select: none; }
+.term-head { display: flex; align-items: center; gap: 4px; height: 32px; padding: 0 6px; background: var(--panel); border-bottom: 1px solid var(--divider); min-width: 0; }
+.term-head .spacer { flex: 1; }
+.term-tabs { display: flex; gap: 2px; min-width: 0; overflow-x: auto; scrollbar-width: none; }
+.term-tab { display: flex; align-items: center; flex: none; border-radius: var(--r-sm); color: var(--muted); }
+.term-tab.on { background: var(--bg); color: var(--ink); }
+.term-tab.ended .term-tab-name { text-decoration: line-through; color: var(--faint); }
+.term-tab-name { border: 0; background: none; color: inherit; font: 12.5px var(--ui-font); padding: 4px 4px 4px 9px; cursor: pointer; white-space: nowrap; }
+.term-tab-close { display: inline-grid; place-items: center; width: 20px; height: 20px; border: 0; background: none; color: var(--faint); border-radius: var(--r-sm); cursor: pointer; margin-right: 2px; }
+.term-tab-close svg { width: 12px; height: 12px; }
+.term-tab-close:hover { background: var(--panel2); color: var(--ink); }
+.term-shell { font: 12px var(--ui-font); color: var(--muted); background: var(--panel); border: 1px solid var(--divider); border-radius: var(--r-sm); padding: 2px 4px; max-width: 150px; }
+.term-body { position: relative; min-height: 0; }
+.term-view { position: absolute; inset: 0; padding: 4px 0 0 10px; }
+.term-view[hidden] { display: none; }
+.term-view .xterm { height: 100%; }
+.term-view .xterm-viewport { background: transparent !important; }
+.term-overlay { position: absolute; inset: 0; z-index: 3; display: grid; place-content: center; justify-items: center; gap: 10px; background: var(--bg); color: var(--muted); font: 13px var(--ui-font); }
+.term-overlay[hidden] { display: none; }
+.terminal-btn[aria-pressed="true"] { color: var(--accent); }
+.app.narrow .terminal-btn { display: none; }
+
+/* The pop-out window (terminal.html). */
+body.term-window { margin: 0; height: 100dvh; background: var(--bg); color: var(--muted); font: 13px var(--ui-font); }
+body.term-window #term-root { position: relative; height: 100%; }
+body.term-window .term-view { padding: 6px 0 0 10px; }

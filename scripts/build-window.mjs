@@ -1,5 +1,5 @@
-// Builds the Windows app window into dist/window/: Notes.exe and the three
-// WebView2 files it needs. Uses the C# compiler that is part of Windows, and
+// Builds the Windows app window into dist/window/: Notes.exe, the three
+// WebView2 files it needs and notes-pty.exe (the terminal's helper). Uses the C# compiler that is part of Windows, and
 // Microsoft's WebView2 SDK package (pinned and checksummed), taken from the
 // NuGet cache if it's there, otherwise downloaded once into node_modules/.cache.
 import { execFileSync } from "node:child_process";
@@ -72,6 +72,12 @@ export async function buildWindow(out = path.join("dist", "window")) {
         path.join("desktop", "windows", "NotesWindow.cs"),
         info,
       ],
+      { stdio: "inherit" },
+    );
+    // The terminal panel's pseudo-console helper (a console program, no window).
+    execFileSync(
+      csc,
+      ["/nologo", "/target:exe", "/platform:x64", "/optimize+", `/out:${path.join(out, "notes-pty.exe")}`, "/r:System.dll", path.join("desktop", "windows", "NotesPty.cs"), info],
       { stdio: "inherit" },
     );
   } finally {

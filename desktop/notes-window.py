@@ -112,16 +112,27 @@ class NotesWindow(Gtk.Application):
         if kind not in (types.NAVIGATION_ACTION, types.NEW_WINDOW_ACTION):
             return False
         uri = decision.get_navigation_action().get_request().get_uri()
-        if kind == types.NAVIGATION_ACTION and (origin(uri) == origin(self.url) or uri == "about:blank"):
-            return False
+        if origin(uri) == origin(self.url) or (kind == types.NAVIGATION_ACTION and uri == "about:blank"):
+            return False  # Notes' own pages, and its own windows (see on_create)
         # Never leave Notes inside this window (or follow a dropped file).
         decision.ignore()
         self.open_outside(uri)
         return True
 
-    def on_create(self, _view, action):
-        self.open_outside(action.get_request().get_uri())
-        return None  # no second window
+    def on_create(self, view, action):
+        uri = action.get_request().get_uri()
+        if origin(uri) != origin(self.url):
+            self.open_outside(uri)
+            return None
+        # Notes' own window (the popped-out terminal): a second, smaller window.
+        popup = WebKit2.WebView.new_with_related_view(view)
+        popup.connect("decide-policy", self.on_decide_policy)
+        win = Gtk.Window(title="Terminal · Notes")
+        win.set_default_size(900, 560)
+        win.add(popup)
+        popup.connect("ready-to-show", lambda _v: win.show_all())
+        popup.connect("close", lambda _v: win.destroy())
+        return popup
 
     # --- messages from the page ---------------------------------------------------
 

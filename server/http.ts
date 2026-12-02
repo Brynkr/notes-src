@@ -42,6 +42,8 @@ import { browseFolders, FolderError, parseOutsidePath, type OutsideFolders } fro
 import { ProjectGitError } from "./projectgit.ts";
 import type { SearchIndex } from "./search.ts";
 import { SettingsError } from "./settings.ts";
+import { terminalCwd, type Terminals } from "./terminal.ts";
+import { acceptWebSocket } from "./ws.ts";
 
 /** What the API needs from a running notes folder (NotesRuntime, or a fake in tests). */
 export interface RuntimeLike {
@@ -74,6 +76,8 @@ export interface AppContext {
   runtime(): RuntimeLike | null;
   /** IDE mode's outside folders, or null when other machines can reach this server (then they're refused). */
   outside?(): OutsideFolders | null;
+  /** The terminal panel's shells, or null when other machines can reach this server (refused, like outside folders). */
+  terminals?(): Terminals | null;
   /** True while the server holds its port but hasn't opened the notes folder yet: API calls get 503. */
   starting?(): boolean;
   /** True during the final sync before exit: the port is still held, API calls get 503. */
@@ -205,6 +209,22 @@ export function createApp(ctx: AppContext) {
   function settings(): SettingsHandlers {
     if (!ctx.settings) throw new HttpError(404, "Not found");
     return ctx.settings;
+  }
+
+  function terminals(): Terminals {
+    const t = ctx.terminals?.();
+    if (!t) throw new HttpError(403, "The terminal is only available in Notes on your own computer, not over the network.");
+    return t;
+  }
+
+  /** Where a new terminal starts: the folder of `p` (an app path, "@<id>/…" for outside folders), else the notes folder. */
+  function cwdFor(p: unknown): string {
+    const where = typeof p === "string" ? p : "";
+    const o = parseOutsidePath(where);
+    if (o) return terminalCwd(outside().store(o.id).root, o.rel);
+    const r = ctx.runtime();
+    if (!r) return process.env.HOME ?? process.env.USERPROFILE ?? process.cwd();
+    return terminalCwd(r.store.root, where);
   }
 
   function outside(): OutsideFolders {
@@ -341,6 +361,32 @@ export function createApp(ctx: AppContext) {
         r.saved([]);
         broadcast({ type: "notes-changed" });
         return send(res, 201, { path: folder });
+      }
+      case "GET /api/terminal": {
+        const t = terminals();
+        return send(res, 200, { shells: t.shells(), sessions: t.list() });
+      }
+      case "POST /api/terminal": {
+        const t = terminals();
+        const body = await readJson<{ shell?: string; path?: string; cols?: number; rows?: number }>(req);
+        try {
+          return send(res, 201, t.create({ shell: body.shell, cwd: cwdFor(body.path), cols: body.cols, rows: body.rows }));
+        } catch (err) {
+          throw new HttpError(400, (err as Error).message);
+        }
+      }
+      case "POST /api/terminal/ticket": {
+        const t = terminals();
+        const body = await readJson<{ id?: string }>(req);
+        try {
+          return send(res, 200, { ticket: t.ticket(String(body.id ?? "")) });
+        } catch (err) {
+          throw new HttpError(404, (err as Error).message);
+        }
+      }
+      case "DELETE /api/terminal": {
+        terminals().close(url.searchParams.get("id") ?? "");
+        return send(res, 200, { ok: true });
       }
       case "GET /api/outside":
         return send(res, 200, outside().list());
@@ -799,6 +845,22 @@ export function createApp(ctx: AppContext) {
       console.error(err);
       send(res, 500, { error: (err as Error).message });
     }
+  });
+
+  // The terminal's WebSocket. Same Host and password checks as every request;
+  // the one-time ticket comes from POST /api/terminal/ticket, which needs the
+  // X-Notes-App header, so another site can't open a terminal here.
+  server.on("upgrade", (req, socket, head) => {
+    const url = new URL(req.url ?? "/", "http://localhost");
+    const refuse = (status: string) => socket.end(`HTTP/1.1 ${status}\r\nConnection: close\r\n\r\n`);
+    socket.on("error", () => undefined);
+    if (!hostAllowed(req)) return refuse("421 Misdirected Request");
+    if (ctx.passwordHash() && (lockedFor(clientKey(req)) || !checkAuth(req))) return refuse("401 Unauthorized");
+    if (url.pathname !== "/api/terminal/socket") return refuse("404 Not Found");
+    const t = ctx.terminals?.();
+    if (!t) return refuse("403 Forbidden");
+    const ok = t.attach(url.searchParams.get("id") ?? "", url.searchParams.get("ticket") ?? "", () => acceptWebSocket(req, socket, head));
+    if (!ok) refuse("403 Forbidden");
   });
 
   return {

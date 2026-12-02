@@ -12,6 +12,8 @@ const define = { __BUILD__: JSON.stringify(buildInfo()) };
 fs.rmSync("dist", { recursive: true, force: true });
 fs.mkdirSync("dist/web", { recursive: true });
 fs.cpSync("web/static", "dist/web", { recursive: true });
+// xterm.js's stylesheet, loaded with the terminal panel.
+fs.copyFileSync("node_modules/@xterm/xterm/css/xterm.css", "dist/web/xterm.css");
 // The Linux app window, beside server.js.
 fs.copyFileSync("desktop/notes-window.py", "dist/notes-window.py");
 // The macOS app, compiled on the Mac by the installer.
@@ -54,7 +56,8 @@ const markdownHtmlLite = {
 };
 
 const web = {
-  entryPoints: { app: "web/main.ts" },
+  // terminal.js is the pop-out terminal window (terminal.html).
+  entryPoints: { app: "web/main.ts", terminal: "web/terminal-window.ts" },
   plugins: [markdownHtmlLite],
   outdir: "dist/web",
   entryNames: "[name]",

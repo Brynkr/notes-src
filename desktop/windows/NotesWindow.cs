@@ -269,6 +269,8 @@ namespace NotesApp
             };
             core.NewWindowRequested += delegate(object s, CoreWebView2NewWindowRequestedEventArgs e)
             {
+                // Notes' own windows (the popped-out terminal) open as WebView2 windows.
+                if (SameOrigin(e.Uri)) return;
                 e.Handled = true;
                 OpenOutside(e.Uri);
             };

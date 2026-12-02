@@ -521,7 +521,50 @@ const sidebarToggle = h("button", {
   html: icons.sidebar,
   onclick: () => setSidebarOpen(!sidebarOpen()),
 });
+// --- terminal panel (desktop only; its code and xterm.js load on first use) ---
+const terminalHost = h("section", { class: "terminal-host", hidden: true, "aria-label": "Terminal" });
+const terminalBtn = h("button", {
+  class: "icon-btn terminal-btn",
+  title: "Terminal (Ctrl+`)",
+  "aria-label": "Terminal",
+  "aria-pressed": "false",
+  hidden: true,
+  html: icons.terminal,
+  onclick: () => void toggleTerminal(),
+});
+let terminalAvailable = false;
+let terminalPanel: import("./ui/terminal.ts").TerminalPanel | null = null;
+let terminalLoading: Promise<import("./ui/terminal.ts").TerminalPanel> | null = null;
+function loadTerminal(): Promise<import("./ui/terminal.ts").TerminalPanel> {
+  terminalLoading ??= import("./ui/terminal.ts").then(({ TerminalPanel }) => {
+    terminalPanel = new TerminalPanel(terminalHost, {
+      activePath: () => workspace.active.notePath,
+      onHidden: () => grid.focusActive(),
+    });
+    new MutationObserver(() => terminalBtn.setAttribute("aria-pressed", String(!terminalHost.hidden))).observe(terminalHost, { attributes: true, attributeFilter: ["hidden"] });
+    return terminalPanel;
+  });
+  return terminalLoading;
+}
+/** Ctrl+`: show and focus the terminal; from inside it, hide it. */
+async function toggleTerminal(): Promise<void> {
+  if (!terminalAvailable) return;
+  const panel = await loadTerminal();
+  if (!panel.visible) await panel.show();
+  else if (panel.hasFocus()) panel.hide();
+  else panel.focus();
+}
+/** Was the panel open last time? (Read here so the terminal code isn't loaded to find out.) */
+function terminalWasOpen(): boolean {
+  try {
+    return (JSON.parse(localStorage.getItem("notes-app:terminal:v1") ?? "{}") as { open?: boolean }).open === true;
+  } catch {
+    return false;
+  }
+}
+
 statusbar.el.append(
+  terminalBtn,
   h("button", { class: "icon-btn", title: `Settings (${isMac ? "⌘" : "Ctrl"}+,)`, "aria-label": "Settings", html: icons.gear, onclick: () => void settingsDialog.show() }),
 );
 
@@ -532,13 +575,14 @@ topbar.el.prepend(sidebarToggle);
 setSmoothScrolling(appearance.value.smoothScroll);
 appearance.onChange((a, changed) => {
   if (changed.includes("smoothScroll")) setSmoothScrolling(a.smoothScroll);
+  terminalPanel?.retheme();
   if (changed.some((k) => k === "lineNumbers" || k === "activeLine" || k === "spellcheck" || k === "closeBrackets" || k === "minimap" || k === "performance")) {
     grid.applyEditorPrefs(editorPrefs(a));
   }
   // Fonts and sizes change line heights: let the editors re-measure.
   requestAnimationFrame(() => grid.remeasure());
 });
-const main = h("main", { class: "main" }, topbar.el, banner.el, grid.el, statusbar.el);
+const main = h("main", { class: "main" }, topbar.el, banner.el, grid.el, terminalHost, statusbar.el);
 const root = h("div", { class: "app" }, sidebar.el, resizer, scrim, main, switcher.el, settingsDialog.el, trashDialog.el, historyDialog.el);
 
 function showNewNote(): void {
@@ -690,13 +734,14 @@ registerCommands([
     grid.focusActive();
   }),
   app("save", "Save now", ["Mod-s"], () => saveAll()), // also stops the browser's "Save page" dialog
-  app("settings", "Settings", ["Mod-,"], () => void settingsDialog.show()),
+  { ...app("settings", "Settings", ["Mod-,"], () => void settingsDialog.show()), inTerminal: true },
   app("keyboardShortcuts", "Keyboard shortcuts", ["Mod-k Mod-s"], () => void openKeyboard()),
   app("performanceMode", "Performance mode on or off", [], () => {
     appearance.set({ performance: !appearance.value.performance });
     toast(`Performance mode ${appearance.value.performance ? "on" : "off"}.`, "info", [], 1500);
   }),
   app("diagnostics", "Diagnostics", [], () => void openDiagnostics()),
+  { ...app("terminal", "Show or hide the terminal", ["Ctrl-`"], () => (terminalAvailable ? void toggleTerminal() : false), ["Ctrl-`"]), inTerminal: true },
   app("zoomIn", "Zoom in (note text)", ["Mod-=", "Mod-+", "Mod-Shift-="], () => appearance.zoomBy(0.1)),
   app("zoomOut", "Zoom out (note text)", ["Mod--"], () => appearance.zoomBy(-0.1)),
   app("zoomReset", "Reset zoom", ["Mod-0"], () => appearance.set({ zoom: 1 })),
@@ -859,6 +904,10 @@ async function boot(): Promise<void> {
   explorer?.setActivePath(workspace.active.notePath);
   if (!status) api.status().then(setStatus, () => undefined);
   registerOffline();
+  terminalAvailable = info.terminal === true;
+  terminalBtn.hidden = !terminalAvailable;
+  // Open last time: bring it back once the notes are showing.
+  if (terminalAvailable && terminalWasOpen()) setTimeout(() => void loadTerminal().then((p) => p.show(false)), 300);
 }
 
 /**

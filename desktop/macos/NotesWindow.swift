@@ -15,6 +15,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
     private var appURL: URL?
     private var loaded = false
     private var signals: DispatchSourceSignal?
+    /// Notes' own extra windows (the popped-out terminal), kept until they close.
+    private var popups: [NSWindow] = []
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.mainMenu = makeMenu()
@@ -105,6 +107,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
 
     func windowShouldClose(_ sender: NSWindow) -> Bool {
+        if sender !== window {
+            // A popped-out window: drop its page, so the main window sees it closed.
+            popups.removeAll { $0 === sender }
+            sender.contentView = nil
+            return true
+        }
         NSApp.terminate(nil)
         return false
     }
@@ -161,8 +169,35 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
     }
 
     func webView(_ webView: WKWebView, createWebViewWith configuration: WKWebViewConfiguration, for action: WKNavigationAction, windowFeatures: WKWindowFeatures) -> WKWebView? {
-        if let url = action.request.url { openOutside(url) }
-        return nil
+        guard let url = action.request.url else { return nil }
+        guard isApp(url), url.absoluteString != "about:blank" else {
+            openOutside(url)
+            return nil
+        }
+        // Notes' own window (the popped-out terminal).
+        let popupView = WKWebView(frame: .zero, configuration: configuration)
+        popupView.navigationDelegate = self
+        popupView.uiDelegate = self
+        let popup = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 900, height: 560),
+            styleMask: [.titled, .closable, .miniaturizable, .resizable],
+            backing: .buffered, defer: false)
+        popup.title = "Terminal · Notes"
+        popup.isReleasedWhenClosed = false
+        popup.delegate = self
+        popup.contentView = popupView
+        popup.center()
+        popup.makeKeyAndOrderFront(nil)
+        popups.append(popup)
+        return popupView
+    }
+
+    /// window.close() from a popped-out window.
+    func webViewDidClose(_ webView: WKWebView) {
+        if let i = popups.firstIndex(where: { $0.contentView === webView }) {
+            popups[i].close()
+            popups.remove(at: i)
+        }
     }
 
     /// Messages from the page: "pickFolder:<id>" shows the folder chooser and

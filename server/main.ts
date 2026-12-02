@@ -28,6 +28,7 @@ import { openAppWindow, unpackWindow } from "./appwindow.ts";
 import { createApp, type SettingsHandlers } from "./http.ts";
 import { NotesRuntime } from "./runtime.ts";
 import { OutsideFolders } from "./folders.ts";
+import { Terminals } from "./terminal.ts";
 import { isSea, seaAsset } from "./sea.ts";
 import {
   defaultRepoPath,
@@ -172,6 +173,7 @@ async function serve(cli: Cli, initialFileCfg: Partial<Config>): Promise<void> {
       defaultRepoPath: defaultRepoPath(),
       platform: process.platform,
       local: !exposed(),
+      terminal: !exposed(),
       jamaUrl: cfg.jamaUrl ?? "",
     };
   }
@@ -313,8 +315,14 @@ async function serve(cli: Cli, initialFileCfg: Partial<Config>): Promise<void> {
     },
   });
 
+  // The terminal panel (desktop only, like outside folders). On Windows the
+  // pseudo-terminal helper is built beside the window exe.
+  const ptyHelper = process.platform === "win32" ? path.join(SEA ? dataDir() : APP_DIR, "window", "notes-pty.exe") : null;
+  const terminals = new Terminals({ ptyHelper: ptyHelper && fs.existsSync(ptyHelper) ? ptyHelper : null });
+
   const app = createApp({
     controlToken,
+    terminals: () => (exposed() ? null : terminals),
     starting: () => starting,
     stopping: () => stopping,
     outside: () => (exposed() ? null : outside),
@@ -369,6 +377,7 @@ async function serve(cli: Cli, initialFileCfg: Partial<Config>): Promise<void> {
     // new copy can start meanwhile, and the token removed below is still ours.
     app.closeClients();
     outside.stopAll();
+    terminals.stopAll();
     await switching;
     await runtime?.stop(10_000);
     fs.rmSync(tokenFile, { force: true });

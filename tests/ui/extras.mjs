@@ -1,6 +1,6 @@
 // 28 Nov additions, in headless Chrome: IDE code loading on demand, the IDE
 // minimap, Ctrl+N, the top-left sidebar toggle, multiple cursors, the "AI
-// look" appearance switches, Jama links, and images in notes.
+// look" appearance switches, Jama links, images in notes, and the terminal panel.
 // Run: npm run test:ui
 
 import assert from "node:assert/strict";
@@ -87,7 +87,7 @@ try {
     await openTasks();
     await sleep(500);
     assert.ok(requests.includes("/app.js"));
-    assert.equal(requests.filter((p) => /\/chunks\/(ide|languages|minimap|keyboard|diagnostics)-/.test(p)).length, 0, requests.join(" "));
+    assert.equal(requests.filter((p) => /\/chunks\/(ide|languages|minimap|keyboard|diagnostics|terminal)-/.test(p)).length, 0, requests.join(" "));
     // Start-up budget: about 555 KB in Dec 2026 (the HTML/CSS/JS parsers stay out: scripts/build.mjs, web/editor/htmllite.ts).
     const jsBytes = await page.evaluate(() => performance.getEntriesByType("resource").filter((r) => r.name.endsWith(".js")).reduce((a, r) => a + r.decodedBodySize, 0));
     assert.ok(jsBytes < 620 * 1024, `start-up JavaScript ${Math.round(jsBytes / 1024)} KB`);
@@ -184,6 +184,7 @@ try {
     assert.deepEqual(await page.$$eval(".pane.active .cm-jama", (els) => els.map((e) => e.textContent)), ["PROJ-REQ-123", "GID-4567"]);
     await page.evaluate(() => {
       window.__opened = [];
+      window.__realOpen = window.open;
       window.open = (u) => (window.__opened.push(u), null);
     });
     await page.keyboard.down("Control");
@@ -191,6 +192,7 @@ try {
     await page.keyboard.up("Control");
     await sleep(50);
     assert.deepEqual(await page.evaluate(() => window.__opened), ["https://acme.jamacloud.com/perspective.req#/search?term=PROJ-REQ-123"]);
+    await page.evaluate(() => (window.open = window.__realOpen));
     await shot("34-jama-links");
   });
 
@@ -310,6 +312,60 @@ try {
     await page.mouse.wheel({ deltaY: 120 });
     await sleep(50);
     assert.deepEqual(await page.evaluate(() => window.__wheelCancelled), [true, false, false]);
+  });
+
+  await step("terminal: opens under the panes in the note's folder, runs commands, pops out and comes back, Ctrl+` hides it", async () => {
+    const termText = () => page.$eval(".terminal-host .term-view:not([hidden]) .xterm-rows", (e) => e.textContent ?? "").catch(() => "");
+    await openTasks();
+    await page.waitForSelector(".terminal-btn:not([hidden])");
+    await page.click(".terminal-btn");
+    await page.waitForSelector(".terminal-host:not([hidden]) .xterm-rows");
+    assert.ok(requests.some((p) => /\/chunks\/terminal-/.test(p)), "terminal code loads on first use");
+    assert.equal(await page.$eval(".terminal-btn", (e) => e.getAttribute("aria-pressed")), "true");
+    // Under the panes, above the status bar, full width of the main area.
+    const [grid, term, bar] = await Promise.all([".pane-grid", ".terminal-host", ".statusbar"].map((q) => page.$eval(q, (e) => e.getBoundingClientRect().toJSON())));
+    assert.ok(term.top >= grid.bottom - 1 && term.bottom <= bar.top + 1 && term.height > 100, JSON.stringify({ grid, term, bar }));
+    await page.click(".terminal-host .xterm");
+    await page.keyboard.type("echo term-ok-123");
+    await page.keyboard.press("Enter");
+    await waitFor(async () => (await termText()).split("term-ok-123").length >= 3, "the command and its output");
+    // Started in the open note's folder (Home), so it can be listed.
+    await page.keyboard.type("ls"); // Git Bash on Windows (the first shell when Git for Windows is installed)
+    await page.keyboard.press("Enter");
+    await waitFor(async () => (await termText()).includes("20261128-100000-tasks.md"), "the note's folder listed");
+    const bg = await page.$eval(".terminal-host .xterm-scrollable-element", (e) => getComputedStyle(e).backgroundColor);
+    const want = await page.evaluate((v) => { const d = document.createElement("div"); d.style.color = v; document.body.append(d); const c = getComputedStyle(d).color; d.remove(); return c; }, await rootVar("--bg"));
+    assert.equal(bg, want, "terminal uses the theme's background");
+    await shot("39-terminal");
+
+    // Pop out: the panel shows where it went; closing the window brings it back.
+    assert.equal(await page.$eval('.terminal-host [aria-label="Open in its own window"]', (e) => e.disabled), false, "pop-out button enabled");
+    await page.click('.terminal-host [aria-label="Open in its own window"]');
+    await sleep(1500);
+    const popTarget = await browser.waitForTarget((t) => t.url().includes("/terminal.html?id="), { timeout: 10_000 });
+    const pop = await popTarget.page();
+    await pop.waitForSelector(".xterm-rows");
+    await waitFor(() => page.$eval(".terminal-host .term-overlay", (e) => !e.hidden), "panel says it moved");
+    await waitFor(async () => (await pop.$eval(".xterm-rows", (e) => e.textContent)).includes("term-ok-123"), "scrollback in the window");
+    await pop.close();
+    await waitFor(() => page.$eval(".terminal-host .term-overlay", (e) => e.hidden), "back in the panel");
+
+    // Ctrl+` from inside the terminal hides the panel; again shows it with the same terminal.
+    await page.click(".terminal-host .xterm");
+    await combo(["Control"], "Backquote");
+    await waitFor(() => page.$eval(".terminal-host", (e) => e.hidden), "panel hidden");
+    await combo(["Control"], "Backquote");
+    await waitFor(() => page.$eval(".terminal-host", (e) => !e.hidden), "panel shown");
+    assert.equal((await page.$$(".term-tab")).length, 1, "the same terminal, not a new one");
+    // Shortcuts that mean something to a shell go to it: Ctrl+K (kill line) doesn't start a chord.
+    await page.click(".terminal-host .xterm");
+    await combo(["Control"], "KeyK");
+    assert.equal(await page.$eval(".key-hint", (e) => e.hidden), true, "no chord hint");
+
+    // Closing the last terminal ends it on the server and hides the panel.
+    await page.click('.terminal-host [aria-label="Close this terminal"]');
+    await waitFor(() => page.$eval(".terminal-host", (e) => e.hidden), "panel hidden after closing");
+    await waitFor(async () => (await page.evaluate(() => fetch("/api/terminal").then((r) => r.json()))).sessions.length === 0, "session ended");
   });
 
   await step("Ctrl+Shift+F in IDE mode opens find in files (the search box is replaced by the tree there)", async () => {

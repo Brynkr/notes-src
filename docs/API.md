@@ -75,6 +75,10 @@ Raspberry Pi (web UI + API) ──────git───┘
 | `GET /api/backlinks?path=P` | | `[{ path, title, context }]`: notes that `[[link]]` to P, with the linking line |
 | `POST /api/sync` | `{}` | runs a git sync now (waits for it), returns sync status |
 | `GET /api/events` | | Server-Sent Events stream (see below) |
+| `GET /api/terminal` | | `{ shells: [{ id, label }], sessions: [{ id, label, exited }] }`: the terminal panel's shells and its running terminals (desktop only, see below) |
+| `POST /api/terminal` | `{ shell?, path?, cols?, rows? }` | `201 { id, label, exited: null }`: start a shell (default: the first in `shells`) in the folder of `path` (a note, file, folder or `@I/…`; default the notes folder) |
+| `POST /api/terminal/ticket` | `{ id }` | `{ ticket }`: one-time, 30-second ticket for the terminal's WebSocket; `404` if the terminal has ended |
+| `DELETE /api/terminal?id=T` | | end a terminal |
 
 The web UI also uses `GET/PUT /api/settings`, `POST /api/settings/test-remote`, `POST /api/settings/password` and `POST /api/setup`; other clients shouldn't need them. Until a notes folder is set up, note endpoints return `409` and `GET /api/info` has `configured: false`.
 
@@ -121,6 +125,17 @@ Line endings: send `\n`. If the file on disk uses CRLF, the server writes CRLF.
 - `{ "type": "reconfigured" }`: settings switched folder or sync setup; start over
 
 Offline-first clients don't need events. Polling `/api/notes` when you sync is enough.
+
+### Terminal (desktop only)
+
+The web UI's terminal panel. Like outside folders, it exists only when the server can't be reached from other machines; otherwise every terminal request, and the WebSocket, gets `403`. KindleHub and the phone won't see it.
+
+The shell's input and output go over a WebSocket at `/api/terminal/socket?id=T&ticket=K` (the ticket from `POST /api/terminal/ticket`, which needs `X-Notes-App` like every change, so another web page can't open a terminal; Host and password are checked as for any request). Text messages, first character is the kind:
+
+- server → page: `o<text>` output (the last 256 K characters are replayed on each attach), `x<code>` the shell ended.
+- page → server: `d<text>` keyboard input, `r<cols>,<rows>` the window's size.
+
+A second attach takes the terminal over and closes the first with code `4000` (a pop-out window, or the panel taking it back). A terminal nobody is attached to is ended after 5 minutes (1 minute once its shell has ended).
 
 ## Sync recipe for an offline client (KindleHub)
 

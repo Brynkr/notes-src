@@ -138,6 +138,8 @@ export interface AppInfo {
   platform: string;
   /** True when this server only listens on this computer (desktop use). */
   local: boolean;
+  /** The terminal panel is available (desktop only: never when other machines can reach the server). */
+  terminal: boolean;
   /** Jama Connect address for linking Jama IDs; "" when not set. */
   jamaUrl: string;
 }
@@ -204,3 +206,16 @@ export type ServerEvent =
 
 export const MARK_START = "\u0001";
 export const MARK_END = "\u0002";
+
+/** A terminal panel session (GET/POST /api/terminal). */
+export interface TerminalSessionDto {
+  id: string;
+  label: string;
+  /** The shell's exit code once it has ended. */
+  exited: number | null;
+}
+
+export interface TerminalListDto {
+  shells: { id: string; label: string }[];
+  sessions: TerminalSessionDto[];
+}

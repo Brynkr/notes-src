@@ -21,6 +21,8 @@ import type {
   SettingsResult,
   SetupRequest,
   SyncStatusDto,
+  TerminalListDto,
+  TerminalSessionDto,
   TrashItem,
 } from "../shared/types.ts";
 import type { Mode } from "../shared/modes.ts";
@@ -62,6 +64,11 @@ async function call<T>(method: string, url: string, body?: unknown, init: Reques
 const q = encodeURIComponent;
 
 export const api = {
+  terminals: () => call<TerminalListDto>("GET", "/api/terminal"),
+  /** `path`: start in this note or file's folder (else the notes folder). */
+  newTerminal: (req: { shell?: string; path?: string; cols: number; rows: number }) => call<TerminalSessionDto>("POST", "/api/terminal", req),
+  terminalTicket: (id: string) => call<{ ticket: string }>("POST", "/api/terminal/ticket", { id }),
+  closeTerminal: (id: string) => call<{ ok: true }>("DELETE", `/api/terminal?id=${q(id)}`),
   info: () => call<AppInfo>("GET", "/api/info"),
   status: () => call<SyncStatusDto>("GET", "/api/status"),
   list: () => call<NoteMeta[]>("GET", "/api/notes"),

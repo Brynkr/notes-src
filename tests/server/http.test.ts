@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import fs from "node:fs";
+import http from "node:http";
 import type { AddressInfo } from "node:net";
 import { after, before, describe, test } from "node:test";
 import { hashPassword } from "../../server/config.ts";
@@ -11,11 +12,12 @@ import os from "node:os";
 import path from "node:path";
 import { SearchIndex } from "../../server/search.ts";
 import type { SyncStatusDto } from "../../shared/types.ts";
+import { Terminals } from "../../server/terminal.ts";
 import { tempDir } from "../helpers.ts";
 
 const status: SyncStatusDto = { state: "synced", lastSyncMs: 0, lastAttemptMs: 0, message: null, conflicts: [], ahead: 0, skipped: [] };
 
-async function start(passwordHash?: string, opts: { allowedHosts?: string[]; noRuntime?: boolean; onShutdown?: () => void; outside?: OutsideFolders | null; starting?: () => boolean } = {}) {
+async function start(passwordHash?: string, opts: { allowedHosts?: string[]; noRuntime?: boolean; onShutdown?: () => void; outside?: OutsideFolders | null; starting?: () => boolean; terminals?: Terminals | null } = {}) {
   const dir = await tempDir("notes-http-");
   const store = new NoteStore({ root: dir, worktreeLock: new Queue(), machineName: "t" });
   const saved: string[][] = [];
@@ -42,6 +44,7 @@ async function start(passwordHash?: string, opts: { allowedHosts?: string[]; noR
       defaultRepoPath: dir,
       platform: process.platform,
       local: true,
+      terminal: true,
       jamaUrl: "",
     }),
     host: "127.0.0.1",
@@ -51,6 +54,7 @@ async function start(passwordHash?: string, opts: { allowedHosts?: string[]; noR
     controlToken: "secret-token",
     shutdown: opts.onShutdown,
     outside: () => opts.outside ?? null,
+    terminals: () => opts.terminals ?? null,
     starting: opts.starting,
   });
   await new Promise<void>((r) => app.server.listen(0, "127.0.0.1", r));
@@ -424,6 +428,77 @@ describe("HTTP API: IDE folders and outside folders", () => {
       await exposed.close();
       fs.rmSync(exposed.dir, { recursive: true, force: true });
       fs.rmSync(proj, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+    }
+  });
+});
+
+describe("HTTP API: terminal", () => {
+  const H = { "Content-Type": "application/json", "X-Notes-App": "1" };
+  const node = { id: "node", label: "Node", command: process.execPath, args: ["-e", "setInterval(() => {}, 1000)"] };
+
+  /** Status line of a WebSocket upgrade attempt. */
+  function upgrade(base: string, pathAndQuery: string, host?: string): Promise<string> {
+    const u = new URL(base);
+    return new Promise((resolve) => {
+      const req = http.request({
+        host: u.hostname,
+        port: u.port,
+        path: pathAndQuery,
+        headers: { Connection: "Upgrade", Upgrade: "websocket", "Sec-WebSocket-Version": "13", "Sec-WebSocket-Key": "dGhlIHNhbXBsZSBub25jZQ==", ...(host ? { Host: host } : {}) },
+      });
+      req.on("upgrade", (res, socket) => {
+        socket.destroy();
+        resolve(String(res.statusCode));
+      });
+      req.on("response", (res) => resolve(String(res.statusCode)));
+      req.on("error", (e) => resolve(e.message));
+      req.end();
+    });
+  }
+
+  test("refused when other machines can reach the server", async () => {
+    const s = await start(undefined, { terminals: null });
+    try {
+      assert.equal((await fetch(`${s.base}/api/terminal`)).status, 403);
+      assert.equal((await fetch(`${s.base}/api/terminal`, { method: "POST", headers: H, body: "{}" })).status, 403);
+      assert.equal(await upgrade(s.base, "/api/terminal/socket?id=x&ticket=y"), "403");
+    } finally {
+      await s.close();
+      fs.rmSync(s.dir, { recursive: true, force: true });
+    }
+  });
+
+  test("create needs the app header; the socket needs a ticket and an allowed Host", async () => {
+    const terms = new Terminals({ ptyHelper: null, shells: () => [node] });
+    const s = await start(undefined, { terminals: terms });
+    try {
+      const list = await (await fetch(`${s.base}/api/terminal`)).json();
+      assert.deepEqual(list, { shells: [{ id: "node", label: "Node" }], sessions: [] });
+      assert.equal((await fetch(`${s.base}/api/terminal`, { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" })).status, 403, "CSRF header required");
+      const created = await fetch(`${s.base}/api/terminal`, { method: "POST", headers: H, body: JSON.stringify({ shell: "node", cols: 80, rows: 24 }) });
+      assert.equal(created.status, 201);
+      const { id } = await created.json();
+      assert.equal(await upgrade(s.base, `/api/terminal/socket?id=${id}&ticket=wrong`), "403");
+      const { ticket } = await (await fetch(`${s.base}/api/terminal/ticket`, { method: "POST", headers: H, body: JSON.stringify({ id }) })).json();
+      assert.equal(await upgrade(s.base, `/api/terminal/socket?id=${id}&ticket=${ticket}`, "evil.example"), "421", "DNS rebinding: wrong Host");
+      assert.equal(await upgrade(s.base, `/api/terminal/socket?id=${id}&ticket=${ticket}`), "101");
+      assert.equal(await upgrade(s.base, `/api/terminal/socket?id=${id}&ticket=${ticket}`), "403", "tickets are single use");
+      assert.equal((await fetch(`${s.base}/api/terminal/ticket`, { method: "POST", headers: H, body: JSON.stringify({ id: "nope" }) })).status, 404);
+      assert.equal((await fetch(`${s.base}/api/terminal?id=${id}`, { method: "DELETE", headers: H })).status, 200);
+      assert.deepEqual((await (await fetch(`${s.base}/api/terminal`)).json()).sessions, []);
+    } finally {
+      terms.stopAll();
+      await s.close();
+      // The shell (started in the notes folder) takes a moment to end.
+      for (let i = 0; ; i++) {
+        try {
+          fs.rmSync(s.dir, { recursive: true, force: true });
+          break;
+        } catch (err) {
+          if (i > 50) throw err;
+          await new Promise((r) => setTimeout(r, 100));
+        }
+      }
     }
   });
 });

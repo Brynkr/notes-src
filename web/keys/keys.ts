@@ -7,7 +7,8 @@
 //
 // The dispatcher (`installKeys`) listens on window in the capture phase, so it
 // sees keys before CodeMirror. Editor commands run only when the key was pressed
-// inside an editor; app commands run anywhere.
+// inside an editor; app commands run anywhere except the terminal, where only
+// those marked inTerminal do.
 
 const isMac = typeof navigator !== "undefined" && /Mac|iPhone|iPad/.test(navigator.platform);
 
@@ -30,6 +31,11 @@ export interface KeyCommand {
   run: (view?: unknown) => boolean | void;
   /** Editor commands that also work from the editor's search field (find next…). */
   inPanel?: boolean;
+  /**
+   * App commands that still work while typing in the terminal panel. Everything
+   * else goes to the shell there (Ctrl+K, Alt+D and the like mean something to it).
+   */
+  inTerminal?: boolean;
 }
 
 const STORE = "notes-app:keys:v1";
@@ -210,7 +216,10 @@ export function installKeys(ctx: KeyContext): void {
       clearPending();
 
       const editor = ctx.editorFor(e.target);
-      const usable = allCommands().filter((c) => (c.scope === "app" ? true : editor !== null && (!editor.inPanel || c.inPanel)));
+      const inTerminal = e.target instanceof Element && e.target.closest(".xterm") !== null;
+      const usable = allCommands().filter((c) =>
+        inTerminal ? c.inTerminal === true : c.scope === "app" ? true : editor !== null && (!editor.inPanel || c.inPanel),
+      );
       // Editor commands first: inside an editor they win over app commands on the same key.
       usable.sort((a, b) => (a.scope === b.scope ? 0 : a.scope === "editor" ? -1 : 1));
 
