@@ -478,6 +478,10 @@ try {
     const [view, grid] = await Promise.all([".music-view", ".pane-grid"].map((q) => page.$eval(q, (e) => e.getBoundingClientRect().toJSON())));
     assert.ok(Math.abs(view.width - grid.width) < 2 && view.bottom >= grid.bottom - 1, "the library covers the panes");
     await shot("40-music-albums");
+    // A play button on each cover plays the album straight away.
+    await page.hover('.music-card[data-album*="night"]');
+    await page.click('.music-card-wrap:has([data-album*="night"]) .music-card-play');
+    await waitFor(() => page.$eval(".np-title", (e) => e.textContent === "Hoot"), "cover's play button plays the album");
     await page.click('.music-card[data-album*="tests"]');
     await page.waitForSelector(".music-detail-head");
     assert.deepEqual(await page.$$eval(".music-track .mt-title", (els) => els.map((e) => e.textContent)), ["Beep", "Boop"]);
@@ -508,6 +512,27 @@ try {
     const [row, status] = await Promise.all([".music-slot-bottom", ".statusbar"].map((q) => page.$eval(q, (e) => e.getBoundingClientRect().toJSON())));
     assert.ok(Math.abs(row.bottom - status.top) < 2, "full-width bar sits just above the status bar");
     await shot("42-music-bottom-bar");
+
+    // Clicking the song in the bar opens its album; Space plays and pauses there.
+    await page.click(".np-info");
+    await page.waitForSelector(".music-view:not([hidden]) .music-detail-head");
+    assert.equal(await page.$eval(".music-detail-text h3", (e) => e.textContent), "Tests");
+    await page.$eval(".music-body", (e) => e.focus());
+    await page.keyboard.press("Space");
+    await waitFor(() => page.$eval(".np-play", (e) => e.title === "Pause"), "Space plays");
+    await page.keyboard.press("Space");
+    await waitFor(() => page.$eval(".np-play", (e) => e.title === "Play"), "Space pauses");
+    await page.keyboard.press("Escape");
+    await page.keyboard.press("Escape");
+    await page.waitForSelector(".music-view[hidden]");
+    // The × closes the bar (and stops the music); playing something brings it back.
+    await page.click(".np-close");
+    await page.waitForSelector(".music-slot-bottom[hidden]");
+    await page.click(".music-btn");
+    await page.waitForSelector(".music-view:not([hidden]) .music-shuffle-all");
+    await page.click(".music-shuffle-all");
+    await page.waitForSelector(".music-slot-bottom:not([hidden]) .now-playing");
+    await page.keyboard.press("Escape");
 
     // Switched off: everything goes away.
     await page.click(".appearance-btn");

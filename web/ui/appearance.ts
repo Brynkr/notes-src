@@ -2,7 +2,7 @@
 // pop-out panel: themes first, then fonts, text, layout and editor options.
 // Every change applies immediately and is remembered on this device.
 
-import { cleanFontName, CURSORS, FONTS, HOVERS, type HoverLevel, type Appearance, type CursorStyle, type AppearanceStore, type EditorFont } from "../appearance/prefs.ts";
+import { cleanFontName, CURSORS, DEFAULTS, FONTS, LOOK_KEYS, PLAIN_LOOK, HOVERS, type HoverLevel, type Appearance, type CursorStyle, type AppearanceStore, type EditorFont } from "../appearance/prefs.ts";
 import { SYNTAX_PALETTES, syntaxColors, SYSTEM_THEME, THEMES, type SyntaxPalette, type Theme } from "../appearance/themes.ts";
 import { h, icons, isMac, modKey } from "./dom.ts";
 
@@ -288,14 +288,47 @@ export class AppearancePanel {
           (v) => this.store.set({ hover: v }),
         ),
         h("p", { class: "ap-hint" }, "How much the buttons of a pane you haven't selected light up under the pointer."),
-        this.switchRow("Shadows", a.shadows, (v) => this.store.set({ shadows: v })),
-        this.switchRow("Tinted highlights", a.tints, (v) => this.store.set({ tints: v })),
-        this.switchRow("Capital-letter section labels", a.capsLabels, (v) => this.store.set({ capsLabels: v })),
         this.segmented("Spacing", a.density, [
           { value: "compact", label: "Compact" },
           { value: "comfortable", label: "Comfortable" },
           { value: "spacious", label: "Spacious" },
         ], (v) => this.store.set({ density: v })),
+        this.segmented("Scroll bars", a.scrollbars, [
+          { value: "system", label: "System" },
+          { value: "thin", label: "Thin" },
+        ], (v) => this.store.set({ scrollbars: v })),
+        this.switchRow("Dates under note titles", a.noteDates, (v) => this.store.set({ noteDates: v })),
+      ),
+      this.section(
+        "Look",
+        h(
+          "div",
+          { class: "ap-presets" },
+          h("button", { class: "btn btn-small ap-plain", onclick: () => this.store.set(PLAIN_LOOK) }, "Plain look"),
+          h("button", { class: "btn btn-small ap-default-look", onclick: () => this.store.set(Object.fromEntries(LOOK_KEYS.map((k) => [k, DEFAULTS[k]]))) }, "Default look"),
+        ),
+        h("p", { class: "ap-hint" }, "Plain look turns down everything that makes an app look machine-made: no accent colour, flat panels, outlined buttons, no shadows or tints, square corners, no hint lines. Change any of them below."),
+        this.segmented("Accent colour", a.accent, [
+          { value: "theme", label: "Theme" },
+          { value: "ink", label: "None" },
+        ], (v) => this.store.set({ accent: v })),
+        this.segmented("Main buttons", a.buttons, [
+          { value: "filled", label: "Filled" },
+          { value: "outline", label: "Outlined" },
+        ], (v) => this.store.set({ buttons: v })),
+        this.segmented("Panels", a.panels, [
+          { value: "shaded", label: "Shaded" },
+          { value: "flat", label: "Flat" },
+        ], (v) => this.store.set({ panels: v })),
+        this.segmented("Icon lines", a.iconWeight, [
+          { value: "thin", label: "Thin" },
+          { value: "regular", label: "Regular" },
+          { value: "bold", label: "Bold" },
+        ], (v) => this.store.set({ iconWeight: v })),
+        this.switchRow("Shadows", a.shadows, (v) => this.store.set({ shadows: v })),
+        this.switchRow("Tinted highlights", a.tints, (v) => this.store.set({ tints: v })),
+        this.switchRow("Capital-letter section labels", a.capsLabels, (v) => this.store.set({ capsLabels: v })),
+        this.switchRow("Shortcut hints", a.hints, (v) => this.store.set({ hints: v })),
       ),
       this.section(
         "Editor",

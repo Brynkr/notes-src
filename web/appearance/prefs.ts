@@ -74,6 +74,20 @@ export interface Appearance {
   capsLabels: boolean;
   /** Selected and hovered items tinted with the accent colour (off: neutral grey, bold text). */
   tints: boolean;
+  /** The accent: the theme's colour, or the text colour (no colour at all). */
+  accent: "theme" | "ink";
+  /** Main buttons ("Save", "Play"…) filled with the accent, or outlined. */
+  buttons: "filled" | "outline";
+  /** Sidebar, status bar and panel headers on a shaded background, or the same as the notes. */
+  panels: "shaded" | "flat";
+  /** Line weight of the icons. */
+  iconWeight: "thin" | "regular" | "bold";
+  /** Shortcut hint lines (under the note list, in an empty pane, in the go-to box). */
+  hints: boolean;
+  /** Dates under note titles in the note list. */
+  noteDates: boolean;
+  /** Scroll bars: thin, or the system's own. */
+  scrollbars: "thin" | "system";
   /** IDE mode's minimap down the right of each editor. */
   minimap: boolean;
   /** Text zoom for notes, 0.7–2. */
@@ -115,6 +129,20 @@ export interface Appearance {
   musicLayout: "grid" | "list";
 }
 
+/** "Plain look" in Appearance: everything that makes the app look generated, turned down at once. */
+export const PLAIN_LOOK: Partial<Appearance> = {
+  accent: "ink",
+  buttons: "outline",
+  panels: "flat",
+  shadows: false,
+  tints: false,
+  capsLabels: false,
+  hints: false,
+  corners: "square",
+};
+/** The keys "Plain look" changes (and "Default look" puts back). */
+export const LOOK_KEYS = Object.keys(PLAIN_LOOK) as (keyof Appearance)[];
+
 export const MUSIC_BARS = ["sidebar", "statusbar", "bottom"] as const;
 export const MUSIC_VIEWS = ["albums", "artists", "songs", "folders"] as const;
 export const MUSIC_SORTS = ["artist", "album", "title", "year"] as const;
@@ -126,7 +154,7 @@ export const DEFAULTS: Appearance = {
   editorFont: "serif",
   uiFont: "system",
   lineHeight: "normal",
-  width: "normal",
+  width: "full",
   borders: "subtle",
   corners: "soft",
   density: "comfortable",
@@ -157,6 +185,13 @@ export const DEFAULTS: Appearance = {
   performance: false,
   smoothScroll: true,
   jamaPreview: true,
+  accent: "theme",
+  buttons: "filled",
+  panels: "shaded",
+  iconWeight: "regular",
+  hints: true,
+  noteDates: true,
+  scrollbars: "system",
   music: false,
   musicBar: "sidebar",
   musicView: "albums",
@@ -205,6 +240,13 @@ export function validate(raw: unknown): Appearance {
     shadows: typeof r.shadows === "boolean" ? r.shadows : d.shadows,
     capsLabels: typeof r.capsLabels === "boolean" ? r.capsLabels : d.capsLabels,
     tints: typeof r.tints === "boolean" ? r.tints : d.tints,
+    accent: oneOf(r.accent, ["theme", "ink"] as const, d.accent),
+    buttons: oneOf(r.buttons, ["filled", "outline"] as const, d.buttons),
+    panels: oneOf(r.panels, ["shaded", "flat"] as const, d.panels),
+    iconWeight: oneOf(r.iconWeight, ["thin", "regular", "bold"] as const, d.iconWeight),
+    hints: typeof r.hints === "boolean" ? r.hints : d.hints,
+    noteDates: typeof r.noteDates === "boolean" ? r.noteDates : d.noteDates,
+    scrollbars: oneOf(r.scrollbars, ["thin", "system"] as const, d.scrollbars),
     minimap: typeof r.minimap === "boolean" ? r.minimap : d.minimap,
     zoom: typeof r.zoom === "number" && Number.isFinite(r.zoom) ? clampZoom(r.zoom) : d.zoom,
     headingScale: num(r.headingScale, 0, 2, d.headingScale),
@@ -295,8 +337,9 @@ export class AppearanceStore {
       "--muted": c.muted,
       "--faint": c.faint,
       "--line": c.line,
-      "--accent": c.accent,
-      "--on-accent": c.onAccent,
+      // "No colour": the text colour does the accent's job (its contrast with the background is the theme's best).
+      "--accent": a.accent === "ink" ? c.ink : c.accent,
+      "--on-accent": a.accent === "ink" ? c.bg : c.onAccent,
       "--mark": c.mark,
       "--string": c.string,
       "--ok": c.ok,
@@ -344,6 +387,13 @@ export class AppearanceStore {
     root.dataset.shadows = a.shadows && !a.performance ? "on" : "off";
     root.dataset.labels = a.capsLabels ? "caps" : "plain";
     root.dataset.tints = a.tints ? "on" : "off";
+    root.dataset.accent = a.accent;
+    root.dataset.buttons = a.buttons;
+    root.dataset.panels = a.panels;
+    root.dataset.icons = a.iconWeight;
+    root.dataset.hints = a.hints ? "on" : "off";
+    root.dataset.noteDates = a.noteDates ? "on" : "off";
+    root.dataset.scrollbars = a.scrollbars;
     root.dataset.corners = a.corners;
     root.dataset.perf = a.performance ? "on" : "off";
     for (const meta of document.querySelectorAll<HTMLMetaElement>('meta[name="theme-color"]')) {

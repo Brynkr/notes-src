@@ -27,6 +27,7 @@ const ICONS = {
   volume: `<svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2.5 6.2h2.2L8 3.5v9L4.7 9.8H2.5z"/><path d="M10.5 5.8a3 3 0 0 1 0 4.4M12.3 4a5.5 5.5 0 0 1 0 8"/></svg>`,
   muted: `<svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2.5 6.2h2.2L8 3.5v9L4.7 9.8H2.5z"/><path d="M10.5 6.2l3 3.6M13.5 6.2l-3 3.6"/></svg>`,
   library: `<svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2.5 2.5v11M5.5 2.5v11M8.5 3l3.5 10.2"/></svg>`,
+  close: `<svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" aria-hidden="true"><path d="M4.5 4.5l7 7M11.5 4.5l-7 7"/></svg>`,
   back: `<svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10 3.5L5.5 8l4.5 4.5"/></svg>`,
 };
 
@@ -110,7 +111,12 @@ interface Saved {
   muted: boolean;
   shuffle: boolean;
   repeat: Repeat;
+  /** The playing bar was closed (comes back when something is played). */
+  hidden: boolean;
 }
+
+/** "time": only the position moved (four times a second while playing); "state": anything else. */
+export type Change = "time" | "state";
 
 export class Player {
   readonly audio = new Audio();
@@ -123,7 +129,9 @@ export class Player {
   index = -1;
   shuffle = false;
   repeat: Repeat = "off";
-  private listeners: (() => void)[] = [];
+  /** The playing bar is closed. */
+  hidden = false;
+  private listeners: ((kind: Change) => void)[] = [];
   private restorePosition = 0;
   private saveTimer: ReturnType<typeof setTimeout> | null = null;
   private failures = 0;
@@ -136,12 +144,13 @@ export class Player {
     this.index = s.index;
     this.shuffle = s.shuffle;
     this.repeat = s.repeat;
+    this.hidden = s.hidden;
     this.audio.volume = s.volume;
     this.audio.muted = s.muted;
     this.restorePosition = s.position;
     for (const ev of ["play", "pause", "volumechange", "loadedmetadata", "durationchange"]) this.audio.addEventListener(ev, () => this.changed());
     this.audio.addEventListener("timeupdate", () => {
-      this.emit();
+      this.emit("time");
       this.saveSoon();
     });
     this.audio.addEventListener("playing", () => (this.failures = 0));
@@ -158,13 +167,20 @@ export class Player {
 
   private readonly saveNow = () => this.save();
 
-  onChange(fn: () => void): () => void {
+  onChange(fn: (kind: Change) => void): () => void {
     this.listeners.push(fn);
     return () => (this.listeners = this.listeners.filter((f) => f !== fn));
   }
 
-  private emit(): void {
-    for (const fn of this.listeners) fn();
+  private emit(kind: Change = "state"): void {
+    for (const fn of this.listeners) fn(kind);
+  }
+
+  /** Close the playing bar: stop playing; it comes back when something is played. */
+  dismiss(): void {
+    this.audio.pause();
+    this.hidden = true;
+    this.changed();
   }
 
   private changed(): void {
@@ -261,8 +277,10 @@ export class Player {
       if (this.library.length) this.playList(sortTracks(this.library, "artist").map((t) => t.id), 0);
       return;
     }
-    if (this.audio.paused) void this.audio.play().catch(() => undefined);
-    else this.audio.pause();
+    if (this.audio.paused) {
+      this.hidden = false;
+      void this.audio.play().catch(() => undefined);
+    } else this.audio.pause();
   }
 
   next(auto = false): void {
@@ -342,7 +360,10 @@ export class Player {
 
   private load(t: MusicTrackDto, play: boolean): void {
     this.audio.src = `/api/music/file?id=${encodeURIComponent(t.id)}`;
-    if (play) void this.audio.play().catch(() => undefined);
+    if (play) {
+      this.hidden = false;
+      void this.audio.play().catch(() => undefined);
+    }
     this.changed();
   }
 
@@ -412,6 +433,7 @@ export class Player {
       muted: raw.muted === true,
       shuffle: raw.shuffle === true,
       repeat: raw.repeat === "all" || raw.repeat === "one" ? raw.repeat : "off",
+      hidden: raw.hidden === true,
     };
   }
 
@@ -433,6 +455,7 @@ export class Player {
       muted: this.audio.muted,
       shuffle: this.shuffle,
       repeat: this.repeat,
+      hidden: this.hidden,
     };
     try {
       localStorage.setItem(STORE, JSON.stringify(s));
@@ -484,12 +507,25 @@ export class NowPlaying {
     volume: HTMLInputElement | null;
   } | null = null;
   private seeking = false;
+  /** What's on screen, so an update only touches what changed. */
+  private shown: Record<string, string | boolean> = {};
+  private lastTimeUpdate = 0;
+  private readonly openCurrent: () => void;
 
-  constructor(player: Player, openLibrary: () => void) {
+  constructor(player: Player, openLibrary: () => void, openCurrent: () => void) {
     this.player = player;
     this.openLibrary = openLibrary;
+    this.openCurrent = openCurrent;
     this.el = h("div", { class: "now-playing", role: "region", "aria-label": "Music player" });
-    player.onChange(() => this.update());
+    player.onChange((kind) => {
+      // Performance mode: the position moves once a second, not four times.
+      if (kind === "time" && document.documentElement.dataset.perf === "on") {
+        const now = performance.now();
+        if (now - this.lastTimeUpdate < 950) return;
+        this.lastTimeUpdate = now;
+      }
+      this.update();
+    });
   }
 
   setVariant(v: Appearance["musicBar"]): void {
@@ -511,7 +547,7 @@ export class NowPlaying {
     const prev = this.btn("prev", "Previous", ICONS.prev, () => p.prev());
     const next = this.btn("next", "Next", ICONS.next, () => p.next());
     const coverEl = h("span", { class: "np-cover-slot" });
-    const info = h("button", { class: "np-info", title: "Open the music library", onclick: () => this.openLibrary() }, coverEl, h("span", { class: "np-text" }, title, artist));
+    const info = h("button", { class: "np-info", title: "Show this album in the library", onclick: () => (p.current ? this.openCurrent() : this.openLibrary()) }, coverEl, h("span", { class: "np-text" }, title, artist));
     let seek: HTMLInputElement | null = null;
     let progress: HTMLElement | null = null;
     let time: HTMLElement | null = null;
@@ -541,17 +577,26 @@ export class NowPlaying {
       mute = this.btn("mute", "Mute", ICONS.volume, () => p.toggleMute());
       volume = h("input", { type: "range", class: "np-volume", min: "0", max: "100", step: "1", "aria-label": "Volume" }) as HTMLInputElement;
       volume.addEventListener("input", () => p.setVolume(Number(volume!.value) / 100));
+      // The mouse wheel over the volume (or mute) button turns it up or down.
+      const wheel = (e: WheelEvent) => {
+        e.preventDefault();
+        p.setVolume((p.audio.muted ? 0 : p.audio.volume) + (e.deltaY < 0 ? 0.05 : -0.05));
+      };
+      volume.addEventListener("wheel", wheel, { passive: false });
+      mute.addEventListener("wheel", wheel, { passive: false });
     }
     const lib = this.btn("library", "Music library", ICONS.library, () => this.openLibrary());
+    const close = this.btn("close", "Close the player (stops the music)", ICONS.close, () => p.dismiss());
     const controls = h("div", { class: "np-controls" }, ...(shuffle ? [shuffle] : []), prev, play, next, ...(repeat ? [repeat] : []));
     if (v === "statusbar") {
-      this.el.replaceChildren(controls, info, progress!);
+      this.el.replaceChildren(controls, info, progress!, close);
     } else if (v === "sidebar") {
-      this.el.replaceChildren(h("div", { class: "np-row" }, info, lib), h("div", { class: "np-row np-seek-row" }, time!, seek!, total!), controls);
+      this.el.replaceChildren(h("div", { class: "np-row" }, info, lib, close), h("div", { class: "np-row np-seek-row" }, time!, seek!, total!), controls);
     } else {
-      this.el.replaceChildren(info, h("div", { class: "np-middle" }, controls, h("div", { class: "np-seek-row" }, time!, seek!, total!)), h("div", { class: "np-right" }, mute!, volume!, lib));
+      this.el.replaceChildren(info, h("div", { class: "np-middle" }, controls, h("div", { class: "np-seek-row" }, time!, seek!, total!)), h("div", { class: "np-right" }, mute!, volume!, lib, close));
     }
     this.refs = { cover: coverEl, coverId: null, title, artist, play, seek, progress, time, total, shuffle, repeat, mute, volume };
+    this.shown = {};
     this.update();
   }
 
@@ -565,28 +610,60 @@ export class NowPlaying {
       r.coverId = id;
       r.cover.replaceChildren(cover(id, "np-cover"));
     }
-    r.title.textContent = t ? t.title : p.library.length ? "Nothing playing" : "Music";
-    r.artist.textContent = t ? [t.artist, t.album].filter(Boolean).join(" · ") : p.library.length ? "Choose something in the library" : "Open the library to choose a folder";
-    this.el.title = t ? `${t.title} — ${t.artist}` : "";
+    // Only what changed is written: this runs four times a second while playing.
+    const set = (key: string, value: string | boolean, apply: () => void) => {
+      if (this.shown[key] === value) return;
+      this.shown[key] = value;
+      apply();
+    };
+    const title = t ? t.title : p.library.length ? "Nothing playing" : "Music";
+    const sub = t ? [t.artist, t.album].filter(Boolean).join(" · ") : p.library.length ? "Choose something in the library" : "Open the library to choose a folder";
+    set("title", title, () => (r.title.textContent = title));
+    set("sub", sub, () => (r.artist.textContent = sub));
+    set("tip", t ? `${t.title} — ${t.artist}` : "", () => (this.el.title = t ? `${t.title} — ${t.artist}` : ""));
     const playing = p.playing;
-    r.play.innerHTML = playing ? ICONS.pause : ICONS.play;
-    r.play.title = playing ? "Pause" : "Play";
-    r.play.setAttribute("aria-label", r.play.title);
+    set("playing", playing, () => {
+      r.play.innerHTML = playing ? ICONS.pause : ICONS.play;
+      r.play.title = playing ? "Pause" : "Play";
+      r.play.setAttribute("aria-label", r.play.title);
+    });
     const dur = p.audio.duration || t?.duration || 0;
     const pos = p.audio.currentTime || 0;
-    if (r.seek && !this.seeking) r.seek.value = String(dur ? Math.round((pos / dur) * 1000) : 0);
-    if (r.time && !this.seeking) r.time.textContent = formatTime(pos);
-    if (r.total) r.total.textContent = formatTime(dur || null);
-    if (r.progress) (r.progress.firstElementChild as HTMLElement).style.width = `${dur ? (pos / dur) * 100 : 0}%`;
-    if (r.shuffle) r.shuffle.setAttribute("aria-pressed", String(p.shuffle));
-    if (r.repeat) {
-      r.repeat.setAttribute("aria-pressed", String(p.repeat !== "off"));
-      r.repeat.title = p.repeat === "one" ? "Repeat: this song" : p.repeat === "all" ? "Repeat: all" : "Repeat: off";
-      r.repeat.classList.toggle("np-repeat-one", p.repeat === "one");
+    if (r.seek && !this.seeking) {
+      const v = String(dur ? Math.round((pos / dur) * 1000) : 0);
+      set("seek", v, () => (r.seek!.value = v));
     }
-    if (r.mute) r.mute.innerHTML = p.audio.muted || p.audio.volume === 0 ? ICONS.muted : ICONS.volume;
-    if (r.volume && document.activeElement !== r.volume) r.volume.value = String(Math.round((p.audio.muted ? 0 : p.audio.volume) * 100));
+    if (r.time && !this.seeking) {
+      const v = formatTime(pos);
+      set("time", v, () => (r.time!.textContent = v));
+    }
+    if (r.total) {
+      const v = formatTime(dur || null);
+      set("total", v, () => (r.total!.textContent = v));
+    }
+    if (r.progress) {
+      const v = `${dur ? Math.round((pos / dur) * 1000) / 10 : 0}%`;
+      set("progress", v, () => ((r.progress!.firstElementChild as HTMLElement).style.width = v));
+    }
+    if (r.shuffle) set("shuffle", p.shuffle, () => r.shuffle!.setAttribute("aria-pressed", String(p.shuffle)));
+    if (r.repeat) {
+      set("repeat", p.repeat, () => {
+        r.repeat!.setAttribute("aria-pressed", String(p.repeat !== "off"));
+        r.repeat!.title = p.repeat === "one" ? "Repeat: this song" : p.repeat === "all" ? "Repeat: all" : "Repeat: off";
+        r.repeat!.classList.toggle("np-repeat-one", p.repeat === "one");
+      });
+    }
+    const silent = p.audio.muted || p.audio.volume === 0;
+    if (r.mute) set("muted", silent, () => (r.mute!.innerHTML = silent ? ICONS.muted : ICONS.volume));
+    if (r.volume && document.activeElement !== r.volume) {
+      const v = String(Math.round((p.audio.muted ? 0 : p.audio.volume) * 100));
+      set("volume", v, () => (r.volume!.value = v));
+    }
+    set("hidden", p.hidden, () => this.onHidden(p.hidden));
   }
+
+  /** The bar was closed or came back (MusicAddon hides its slot). */
+  onHidden: (hidden: boolean) => void = () => undefined;
 }
 
 // --- the library view --------------------------------------------------------------------------
@@ -667,7 +744,28 @@ export class LibraryView {
         else this.close();
       }
     });
-    player.onChange(() => this.markPlaying());
+    player.onChange((kind) => kind === "state" && this.markPlaying());
+    // Space plays or pauses, unless typing or on a button.
+    this.el.addEventListener("keydown", (e) => {
+      if (e.key !== " " || e.ctrlKey || e.metaKey || e.altKey) return;
+      const t = e.target as HTMLElement;
+      if (t.closest("input, select, textarea, button")) return;
+      e.preventDefault();
+      this.player.toggle();
+    });
+  }
+
+  /** The library at the playing song's album. */
+  showAlbumOf(t: MusicTrackDto): void {
+    const artist = t.albumArtist || t.artist;
+    this.view = "albums";
+    this.detail = { kind: "album", key: `${artist.toLowerCase()}\u0000${t.album.toLowerCase()}` };
+    this.query = "";
+    this.search.value = "";
+    if (this.isOpen) this.render();
+    else this.open();
+    this.body.scrollTop = 0;
+    this.body.querySelector<HTMLElement>(".music-track.playing")?.focus();
   }
 
   get isOpen(): boolean {
@@ -747,6 +845,7 @@ export class LibraryView {
     }
     if (l.error) parts.push(h("span", { class: "bad" }, ` ${l.error}`));
     parts.push(h("span", { class: "spacer" }));
+    if (n) parts.push(h("button", { class: "btn btn-small music-shuffle-all", onclick: () => this.player.playList(l.tracks.map((t) => t.id), Math.floor(Math.random() * n), true) }, "Shuffle all"));
     parts.push(h("button", { class: "btn btn-small", onclick: () => void this.chooseFolder() }, l.folder ? "Change folder…" : "Choose music folder…"));
     if (l.folder) parts.push(h("button", { class: "btn btn-small", disabled: l.scanning, onclick: () => void api.musicRescan().then(() => this.refresh()) }, "Rescan"));
     this.status.replaceChildren(...parts);
@@ -765,7 +864,7 @@ export class LibraryView {
     const scroll = this.body.scrollTop;
     this.body.replaceChildren(this.content());
     if (!this.detail) this.body.scrollTop = scroll;
-    this.markPlaying();
+    this.markPlaying(true);
   }
 
   private content(): Node {
@@ -814,13 +913,14 @@ export class LibraryView {
     return h(
       "div",
       { class: grid ? "music-grid" : "music-rows" },
-      ...albums.map((a) =>
-        h(
+      ...albums.map((a) => {
+        const name = a.title || "Unknown album";
+        const open = h(
           "button",
           {
             class: grid ? "music-card" : "music-row",
             "data-album": a.key,
-            title: `${a.title || "Unknown album"} — ${a.artist}`,
+            title: `${name} — ${a.artist}`,
             onclick: () => {
               this.detail = { kind: "album", key: a.key };
               this.render();
@@ -829,10 +929,19 @@ export class LibraryView {
             ondblclick: () => this.player.playList(a.tracks.map((t) => t.id), 0, false),
           },
           cover(a.coverId, grid ? "music-card-cover" : "music-row-cover"),
-          h("span", { class: "music-card-title" }, a.title || "Unknown album"),
+          h("span", { class: "music-card-title" }, name),
           h("span", { class: "music-card-sub" }, [a.artist, a.year].filter(Boolean).join(" · ")),
-        ),
-      ),
+        );
+        // A play button on the cover (shown on hover or focus), beside the card rather than in it.
+        const play = h("button", {
+          class: "music-card-play",
+          title: `Play ${name}`,
+          "aria-label": `Play ${name}`,
+          html: ICONS.play,
+          onclick: () => this.player.playList(a.tracks.map((t) => t.id), 0, false),
+        });
+        return h("div", { class: grid ? "music-card-wrap" : "music-row-wrap" }, open, play);
+      }),
     );
   }
 
@@ -987,9 +1096,12 @@ export class LibraryView {
     return h("div", { class: `music-table${show.album ? " with-album" : ""}${show.artist ? " with-artist" : ""}`, role: "grid", "aria-label": "Songs" }, ...rows);
   }
 
-  private markPlaying(): void {
+  private marked: string | undefined;
+  private markPlaying(force = false): void {
     if (!this.isOpen) return;
     const id = this.player.current?.id;
+    if (!force && id === this.marked) return;
+    this.marked = id;
     for (const el of this.body.querySelectorAll<HTMLElement>(".music-track.playing")) if (el.dataset.id !== id) el.classList.remove("playing");
     if (id) for (const el of this.body.querySelectorAll<HTMLElement>(`.music-track[data-id="${CSS.escape(id)}"]`)) el.classList.add("playing");
   }
@@ -1014,7 +1126,18 @@ export class MusicAddon {
   constructor(opts: { slots: MusicSlots; host: HTMLElement; prefs: Appearance; setPrefs: (p: Partial<Appearance>) => void; onViewClosed: () => void }) {
     this.slots = opts.slots;
     this.view = new LibraryView(this.player, opts.prefs, opts.setPrefs, opts.onViewClosed);
-    this.bar = new NowPlaying(this.player, () => this.toggleView());
+    this.bar = new NowPlaying(
+      this.player,
+      () => this.toggleView(),
+      () => {
+        const t = this.player.current;
+        if (t) this.view.showAlbumOf(t);
+      },
+    );
+    this.bar.onHidden = (hidden) => {
+      const slot = this.bar.el.parentElement;
+      if (slot) slot.hidden = hidden;
+    };
     opts.host.append(this.view.el);
     this.applyPrefs(opts.prefs);
     void this.view.refresh();
@@ -1025,8 +1148,8 @@ export class MusicAddon {
     if (this.bar.el.parentElement !== slot) {
       for (const s of Object.values(this.slots)) s.hidden = true;
       slot.append(this.bar.el);
-      slot.hidden = false;
     }
+    slot.hidden = this.player.hidden;
     this.bar.setVariant(p.musicBar);
     this.view.setPrefsValue(p);
   }

@@ -66,7 +66,7 @@ try {
     assert.equal(await page.$eval(".zoom-value", (e) => e.textContent), "100%");
     await openPanel();
     const sections = await page.$$eval(".ap-section h3", (els) => els.map((e) => e.textContent));
-    assert.deepEqual(sections, ["Theme", "Font", "Syntax colours", "Text", "Text styling", "Layout", "Editor", "Music player"], "themes first, fonts next");
+    assert.deepEqual(sections, ["Theme", "Font", "Syntax colours", "Text", "Text styling", "Layout", "Look", "Editor", "Music player"], "themes first, fonts next");
     assert.equal((await page.$$(".ap-theme")).length, 32);
     await page.screenshot({ path: path.join(SHOTS, "20-appearance-panel.png") });
   });
@@ -321,6 +321,38 @@ try {
     assert.equal(await page.$eval(".pane.active .pane-head .icon-btn:last-child", (e) => getComputedStyle(e).opacity), "1", "the selected pane stays lit");
     await page.click('.layout-btn[aria-label="One pane"]');
     await page.waitForFunction(() => document.querySelectorAll(".pane").length === 1);
+  });
+
+  await step("Look: Plain look (no accent colour, flat panels, outlined buttons, no hints…), then Default look; icon weight, note dates, thin scroll bars", async () => {
+    await openPanel();
+    await page.click(".ap-plain");
+    const ink = await rootVar("--ink");
+    await waitFor(async () => (await rootVar("--accent")) === ink, "accent is the text colour");
+    assert.equal(await rootVar("--on-accent"), await rootVar("--bg"));
+    const d = await page.evaluate(() => ({ ...document.documentElement.dataset }));
+    assert.deepEqual([d.panels, d.buttons, d.hints, d.shadows, d.tints, d.labels, d.corners], ["flat", "outline", "off", "off", "off", "plain", "square"]);
+    const [sidebarBg, bodyBg] = await page.evaluate(() => [getComputedStyle(document.querySelector(".sidebar")).backgroundColor, getComputedStyle(document.querySelector(".pane")).backgroundColor]);
+    assert.equal(sidebarBg, bodyBg, "flat: the sidebar on the notes' background");
+    assert.equal(await page.$eval(".sidebar-foot", (e) => getComputedStyle(e).display), "none", "no hint line");
+    await page.click(".appearance-btn");
+    await page.waitForSelector(".appearance-panel[hidden]");
+    await page.screenshot({ path: path.join(SHOTS, "49-plain-look.png") });
+    await openPanel();
+    // Icon lines, dates under notes, scroll bars.
+    await page.click('.ap-section[aria-label="Look"] [aria-label="Icon lines"] button:first-child');
+    assert.equal(await page.$eval(".appearance-btn svg", (e) => getComputedStyle(e).strokeWidth), "1.1px");
+    await page.$$eval(".ap-toggle", (ls) => ls.find((l) => l.textContent === "Dates under note titles").querySelector("input").click());
+    assert.equal(await page.$eval(".note-sub", (e) => getComputedStyle(e).display), "none");
+    await page.click('[aria-label="Scroll bars"] button:last-child');
+    assert.equal(await page.$eval(".note-list", (e) => getComputedStyle(e).scrollbarWidth), "thin");
+    // Default look puts back only what Plain look changed.
+    await page.click(".ap-default-look");
+    const back = await page.evaluate(() => ({ ...document.documentElement.dataset }));
+    assert.deepEqual([back.panels, back.buttons, back.hints, back.accent, back.corners], ["shaded", "filled", "on", "theme", "soft"]);
+    assert.equal(back.icons, "thin", "icon lines aren't part of Plain look");
+    await page.click('.ap-section[aria-label="Look"] [aria-label="Icon lines"] button:nth-child(2)');
+    await page.$$eval(".ap-toggle", (ls) => ls.find((l) => l.textContent === "Dates under note titles").querySelector("input").click());
+    await page.click('[aria-label="Scroll bars"] button:first-child');
   });
 
   await step("clicking outside closes the panel; Reset restores defaults", async () => {
