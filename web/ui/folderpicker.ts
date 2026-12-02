@@ -22,7 +22,7 @@ export class FolderPicker {
   private resolve: ((path: string | null) => void) | null = null;
   private seq = 0;
 
-  constructor() {
+  constructor(text: { title?: string; choose?: string; status?: string } = {}) {
     this.pathInput = h("input", {
       class: "text-input",
       spellcheck: "false",
@@ -40,7 +40,7 @@ export class FolderPicker {
     const panel = h(
       "div",
       { class: "dialog picker-dialog", role: "dialog", "aria-label": "Choose a folder" },
-      h("header", { class: "dialog-head" }, h("h2", {}, "Choose a project folder"), h("button", { type: "button", class: "icon-btn", "aria-label": "Close", html: icons.close, onclick: () => this.finish(null) })),
+      h("header", { class: "dialog-head" }, h("h2", {}, text.title ?? "Choose a project folder"), h("button", { type: "button", class: "icon-btn", "aria-label": "Close", html: icons.close, onclick: () => this.finish(null) })),
       h(
         "div",
         { class: "dialog-body" },
@@ -52,10 +52,10 @@ export class FolderPicker {
       h(
         "footer",
         { class: "dialog-foot" },
-        h("span", { class: "dialog-status" }, "Shown in the tree on this computer only; never synced."),
+        h("span", { class: "dialog-status" }, text.status ?? "Shown in the tree on this computer only; never synced."),
         h("span", { class: "spacer" }),
         h("button", { type: "button", class: "btn", onclick: () => this.finish(null) }, "Cancel"),
-        h("button", { type: "button", class: "btn btn-primary picker-choose", onclick: () => void this.choose() }, "Add this folder"),
+        h("button", { type: "button", class: "btn btn-primary picker-choose", onclick: () => void this.choose() }, text.choose ?? "Add this folder"),
       ),
     );
     this.el = h("div", { class: "dialog-backdrop", hidden: true, onmousedown: (e: MouseEvent) => e.target === this.el && this.finish(null) }, panel);

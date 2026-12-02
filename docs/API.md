@@ -32,7 +32,7 @@ Raspberry Pi (web UI + API) ──────git───┘
 
 | Method and path | Body / query | Returns |
 | --- | --- | --- |
-| `GET /api/info` | | `{ machineName, repoPath, notesDir, remote, branch, version, build, local, jamaUrl }` (`jamaUrl` is the Jama address from Settings, `""` when not set) |
+| `GET /api/info` | | `{ machineName, repoPath, notesDir, remote, branch, version, build, local, jamaUrl, terminal, music }` (`jamaUrl` is the Jama address from Settings, `""` when not set; `terminal` and `music` say whether those desktop-only features can be used) |
 | `GET /api/status` | | sync status (see below) |
 | `GET /api/notes[?mode=home\|work]` | | `NoteMeta[]`, newest first; optionally only one mode |
 | `GET /api/note?path=P` | | `{ path, text, hash }` (`path` is where the note is now; see Home and Work) |
@@ -79,6 +79,10 @@ Raspberry Pi (web UI + API) ──────git───┘
 | `POST /api/terminal` | `{ shell?, path?, cols?, rows? }` | `201 { id, label, exited: null }`: start a shell (default: the first in `shells`) in the folder of `path` (a note, file, folder or `@I/…`; default the notes folder) |
 | `POST /api/terminal/ticket` | `{ id }` | `{ ticket }`: one-time, 30-second ticket for the terminal's WebSocket; `404` if the terminal has ended |
 | `DELETE /api/terminal?id=T` | | end a terminal |
+| `GET /api/music` | | `{ folder, scanning, error, tracks: [{ id, path, title, artist, album, albumArtist, track, disc, year, genre, duration, cover, folder }] }`: the music player's library (desktop only, see below) |
+| `POST /api/music/rescan` | | read the music folder again; answers at once with the library so far (`scanning: true`) |
+| `GET`/`HEAD /api/music/file?id=X` | | the audio file, with `Range` support (`206`/`416`) so players can seek |
+| `GET /api/music/cover?id=X` | | the track's picture: embedded, else `cover`/`folder`/`front` `.jpg`/`.png`/`.webp` beside it; `404` if none |
 
 The web UI also uses `GET/PUT /api/settings`, `POST /api/settings/test-remote`, `POST /api/settings/password` and `POST /api/setup`; other clients shouldn't need them. Until a notes folder is set up, note endpoints return `409` and `GET /api/info` has `configured: false`.
 
@@ -123,6 +127,7 @@ Line endings: send `\n`. If the file on disk uses CRLF, the server writes CRLF.
 - `{ "type": "notes-changed" }`: the list changed; re-fetch `/api/notes`
 - `{ "type": "order-changed" }`: pins or sidebar order changed (here or by a sync); re-fetch `/api/order`
 - `{ "type": "reconfigured" }`: settings switched folder or sync setup; start over
+- `{ "type": "music-changed" }`: the music library changed (scan progress, a rescan, another folder); re-fetch `/api/music`
 
 Offline-first clients don't need events. Polling `/api/notes` when you sync is enough.
 
@@ -136,6 +141,10 @@ The shell's input and output go over a WebSocket at `/api/terminal/socket?id=T&t
 - page → server: `d<text>` keyboard input, `r<cols>,<rows>` the window's size.
 
 A second attach takes the terminal over and closes the first with code `4000` (a pop-out window, or the panel taking it back). A terminal nobody is attached to is ended after 5 minutes (1 minute once its shell has ended).
+
+### Music (desktop only)
+
+The web UI's music player add-on. Same guard as the terminal: every `/api/music` request gets `403` when other machines can reach the server. The folder is `musicFolder` in `PUT /api/settings` (`""` for none; it must be an existing folder on this computer). The server reads tags itself (ID3v1/v2, MP3 length from Xing/VBRI or the bit rate, FLAC, Ogg Vorbis/Opus, MP4/M4A, WAV INFO) and caches them in the data folder (`music-library.json`), so later starts only read new or changed files. Missing tags come from the names: `Artist/Album/03 - Title.mp3`. Track ids are stable for a path (a hash of it). Hidden folders are skipped; at most 100,000 files.
 
 ## Sync recipe for an offline client (KindleHub)
 

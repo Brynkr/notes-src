@@ -43,6 +43,7 @@ import { ProjectGitError } from "./projectgit.ts";
 import type { SearchIndex } from "./search.ts";
 import { SettingsError } from "./settings.ts";
 import { terminalCwd, type Terminals } from "./terminal.ts";
+import { audioType, type MusicLibrary } from "./music.ts";
 import { acceptWebSocket } from "./ws.ts";
 
 /** What the API needs from a running notes folder (NotesRuntime, or a fake in tests). */
@@ -78,6 +79,8 @@ export interface AppContext {
   outside?(): OutsideFolders | null;
   /** The terminal panel's shells, or null when other machines can reach this server (refused, like outside folders). */
   terminals?(): Terminals | null;
+  /** The music library, or null when other machines can reach this server. */
+  music?(): MusicLibrary | null;
   /** True while the server holds its port but hasn't opened the notes folder yet: API calls get 503. */
   starting?(): boolean;
   /** True during the final sync before exit: the port is still held, API calls get 503. */
@@ -215,6 +218,57 @@ export function createApp(ctx: AppContext) {
     const t = ctx.terminals?.();
     if (!t) throw new HttpError(403, "The terminal is only available in Notes on your own computer, not over the network.");
     return t;
+  }
+
+  function music(): MusicLibrary {
+    const m = ctx.music?.();
+    if (!m) throw new HttpError(403, "The music player is only available in Notes on your own computer, not over the network.");
+    return m;
+  }
+
+  /** Send a file, honouring a Range request (audio seeking needs it). */
+  async function sendFile(req: http.IncomingMessage, res: http.ServerResponse, file: string, type: string): Promise<void> {
+    let st: fs.Stats;
+    try {
+      st = await fs.promises.stat(file);
+    } catch {
+      throw new HttpError(404, "That file is gone. Rescan the music folder.");
+    }
+    const size = st.size;
+    const range = /^bytes=(\d*)-(\d*)$/.exec(String(req.headers.range ?? ""));
+    let start = 0;
+    let end = size - 1;
+    let status = 200;
+    if (range && (range[1] || range[2])) {
+      if (range[1]) {
+        start = Number(range[1]);
+        if (range[2]) end = Math.min(Number(range[2]), size - 1);
+      } else start = Math.max(0, size - Number(range[2])); // the last N bytes
+      if (start > end || start >= size) {
+        res.writeHead(416, { "Content-Range": `bytes */${size}` });
+        res.end();
+        return;
+      }
+      status = 206;
+    }
+    res.writeHead(status, {
+      "Content-Type": type,
+      "Content-Length": end - start + 1,
+      "Accept-Ranges": "bytes",
+      "Cache-Control": "no-cache",
+      "X-Content-Type-Options": "nosniff",
+      ...(status === 206 ? { "Content-Range": `bytes ${start}-${end}/${size}` } : {}),
+    });
+    if (req.method === "HEAD" || size === 0) {
+      res.end();
+      return;
+    }
+    await new Promise<void>((resolve) => {
+      const stream = fs.createReadStream(file, { start, end });
+      stream.on("error", () => (res.destroy(), resolve()));
+      res.on("close", () => (stream.destroy(), resolve()));
+      stream.pipe(res);
+    });
   }
 
   /** Where a new terminal starts: the folder of `p` (an app path, "@<id>/…" for outside folders), else the notes folder. */
@@ -387,6 +441,27 @@ export function createApp(ctx: AppContext) {
       case "DELETE /api/terminal": {
         terminals().close(url.searchParams.get("id") ?? "");
         return send(res, 200, { ok: true });
+      }
+      case "GET /api/music":
+        return send(res, 200, music().list());
+      case "POST /api/music/rescan": {
+        const m = music();
+        void m.rescan();
+        return send(res, 200, m.list());
+      }
+      case "GET /api/music/file":
+      case "HEAD /api/music/file": {
+        const file = music().file(url.searchParams.get("id") ?? "");
+        const type = file && audioType(file);
+        if (!file || !type) throw new HttpError(404, "No such track. Rescan the music folder.");
+        return await sendFile(req, res, file, type);
+      }
+      case "GET /api/music/cover": {
+        const cover = await music().cover(url.searchParams.get("id") ?? "");
+        if (!cover) throw new HttpError(404, "No picture for that track.");
+        res.writeHead(200, { "Content-Type": cover.mime, "Cache-Control": "private, max-age=3600", "X-Content-Type-Options": "nosniff" });
+        res.end(cover.data);
+        return;
       }
       case "GET /api/outside":
         return send(res, 200, outside().list());

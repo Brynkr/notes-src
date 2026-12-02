@@ -3,6 +3,7 @@
 import type { NoteOrder } from "../shared/order.ts";
 import type {
   ChangeEntry,
+  MusicLibraryDto,
   CommitEntry,
   AppInfo,
   Backlink,
@@ -69,6 +70,8 @@ export const api = {
   newTerminal: (req: { shell?: string; path?: string; cols: number; rows: number }) => call<TerminalSessionDto>("POST", "/api/terminal", req),
   terminalTicket: (id: string) => call<{ ticket: string }>("POST", "/api/terminal/ticket", { id }),
   closeTerminal: (id: string) => call<{ ok: true }>("DELETE", `/api/terminal?id=${q(id)}`),
+  music: () => call<MusicLibraryDto>("GET", "/api/music"),
+  musicRescan: () => call<MusicLibraryDto>("POST", "/api/music/rescan"),
   info: () => call<AppInfo>("GET", "/api/info"),
   status: () => call<SyncStatusDto>("GET", "/api/status"),
   list: () => call<NoteMeta[]>("GET", "/api/notes"),

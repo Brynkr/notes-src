@@ -29,6 +29,7 @@ import { createApp, type SettingsHandlers } from "./http.ts";
 import { NotesRuntime } from "./runtime.ts";
 import { OutsideFolders } from "./folders.ts";
 import { Terminals } from "./terminal.ts";
+import { MusicLibrary } from "./music.ts";
 import { isSea, seaAsset } from "./sea.ts";
 import {
   defaultRepoPath,
@@ -40,6 +41,7 @@ import {
   validateFolder,
   validateHosts,
   validateJamaUrl,
+  validateMusicFolder,
   validateMachineName,
   validateName,
   validateNotesDir,
@@ -174,6 +176,7 @@ async function serve(cli: Cli, initialFileCfg: Partial<Config>): Promise<void> {
       platform: process.platform,
       local: !exposed(),
       terminal: !exposed(),
+      music: !exposed(),
       jamaUrl: cfg.jamaUrl ?? "",
     };
   }
@@ -200,6 +203,7 @@ async function serve(cli: Cli, initialFileCfg: Partial<Config>): Promise<void> {
       fromCommandLine: Object.keys(cli.overrides),
       sshPublicKey: readSshPublicKey(),
       jamaUrl: cfg.jamaUrl ?? "",
+      musicFolder: cfg.musicFolder ?? "",
     };
   }
 
@@ -225,6 +229,7 @@ async function serve(cli: Cli, initialFileCfg: Partial<Config>): Promise<void> {
       if (patch.port !== undefined) set("port", validateSeconds(patch.port, "Port", 1024, 65_535));
       if (patch.allowedHosts !== undefined) set("allowedHosts", validateHosts(patch.allowedHosts));
       if (patch.jamaUrl !== undefined) set("jamaUrl", validateJamaUrl(patch.jamaUrl));
+      if (patch.musicFolder !== undefined) set("musicFolder", validateMusicFolder(patch.musicFolder));
       if (patch.remoteUrl !== undefined && patch.remoteUrl !== null && patch.remoteUrl !== "") validateRemoteUrl(patch.remoteUrl);
 
       const nowExposed = !isLoopback(next.host) || next.allowedHosts.length > 0;
@@ -251,8 +256,12 @@ async function serve(cli: Cli, initialFileCfg: Partial<Config>): Promise<void> {
         if (patch.remoteUrl !== undefined && runtime) await setRemoteUrl(runtime.repoRoot, next.remote, patch.remoteUrl);
       } else {
         // Settings that apply without reopening the notes folder.
-        cfg = { ...cfg, allowedHosts: next.allowedHosts, jamaUrl: next.jamaUrl };
+        cfg = { ...cfg, allowedHosts: next.allowedHosts, jamaUrl: next.jamaUrl, musicFolder: next.musicFolder };
         if (remoteChanged && runtime) void runtime.syncNow();
+      }
+      if (next.musicFolder !== (music.folderPath || "")) {
+        cfg = { ...cfg, musicFolder: next.musicFolder };
+        if (!exposed()) music.setFolder(next.musicFolder);
       }
       const message = setupError
         ? setupError
@@ -320,9 +329,13 @@ async function serve(cli: Cli, initialFileCfg: Partial<Config>): Promise<void> {
   const ptyHelper = process.platform === "win32" ? path.join(SEA ? dataDir() : APP_DIR, "window", "notes-pty.exe") : null;
   const terminals = new Terminals({ ptyHelper: ptyHelper && fs.existsSync(ptyHelper) ? ptyHelper : null });
 
+  // The music player's library (desktop only too). Tags are cached in the data folder.
+  const music = new MusicLibrary({ cacheFile: path.join(dataDir(), "music-library.json"), onChange: () => app.broadcast({ type: "music-changed" }) });
+
   const app = createApp({
     controlToken,
     terminals: () => (exposed() ? null : terminals),
+    music: () => (exposed() ? null : music),
     starting: () => starting,
     stopping: () => stopping,
     outside: () => (exposed() ? null : outside),
@@ -358,6 +371,7 @@ async function serve(cli: Cli, initialFileCfg: Partial<Config>): Promise<void> {
   fs.mkdirSync(path.dirname(tokenFile), { recursive: true });
   fs.writeFileSync(tokenFile, controlToken, { mode: 0o600 });
   await startRuntime();
+  if (!exposed() && cfg.musicFolder) music.setFolder(cfg.musicFolder);
   if (!exposed()) outside.open(Array.isArray(cfg.outsideFolders) ? cfg.outsideFolders.filter((p) => typeof p === "string") : []);
   starting = false;
   if (!runtime && !setupError) console.log("  No notes folder yet: open the app to set one up.");

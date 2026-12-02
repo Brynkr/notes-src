@@ -140,6 +140,8 @@ export interface AppInfo {
   local: boolean;
   /** The terminal panel is available (desktop only: never when other machines can reach the server). */
   terminal: boolean;
+  /** The music player can be used (desktop only, like the terminal). */
+  music: boolean;
   /** Jama Connect address for linking Jama IDs; "" when not set. */
   jamaUrl: string;
 }
@@ -168,10 +170,12 @@ export interface SettingsDto {
   /** This machine's SSH public key, to add to GitHub as a deploy key. */
   sshPublicKey: string | null;
   jamaUrl: string;
+  /** The music player's folder ("" = none). Desktop only. */
+  musicFolder: string;
 }
 
 export type SettingsPatch = Partial<
-  Pick<SettingsDto, "repoPath" | "notesDir" | "remote" | "branch" | "machineName" | "sync" | "syncIdleSeconds" | "syncIntervalSeconds" | "remoteUrl" | "host" | "port" | "allowedHosts" | "jamaUrl">
+  Pick<SettingsDto, "repoPath" | "notesDir" | "remote" | "branch" | "machineName" | "sync" | "syncIdleSeconds" | "syncIntervalSeconds" | "remoteUrl" | "host" | "port" | "allowedHosts" | "jamaUrl" | "musicFolder">
 >;
 
 export interface SettingsResult {
@@ -202,7 +206,9 @@ export type ServerEvent =
   /** A mode's pinned notes or sidebar order changed (GET /api/order again). */
   | { type: "order-changed" }
   /** Settings changed the notes folder or sync setup: reload the page. */
-  | { type: "reconfigured" };
+  | { type: "reconfigured" }
+  /** The music library changed (scan progress or finished, another folder): GET /api/music again. */
+  | { type: "music-changed" };
 
 export const MARK_START = "\u0001";
 export const MARK_END = "\u0002";
@@ -218,4 +224,32 @@ export interface TerminalSessionDto {
 export interface TerminalListDto {
   shells: { id: string; label: string }[];
   sessions: TerminalSessionDto[];
+}
+
+/** A track in the music library (GET /api/music). Missing tags are filled from the file and folder names. */
+export interface MusicTrackDto {
+  id: string;
+  /** Inside the music folder, "/"-separated. */
+  path: string;
+  title: string;
+  artist: string;
+  album: string;
+  albumArtist: string;
+  track: number | null;
+  disc: number | null;
+  year: number | null;
+  genre: string;
+  /** Seconds, when known. */
+  duration: number | null;
+  /** Has an embedded picture (GET /api/music/cover also finds cover.jpg and the like). */
+  cover: boolean;
+  /** The folder it's in, inside the music folder ("" at the top). */
+  folder: string;
+}
+
+export interface MusicLibraryDto {
+  folder: string;
+  scanning: boolean;
+  error: string | null;
+  tracks: MusicTrackDto[];
 }

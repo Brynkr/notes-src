@@ -35,6 +35,8 @@ export interface Config {
   outsideFolders: string[];
   /** Jama Connect address (e.g. https://acme.jamacloud.com); Jama IDs in notes link to its search. "" = off. */
   jamaUrl: string;
+  /** The music player's folder ("" = none). This computer only. */
+  musicFolder: string;
 }
 
 export function configDir(): string {
@@ -70,6 +72,7 @@ export function defaults(): Config {
     allowedHosts: [],
     outsideFolders: [],
     jamaUrl: "",
+    musicFolder: "",
   };
 }
 

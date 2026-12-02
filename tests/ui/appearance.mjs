@@ -66,7 +66,7 @@ try {
     assert.equal(await page.$eval(".zoom-value", (e) => e.textContent), "100%");
     await openPanel();
     const sections = await page.$$eval(".ap-section h3", (els) => els.map((e) => e.textContent));
-    assert.deepEqual(sections, ["Theme", "Font", "Syntax colours", "Text", "Text styling", "Layout", "Editor"], "themes first, fonts next");
+    assert.deepEqual(sections, ["Theme", "Font", "Syntax colours", "Text", "Text styling", "Layout", "Editor", "Music player"], "themes first, fonts next");
     assert.equal((await page.$$(".ap-theme")).length, 32);
     await page.screenshot({ path: path.join(SHOTS, "20-appearance-panel.png") });
   });

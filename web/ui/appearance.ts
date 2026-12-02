@@ -102,6 +102,12 @@ export class TopBar {
 
 type Choice<T extends string> = { value: T; label: string };
 
+/** The music player can be used here (desktop only; set from /api/info at start-up). */
+let musicAvailable = false;
+export function setMusicAvailable(on: boolean): void {
+  musicAvailable = on;
+}
+
 export class AppearancePanel {
   readonly el: HTMLElement;
   private readonly store: AppearanceStore;
@@ -306,6 +312,37 @@ export class AppearancePanel {
         this.switchRow("Blinking cursor", a.cursorBlink, (v) => this.store.set({ cursorBlink: v })),
         this.switchRow("Animations", a.motion, (v) => this.store.set({ motion: v })),
       ),
+      musicAvailable
+        ? this.section(
+            "Music player",
+            this.switchRow("Music player (add-on)", a.music, (v) => this.store.set({ music: v })),
+            ...(a.music
+              ? [
+                  this.segmented("Playing bar", a.musicBar, [
+                    { value: "sidebar", label: "Sidebar" },
+                    { value: "statusbar", label: "Status bar" },
+                    { value: "bottom", label: "Full width" },
+                  ], (v) => this.store.set({ musicBar: v })),
+                  this.segmented("Library opens on", a.musicView, [
+                    { value: "albums", label: "Albums" },
+                    { value: "artists", label: "Artists" },
+                    { value: "songs", label: "Songs" },
+                    { value: "folders", label: "Folders" },
+                  ], (v) => this.store.set({ musicView: v })),
+                  this.segmented("Sort by", a.musicSort, [
+                    { value: "artist", label: "Artist" },
+                    { value: "album", label: "Album" },
+                    { value: "title", label: "Title" },
+                    { value: "year", label: "Year" },
+                  ], (v) => this.store.set({ musicSort: v })),
+                  this.segmented("Albums as", a.musicLayout, [
+                    { value: "grid", label: "Covers" },
+                    { value: "list", label: "List" },
+                  ], (v) => this.store.set({ musicLayout: v })),
+                ]
+              : []),
+          )
+        : "",
       h(
         "div",
         { class: "ap-foot" },

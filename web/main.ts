@@ -27,7 +27,7 @@ import { TrashDialog } from "./ui/trash.ts";
 import { HistoryDialog } from "./ui/history.ts";
 import { AppearanceStore } from "./appearance/prefs.ts";
 import { explainGitProblem } from "../shared/gitproblems.ts";
-import { TopBar } from "./ui/appearance.ts";
+import { setMusicAvailable, TopBar } from "./ui/appearance.ts";
 import { setSmoothScrolling } from "./ui/scrolling.ts";
 
 // Apply the saved look before anything renders (setup screen included).
@@ -563,6 +563,57 @@ function terminalWasOpen(): boolean {
   }
 }
 
+// --- music player (a desktop-only add-on, switched on in Appearance; its code loads only then) ---
+const musicSlots = {
+  sidebar: h("div", { class: "music-slot music-slot-sidebar", hidden: true }),
+  statusbar: h("div", { class: "music-slot music-slot-statusbar", hidden: true }),
+  bottom: h("div", { class: "music-slot music-slot-bottom", hidden: true }),
+};
+const musicBtn = h("button", {
+  class: "icon-btn music-btn",
+  title: "Music library",
+  "aria-label": "Music library",
+  "aria-pressed": "false",
+  hidden: true,
+  html: icons.music,
+  onclick: () => void toggleMusic(),
+});
+let musicAvailable = false;
+let musicAddon: import("./ui/music.ts").MusicAddon | null = null;
+let musicLoading: Promise<import("./ui/music.ts").MusicAddon> | null = null;
+function musicOn(): boolean {
+  return musicAvailable && appearance.value.music;
+}
+function loadMusic(): Promise<import("./ui/music.ts").MusicAddon> {
+  musicLoading ??= import("./ui/music.ts").then(({ MusicAddon }) => {
+    const addon = new MusicAddon({
+      slots: musicSlots,
+      host: main,
+      prefs: appearance.value,
+      setPrefs: (p) => appearance.set(p),
+      onViewClosed: () => grid.focusActive(),
+    });
+    new MutationObserver(() => musicBtn.setAttribute("aria-pressed", String(!addon.view.el.hidden))).observe(addon.view.el, { attributes: true, attributeFilter: ["hidden"] });
+    musicAddon = addon;
+    return addon;
+  });
+  return musicLoading;
+}
+async function toggleMusic(): Promise<void> {
+  if (musicOn()) (await loadMusic()).toggleView();
+}
+/** The add-on was switched on or off (or the server says it can't be used here). */
+function applyMusic(): void {
+  musicBtn.hidden = !musicOn();
+  if (musicOn()) void loadMusic();
+  else if (musicAddon) {
+    musicAddon.dispose();
+    musicAddon = null;
+    musicLoading = null;
+  }
+}
+statusbar.el.prepend(musicBtn, musicSlots.statusbar);
+
 statusbar.el.append(
   terminalBtn,
   h("button", { class: "icon-btn", title: `Settings (${isMac ? "⌘" : "Ctrl"}+,)`, "aria-label": "Settings", html: icons.gear, onclick: () => void settingsDialog.show() }),
@@ -576,13 +627,16 @@ setSmoothScrolling(appearance.value.smoothScroll);
 appearance.onChange((a, changed) => {
   if (changed.includes("smoothScroll")) setSmoothScrolling(a.smoothScroll);
   terminalPanel?.retheme();
+  if (changed.includes("music")) applyMusic();
+  else if (musicAddon && changed.some((k) => k.startsWith("music"))) musicAddon.applyPrefs(a);
   if (changed.some((k) => k === "lineNumbers" || k === "activeLine" || k === "spellcheck" || k === "closeBrackets" || k === "minimap" || k === "performance")) {
     grid.applyEditorPrefs(editorPrefs(a));
   }
   // Fonts and sizes change line heights: let the editors re-measure.
   requestAnimationFrame(() => grid.remeasure());
 });
-const main = h("main", { class: "main" }, topbar.el, banner.el, grid.el, terminalHost, statusbar.el);
+const main = h("main", { class: "main" }, topbar.el, banner.el, grid.el, terminalHost, musicSlots.bottom, statusbar.el);
+sidebar.el.querySelector(".sidebar-foot")?.before(musicSlots.sidebar);
 const root = h("div", { class: "app" }, sidebar.el, resizer, scrim, main, switcher.el, settingsDialog.el, trashDialog.el, historyDialog.el);
 
 function showNewNote(): void {
@@ -665,6 +719,11 @@ window.addEventListener(
           return;
         }
       }
+      if (musicAddon?.view.isOpen) {
+        e.preventDefault();
+        musicAddon.view.close();
+        return;
+      }
       if (switcher.isOpen) {
         e.preventDefault();
         switcher.close(true);
@@ -741,6 +800,9 @@ registerCommands([
     toast(`Performance mode ${appearance.value.performance ? "on" : "off"}.`, "info", [], 1500);
   }),
   app("diagnostics", "Diagnostics", [], () => void openDiagnostics()),
+  app("music", "Show or hide the music library", [], () => (musicOn() ? void toggleMusic() : false)),
+  app("musicPlay", "Music: play or pause", [], () => (musicAddon ? musicAddon.player.toggle() : false)),
+  app("musicNext", "Music: next song", [], () => (musicAddon ? musicAddon.player.next() : false)),
   { ...app("terminal", "Show or hide the terminal", ["Ctrl-`"], () => (terminalAvailable ? void toggleTerminal() : false), ["Ctrl-`"]), inTerminal: true },
   app("zoomIn", "Zoom in (note text)", ["Mod-=", "Mod-+", "Mod-Shift-="], () => appearance.zoomBy(0.1)),
   app("zoomOut", "Zoom out (note text)", ["Mod--"], () => appearance.zoomBy(-0.1)),
@@ -790,6 +852,9 @@ const connectEvents = () => subscribe(
         break;
       case "order-changed":
         void refreshOrder();
+        break;
+      case "music-changed":
+        musicAddon?.libraryChanged();
         break;
       case "reconfigured":
         // Another folder or sync setup: save what's open, then start fresh.
@@ -906,6 +971,9 @@ async function boot(): Promise<void> {
   registerOffline();
   terminalAvailable = info.terminal === true;
   terminalBtn.hidden = !terminalAvailable;
+  musicAvailable = info.music === true;
+  setMusicAvailable(musicAvailable);
+  applyMusic();
   // Open last time: bring it back once the notes are showing.
   if (terminalAvailable && terminalWasOpen()) setTimeout(() => void loadTerminal().then((p) => p.show(false)), 300);
 }

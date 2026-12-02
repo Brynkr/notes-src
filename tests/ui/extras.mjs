@@ -1,6 +1,7 @@
 // 28 Nov additions, in headless Chrome: IDE code loading on demand, the IDE
 // minimap, Ctrl+N, the top-left sidebar toggle, multiple cursors, the "AI
-// look" appearance switches, Jama links, images in notes, and the terminal panel.
+// look" appearance switches, Jama links, images in notes, the terminal panel
+// and the music player add-on.
 // Run: npm run test:ui
 
 import assert from "node:assert/strict";
@@ -33,6 +34,29 @@ put("Home/20261128-100000-tasks.md", "# Tasks\n\nalpha\nbeta\ngamma\n\nTrace PRO
 put("Work/tool.py", "def main():\n    return 1\n");
 const LONG = "Home/20261128-090000-long.md";
 put(LONG, "# Long\n\n" + Array.from({ length: 300 }, (_, i) => `Line ${i} of a long note.`).join("\n\n") + "\n");
+// A small music folder: playable WAVs (8 kHz silence) with RIFF INFO tags.
+const MUSIC = path.join(root, "music");
+const wav = (seconds, tags = {}) => {
+  const u16 = (n) => { const b = Buffer.alloc(2); b.writeUInt16LE(n); return b; };
+  const u32 = (n) => { const b = Buffer.alloc(4); b.writeUInt32LE(n); return b; };
+  const chunk = (id, body) => Buffer.concat([Buffer.from(id, "latin1"), u32(body.length), body, body.length & 1 ? Buffer.alloc(1) : Buffer.alloc(0)]);
+  const info = Object.entries({ INAM: tags.title, IART: tags.artist, IPRD: tags.album, ITRK: tags.track && String(tags.track) })
+    .filter(([, v]) => v)
+    .map(([k, v]) => chunk(k, Buffer.from(v + "\0")));
+  const parts = [Buffer.from("WAVE"), chunk("fmt ", Buffer.concat([u16(1), u16(1), u32(8000), u32(16000), u16(2), u16(16)]))];
+  if (info.length) parts.push(chunk("LIST", Buffer.concat([Buffer.from("INFO"), ...info])));
+  parts.push(chunk("data", Buffer.alloc(Math.round(16000 * seconds))));
+  const body = Buffer.concat(parts);
+  return Buffer.concat([Buffer.from("RIFF"), u32(body.length), body]);
+};
+for (const [rel, data] of [
+  ["Lab/Tests/01 - Beep.wav", wav(1, { title: "Beep", artist: "Lab", album: "Tests", track: 1 })],
+  ["Lab/Tests/02 - Boop.wav", wav(1, { title: "Boop", artist: "Lab", album: "Tests", track: 2 })],
+  ["The Owls/Night/01 - Hoot.wav", wav(1, { title: "Hoot", artist: "The Owls", album: "Night", track: 1 })],
+]) {
+  fs.mkdirSync(path.dirname(path.join(MUSIC, rel)), { recursive: true });
+  fs.writeFileSync(path.join(MUSIC, rel), data);
+}
 fs.mkdirSync(SHOTS, { recursive: true });
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
@@ -75,7 +99,8 @@ const read = (rel) => fs.readFileSync(path.join(repo, ...rel.split("/")), "utf8"
 const TASKS = "Home/20261128-100000-tasks.md";
 const openTasks = async () => {
   await page.waitForSelector(`.note-item[data-path="${TASKS}"]`);
-  await page.click(`.note-item[data-path="${TASKS}"]`);
+  // Clicked in the page in one go: the list can re-render between finding the row and a puppeteer click.
+  await page.$eval(`.note-item[data-path="${TASKS}"]`, (e) => e.click());
   await waitFor(async () => (await page.$eval(".pane.active .pane-title", (e) => e.textContent)) === "Tasks", "Tasks open");
 };
 
@@ -87,7 +112,7 @@ try {
     await openTasks();
     await sleep(500);
     assert.ok(requests.includes("/app.js"));
-    assert.equal(requests.filter((p) => /\/chunks\/(ide|languages|minimap|keyboard|diagnostics|terminal)-/.test(p)).length, 0, requests.join(" "));
+    assert.equal(requests.filter((p) => /\/chunks\/(ide|languages|minimap|keyboard|diagnostics|terminal|music)-/.test(p)).length, 0, requests.join(" "));
     // Start-up budget: about 555 KB in Dec 2026 (the HTML/CSS/JS parsers stay out: scripts/build.mjs, web/editor/htmllite.ts).
     const jsBytes = await page.evaluate(() => performance.getEntriesByType("resource").filter((r) => r.name.endsWith(".js")).reduce((a, r) => a + r.decodedBodySize, 0));
     assert.ok(jsBytes < 620 * 1024, `start-up JavaScript ${Math.round(jsBytes / 1024)} KB`);
@@ -366,6 +391,66 @@ try {
     await page.click('.terminal-host [aria-label="Close this terminal"]');
     await waitFor(() => page.$eval(".terminal-host", (e) => e.hidden), "panel hidden after closing");
     await waitFor(async () => (await page.evaluate(() => fetch("/api/terminal").then((r) => r.json()))).sessions.length === 0, "session ended");
+  });
+
+  await step("music: off by default; switched on in Appearance, the bottom-left button opens the library; albums play in order; the bar moves", async () => {
+    assert.equal(await page.$eval(".music-btn", (e) => e.hidden), true, "no music button until the add-on is on");
+    assert.equal(requests.some((p) => /\/chunks\/music-/.test(p)), false, "music code not loaded while off");
+    const put = await page.evaluate((folder) => fetch("/api/settings", { method: "PUT", headers: { "Content-Type": "application/json", "X-Notes-App": "1" }, body: JSON.stringify({ musicFolder: folder }) }).then((r) => r.status), MUSIC);
+    assert.equal(put, 200);
+    await page.click(".appearance-btn");
+    const toggle = await page.waitForSelector("xpath/.//label[contains(., 'Music player (add-on)')]");
+    await toggle.click();
+    await page.keyboard.press("Escape");
+    await page.waitForSelector(".music-btn:not([hidden])");
+    assert.ok(requests.some((p) => /\/chunks\/music-/.test(p)), "music code loads once it's switched on");
+    const [btn, bar] = await Promise.all([".music-btn", ".statusbar"].map((q) => page.$eval(q, (e) => e.getBoundingClientRect().toJSON())));
+    assert.ok(btn.left - bar.left < 20, "the music button is at the bottom left");
+    await page.waitForSelector(".sidebar .music-slot-sidebar:not([hidden]) .now-playing");
+
+    await page.click(".music-btn");
+    await page.waitForSelector(".music-view:not([hidden]) .music-card");
+    assert.deepEqual(await page.$$eval(".music-card .music-card-title", (els) => els.map((e) => e.textContent)), ["Tests", "Night"], "albums sorted by artist (The Owls under O)");
+    const [view, grid] = await Promise.all([".music-view", ".pane-grid"].map((q) => page.$eval(q, (e) => e.getBoundingClientRect().toJSON())));
+    assert.ok(Math.abs(view.width - grid.width) < 2 && view.bottom >= grid.bottom - 1, "the library covers the panes");
+    await shot("40-music-albums");
+    await page.click('.music-card[data-album*="tests"]');
+    await page.waitForSelector(".music-detail-head");
+    assert.deepEqual(await page.$$eval(".music-track .mt-title", (els) => els.map((e) => e.textContent)), ["Beep", "Boop"]);
+    await page.click(".music-play-all");
+    await waitFor(() => page.$eval(".np-title", (e) => e.textContent === "Beep"), "playing the first song");
+    await waitFor(() => page.$eval(".music-track.playing .mt-title", (e) => e.textContent === "Beep").catch(() => false), "row marked as playing");
+    await waitFor(() => page.$eval(".np-title", (e) => e.textContent === "Boop"), "moves on to the next song", 10_000);
+    await shot("41-music-album");
+
+    // Songs view, sorted by title; search narrows it.
+    await page.click('.music-tabs [data-view="songs"]');
+    await page.select(".music-sort", "title");
+    await waitFor(async () => (await page.$$eval(".music-track .mt-title", (els) => els.map((e) => e.textContent))).join() === "Beep,Boop,Hoot", "sorted by title");
+    await page.type(".music-search", "owl");
+    await waitFor(async () => (await page.$$eval(".music-track .mt-title", (els) => els.map((e) => e.textContent))).join() === "Hoot", "search");
+    assert.equal(await page.evaluate(() => JSON.parse(localStorage.getItem("notes-app:appearance:v1")).musicSort), "title", "sort kept on this device");
+
+    // Esc closes the library; the bar can move to the status bar or a full-width row.
+    await page.keyboard.press("Escape");
+    await page.waitForSelector(".music-view[hidden]");
+    await page.evaluate(() => {
+      const a = JSON.parse(localStorage.getItem("notes-app:appearance:v1"));
+      localStorage.setItem("notes-app:appearance:v1", JSON.stringify({ ...a, musicBar: "bottom" }));
+    });
+    await page.reload();
+    await page.waitForSelector(".main > .music-slot-bottom:not([hidden]) .np-bottom");
+    await waitFor(() => page.$eval(".np-title", (e) => e.textContent === "Boop"), "the queue is remembered");
+    const [row, status] = await Promise.all([".music-slot-bottom", ".statusbar"].map((q) => page.$eval(q, (e) => e.getBoundingClientRect().toJSON())));
+    assert.ok(Math.abs(row.bottom - status.top) < 2, "full-width bar sits just above the status bar");
+    await shot("42-music-bottom-bar");
+
+    // Switched off: everything goes away.
+    await page.click(".appearance-btn");
+    await (await page.waitForSelector("xpath/.//label[contains(., 'Music player (add-on)')]")).click();
+    await page.keyboard.press("Escape");
+    await page.waitForSelector(".music-btn[hidden]");
+    assert.equal(await page.$$eval(".now-playing", (els) => els.length), 0);
   });
 
   await step("Ctrl+Shift+F in IDE mode opens find in files (the search box is replaced by the tree there)", async () => {

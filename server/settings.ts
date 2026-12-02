@@ -73,6 +73,22 @@ export function validateFolder(raw: unknown): string {
   return path.resolve(s);
 }
 
+/** The music folder: "" (none) or an existing folder. */
+export function validateMusicFolder(raw: unknown): string {
+  let s = String(raw ?? "").trim();
+  if (!s) return "";
+  if (s === "~" || s.startsWith("~/") || s.startsWith("~\\")) s = path.join(os.homedir(), s.slice(1));
+  if (!path.isAbsolute(s)) throw new SettingsError("Music folder: use a full folder path, e.g. " + path.join(os.homedir(), "Music"));
+  let ok = false;
+  try {
+    ok = fs.statSync(s).isDirectory();
+  } catch {
+    ok = false;
+  }
+  if (!ok) throw new SettingsError(`Music folder: ${s} isn't a folder on this computer.`);
+  return path.resolve(s);
+}
+
 export function validateNotesDir(raw: unknown): string {
   const s = String(raw ?? ".").trim() || ".";
   const norm = path.posix.normalize(s.replace(/\\/g, "/"));

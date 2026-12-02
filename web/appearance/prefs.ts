@@ -101,7 +101,21 @@ export interface Appearance {
   performance: boolean;
   /** Smooth (animated) wheel scrolling, the browser's default. Off = each wheel step scrolls at once (web/ui/scrolling.ts). */
   smoothScroll: boolean;
+  /** The music player add-on (desktop only): off = none of its code is loaded. */
+  music: boolean;
+  /** Where the now-playing bar sits. */
+  musicBar: (typeof MUSIC_BARS)[number];
+  /** The music library opens on this view. */
+  musicView: (typeof MUSIC_VIEWS)[number];
+  /** Sort order in the library. */
+  musicSort: (typeof MUSIC_SORTS)[number];
+  /** Albums as a grid of covers or as a list. */
+  musicLayout: "grid" | "list";
 }
+
+export const MUSIC_BARS = ["sidebar", "statusbar", "bottom"] as const;
+export const MUSIC_VIEWS = ["albums", "artists", "songs", "folders"] as const;
+export const MUSIC_SORTS = ["artist", "album", "title", "year"] as const;
 
 export const DEFAULTS: Appearance = {
   theme: SYSTEM_THEME,
@@ -140,6 +154,11 @@ export const DEFAULTS: Appearance = {
   customMono: "",
   performance: false,
   smoothScroll: true,
+  music: false,
+  musicBar: "sidebar",
+  musicView: "albums",
+  musicSort: "artist",
+  musicLayout: "grid",
 };
 
 export const ZOOM_MIN = 0.7;
@@ -198,6 +217,11 @@ export function validate(raw: unknown): Appearance {
     customMono: cleanFontName(r.customMono),
     performance: typeof r.performance === "boolean" ? r.performance : d.performance,
     smoothScroll: typeof r.smoothScroll === "boolean" ? r.smoothScroll : d.smoothScroll,
+    music: typeof r.music === "boolean" ? r.music : d.music,
+    musicBar: oneOf(r.musicBar, MUSIC_BARS, d.musicBar),
+    musicView: oneOf(r.musicView, MUSIC_VIEWS, d.musicView),
+    musicSort: oneOf(r.musicSort, MUSIC_SORTS, d.musicSort),
+    musicLayout: oneOf(r.musicLayout, ["grid", "list"] as const, d.musicLayout),
   };
 }
 

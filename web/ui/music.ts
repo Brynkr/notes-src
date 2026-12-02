@@ -1,0 +1,1057 @@
+// The music player add-on (desktop only), loaded on demand when it's switched
+// on in Appearance. Three parts:
+//   Player       an <audio> element with a queue, shuffle, repeat, volume, media keys
+//   NowPlaying   the playing bar, in the sidebar, the status bar, or full width
+//   LibraryView  a simple MusicBee/Resonance-style library over the panes:
+//                albums, artists, songs, folders and the queue; pick what to play
+// Files come from the server's music folder (server/music.ts).
+
+import type { MusicLibraryDto, MusicTrackDto } from "../../shared/types.ts";
+import type { Appearance } from "../appearance/prefs.ts";
+import { api } from "../api.ts";
+import { hasNativeFolderPicker, pickFolderNatively } from "../native.ts";
+import { h, icons, toast } from "./dom.ts";
+
+const STORE = "notes-app:music:v1";
+type Repeat = "off" | "all" | "one";
+
+const icon = (d: string) =>
+  `<svg width="16" height="16" viewBox="0 0 16 16" fill="currentColor" stroke="none" aria-hidden="true">${d}</svg>`;
+const ICONS = {
+  play: icon('<path d="M5 3.2v9.6c0 .5.5.8.9.5l7.2-4.8c.4-.3.4-.8 0-1L5.9 2.7c-.4-.3-.9 0-.9.5z"/>'),
+  pause: icon('<rect x="4" y="3" width="3" height="10" rx="1"/><rect x="9" y="3" width="3" height="10" rx="1"/>'),
+  next: icon('<path d="M3 3.6v8.8c0 .4.5.7.8.4L9.5 8.4c.3-.2.3-.6 0-.8L3.8 3.2c-.3-.3-.8 0-.8.4z"/><rect x="10.5" y="3" width="2.2" height="10" rx=".8"/>'),
+  prev: icon('<path d="M13 3.6v8.8c0 .4-.5.7-.8.4L6.5 8.4c-.3-.2-.3-.6 0-.8l5.7-4.4c.3-.3.8 0 .8.4z"/><rect x="3.3" y="3" width="2.2" height="10" rx=".8"/>'),
+  shuffle: `<svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 4.5h2.2c1.3 0 2.1.6 2.8 1.6l2 3.1c.7 1 1.5 1.6 2.8 1.6H14M2 11.5h2.2c1 0 1.7-.4 2.3-1M9.5 5.5c.6-.6 1.3-1 2.3-1H14M12.2 2.8L14 4.5l-1.8 1.7M12.2 9.8l1.8 1.7-1.8 1.7"/></svg>`,
+  repeat: `<svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 7V6a2 2 0 0 1 2-2h7.5M11 2.3l1.7 1.7L11 5.7M13 9v1a2 2 0 0 1-2 2H3.5M5 13.7L3.3 12 5 10.3"/></svg>`,
+  volume: `<svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2.5 6.2h2.2L8 3.5v9L4.7 9.8H2.5z"/><path d="M10.5 5.8a3 3 0 0 1 0 4.4M12.3 4a5.5 5.5 0 0 1 0 8"/></svg>`,
+  muted: `<svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2.5 6.2h2.2L8 3.5v9L4.7 9.8H2.5z"/><path d="M10.5 6.2l3 3.6M13.5 6.2l-3 3.6"/></svg>`,
+  library: `<svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2.5 2.5v11M5.5 2.5v11M8.5 3l3.5 10.2"/></svg>`,
+  back: `<svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10 3.5L5.5 8l4.5 4.5"/></svg>`,
+};
+
+export function formatTime(s: number | null | undefined): string {
+  if (s === null || s === undefined || !Number.isFinite(s) || s < 0) return "–:––";
+  const t = Math.floor(s);
+  const hh = Math.floor(t / 3600);
+  const mm = Math.floor((t % 3600) / 60);
+  const ss = String(t % 60).padStart(2, "0");
+  return hh ? `${hh}:${String(mm).padStart(2, "0")}:${ss}` : `${mm}:${ss}`;
+}
+
+const coverUrl = (id: string) => `/api/music/cover?id=${encodeURIComponent(id)}`;
+const collator = new Intl.Collator(undefined, { sensitivity: "base", numeric: true });
+/** Sort key for names: "The Beatles" files under B. */
+const nameKey = (s: string) => s.replace(/^the\s+/i, "");
+const cmp = (a: string, b: string) => collator.compare(nameKey(a), nameKey(b));
+
+// --- library grouping and sorting (exported for tests) -------------------------------------
+
+export interface Album {
+  key: string;
+  title: string;
+  artist: string;
+  year: number | null;
+  tracks: MusicTrackDto[];
+  coverId: string;
+}
+
+export function albumsOf(tracks: MusicTrackDto[]): Album[] {
+  const map = new Map<string, Album>();
+  for (const t of tracks) {
+    const artist = t.albumArtist || t.artist;
+    const key = `${artist.toLowerCase()}\u0000${t.album.toLowerCase()}`;
+    let a = map.get(key);
+    if (!a) map.set(key, (a = { key, title: t.album, artist, year: t.year, tracks: [], coverId: t.id }));
+    a.tracks.push(t);
+    if (t.cover && !a.tracks.some((x) => x.id === a!.coverId && x.cover)) a.coverId = t.id;
+    if (t.year && (!a.year || t.year < a.year)) a.year = t.year;
+  }
+  for (const a of map.values()) a.tracks.sort(byDiscTrack);
+  return [...map.values()];
+}
+
+function byDiscTrack(a: MusicTrackDto, b: MusicTrackDto): number {
+  return (a.disc ?? 1) - (b.disc ?? 1) || (a.track ?? 9999) - (b.track ?? 9999) || cmp(a.title, b.title) || cmp(a.path, b.path);
+}
+
+export function sortTracks(tracks: MusicTrackDto[], by: Appearance["musicSort"]): MusicTrackDto[] {
+  const out = tracks.slice();
+  const artistAlbum = (a: MusicTrackDto, b: MusicTrackDto) => cmp(a.albumArtist || a.artist, b.albumArtist || b.artist) || cmp(a.album, b.album) || byDiscTrack(a, b);
+  if (by === "title") out.sort((a, b) => cmp(a.title, b.title) || artistAlbum(a, b));
+  else if (by === "album") out.sort((a, b) => cmp(a.album, b.album) || byDiscTrack(a, b));
+  else if (by === "year") out.sort((a, b) => (a.year ?? 99999) - (b.year ?? 99999) || artistAlbum(a, b));
+  else out.sort(artistAlbum);
+  return out;
+}
+
+export function sortAlbums(albums: Album[], by: Appearance["musicSort"]): Album[] {
+  const out = albums.slice();
+  if (by === "album" || by === "title") out.sort((a, b) => cmp(a.title, b.title) || cmp(a.artist, b.artist));
+  else if (by === "year") out.sort((a, b) => (a.year ?? 99999) - (b.year ?? 99999) || cmp(a.title, b.title));
+  else out.sort((a, b) => cmp(a.artist, b.artist) || (a.year ?? 0) - (b.year ?? 0) || cmp(a.title, b.title));
+  return out;
+}
+
+function matches(t: MusicTrackDto, q: string): boolean {
+  if (!q) return true;
+  const hay = `${t.title} ${t.artist} ${t.album} ${t.albumArtist} ${t.genre} ${t.path}`.toLowerCase();
+  return q.split(/\s+/).every((w) => hay.includes(w));
+}
+
+// --- the player ------------------------------------------------------------------------------
+
+interface Saved {
+  queue: string[];
+  order: string[] | null;
+  index: number;
+  position: number;
+  volume: number;
+  muted: boolean;
+  shuffle: boolean;
+  repeat: Repeat;
+}
+
+export class Player {
+  readonly audio = new Audio();
+  library: MusicTrackDto[] = [];
+  private byId = new Map<string, MusicTrackDto>();
+  /** Play order (shuffled when shuffle is on). */
+  queue: string[] = [];
+  /** The order before shuffling, to go back to. */
+  private unshuffled: string[] | null = null;
+  index = -1;
+  shuffle = false;
+  repeat: Repeat = "off";
+  private listeners: (() => void)[] = [];
+  private restorePosition = 0;
+  private saveTimer: ReturnType<typeof setTimeout> | null = null;
+  private failures = 0;
+
+  constructor() {
+    this.audio.preload = "metadata";
+    const s = this.restore();
+    this.queue = s.queue;
+    this.unshuffled = s.order;
+    this.index = s.index;
+    this.shuffle = s.shuffle;
+    this.repeat = s.repeat;
+    this.audio.volume = s.volume;
+    this.audio.muted = s.muted;
+    this.restorePosition = s.position;
+    for (const ev of ["play", "pause", "volumechange", "loadedmetadata", "durationchange"]) this.audio.addEventListener(ev, () => this.changed());
+    this.audio.addEventListener("timeupdate", () => {
+      this.emit();
+      this.saveSoon();
+    });
+    this.audio.addEventListener("playing", () => (this.failures = 0));
+    this.audio.addEventListener("ended", () => this.onEnded());
+    this.audio.addEventListener("error", () => this.onError());
+    this.audio.addEventListener("loadedmetadata", () => {
+      if (this.restorePosition && this.restorePosition < this.audio.duration) this.audio.currentTime = this.restorePosition;
+      this.restorePosition = 0;
+    });
+    this.setupMediaSession();
+    // Closing or reloading the window: keep the place in the queue.
+    addEventListener("pagehide", this.saveNow);
+  }
+
+  private readonly saveNow = () => this.save();
+
+  onChange(fn: () => void): () => void {
+    this.listeners.push(fn);
+    return () => (this.listeners = this.listeners.filter((f) => f !== fn));
+  }
+
+  private emit(): void {
+    for (const fn of this.listeners) fn();
+  }
+
+  private changed(): void {
+    this.emit();
+    this.updateMediaSession();
+    this.saveSoon();
+  }
+
+  get current(): MusicTrackDto | null {
+    return this.byId.get(this.queue[this.index] ?? "") ?? null;
+  }
+
+  get playing(): boolean {
+    return !this.audio.paused && !this.audio.ended;
+  }
+
+  track(id: string): MusicTrackDto | undefined {
+    return this.byId.get(id);
+  }
+
+  /** New library from the server: keep what's queued that still exists, load the current track (paused). */
+  setLibrary(tracks: MusicTrackDto[]): void {
+    const wasCurrent = this.queue[this.index];
+    this.library = tracks;
+    this.byId = new Map(tracks.map((t) => [t.id, t]));
+    if (!tracks.length) return this.emit();
+    this.queue = this.queue.filter((id) => this.byId.has(id));
+    if (this.unshuffled) this.unshuffled = this.unshuffled.filter((id) => this.byId.has(id));
+    this.index = wasCurrent ? this.queue.indexOf(wasCurrent) : -1;
+    if (this.index < 0 && this.queue.length) this.index = 0;
+    const cur = this.current;
+    if (cur && !this.audio.src) this.load(cur, false);
+    this.changed();
+  }
+
+  /** Play `ids` from position `start` (a fresh queue). */
+  playList(ids: string[], start = 0, shuffle = this.shuffle): void {
+    if (!ids.length) return;
+    this.shuffle = shuffle;
+    if (shuffle) {
+      const first = ids[Math.min(start, ids.length - 1)];
+      this.unshuffled = ids.slice();
+      this.queue = [first, ...shuffled(ids.filter((_, i) => i !== start))];
+      this.index = 0;
+    } else {
+      this.unshuffled = null;
+      this.queue = ids.slice();
+      this.index = Math.min(Math.max(0, start), ids.length - 1);
+    }
+    this.load(this.current!, true);
+  }
+
+  /** Put tracks after the current one ("play next"), or at the end. */
+  enqueue(ids: string[], next = false): void {
+    if (!ids.length) return;
+    if (this.index < 0 || !this.queue.length) return this.playList(ids, 0, false);
+    const at = next ? this.index + 1 : this.queue.length;
+    this.queue.splice(at, 0, ...ids);
+    this.unshuffled?.push(...ids);
+    toast(ids.length === 1 ? `${next ? "Plays next" : "Added to the queue"}: ${this.byId.get(ids[0])?.title ?? ""}` : `${ids.length} songs ${next ? "play next" : "added to the queue"}.`, "info", [], 1800);
+    this.changed();
+  }
+
+  removeAt(i: number): void {
+    if (i < 0 || i >= this.queue.length) return;
+    const [id] = this.queue.splice(i, 1);
+    if (this.unshuffled) {
+      const j = this.unshuffled.indexOf(id);
+      if (j >= 0) this.unshuffled.splice(j, 1);
+    }
+    if (i < this.index) this.index--;
+    else if (i === this.index) {
+      if (this.index >= this.queue.length) this.index = this.queue.length - 1;
+      const cur = this.current;
+      if (cur) this.load(cur, this.playing);
+      else {
+        this.audio.pause();
+        this.audio.removeAttribute("src");
+        this.audio.load();
+      }
+    }
+    this.changed();
+  }
+
+  jump(i: number): void {
+    if (i < 0 || i >= this.queue.length) return;
+    this.index = i;
+    this.load(this.current!, true);
+  }
+
+  toggle(): void {
+    if (!this.current) {
+      // Nothing queued: everything, in library order.
+      if (this.library.length) this.playList(sortTracks(this.library, "artist").map((t) => t.id), 0);
+      return;
+    }
+    if (this.audio.paused) void this.audio.play().catch(() => undefined);
+    else this.audio.pause();
+  }
+
+  next(auto = false): void {
+    if (!this.queue.length) return;
+    if (this.index + 1 < this.queue.length) this.index++;
+    else if (this.repeat === "all" || !auto) this.index = 0;
+    else {
+      this.audio.pause();
+      this.audio.currentTime = 0;
+      return;
+    }
+    this.load(this.current!, true);
+  }
+
+  prev(): void {
+    if (!this.queue.length) return;
+    // Like every player: back to the start first, then the previous song.
+    if (this.audio.currentTime > 3 || this.index === 0) {
+      this.audio.currentTime = 0;
+      return;
+    }
+    this.index--;
+    this.load(this.current!, true);
+  }
+
+  seek(seconds: number): void {
+    if (Number.isFinite(seconds)) this.audio.currentTime = Math.max(0, Math.min(seconds, this.audio.duration || seconds));
+  }
+
+  setVolume(v: number): void {
+    this.audio.volume = Math.max(0, Math.min(1, v));
+    if (v > 0) this.audio.muted = false;
+  }
+
+  toggleMute(): void {
+    this.audio.muted = !this.audio.muted;
+  }
+
+  toggleShuffle(): void {
+    const cur = this.queue[this.index];
+    if (!this.shuffle) {
+      this.unshuffled = this.queue.slice();
+      const rest = this.queue.filter((_, i) => i !== this.index);
+      this.queue = cur ? [cur, ...shuffled(rest)] : shuffled(rest);
+      this.index = cur ? 0 : -1;
+      this.shuffle = true;
+    } else {
+      if (this.unshuffled) this.queue = this.unshuffled;
+      this.unshuffled = null;
+      this.index = cur ? this.queue.indexOf(cur) : -1;
+      this.shuffle = false;
+    }
+    this.changed();
+  }
+
+  cycleRepeat(): void {
+    this.repeat = this.repeat === "off" ? "all" : this.repeat === "all" ? "one" : "off";
+    this.changed();
+  }
+
+  stop(): void {
+    this.save();
+    removeEventListener("pagehide", this.saveNow);
+    this.audio.pause();
+    this.listeners = [];
+    if ("mediaSession" in navigator) {
+      navigator.mediaSession.metadata = null;
+      for (const a of ["play", "pause", "nexttrack", "previoustrack", "seekto"] as MediaSessionAction[]) {
+        try {
+          navigator.mediaSession.setActionHandler(a, null);
+        } catch {
+          /* unsupported action */
+        }
+      }
+    }
+  }
+
+  private load(t: MusicTrackDto, play: boolean): void {
+    this.audio.src = `/api/music/file?id=${encodeURIComponent(t.id)}`;
+    if (play) void this.audio.play().catch(() => undefined);
+    this.changed();
+  }
+
+  private onEnded(): void {
+    if (this.repeat === "one") {
+      this.audio.currentTime = 0;
+      void this.audio.play().catch(() => undefined);
+      return;
+    }
+    this.next(true);
+  }
+
+  private onError(): void {
+    if (!this.audio.getAttribute("src")) return;
+    const t = this.current;
+    this.failures++;
+    toast(`Couldn't play "${t?.title ?? "this song"}". ${this.failures > 3 ? "Stopped after several in a row." : "Skipping it."}`, "warn", [], 4000);
+    if (this.failures <= 3 && this.queue.length > 1) setTimeout(() => this.next(true), 500);
+    this.emit();
+  }
+
+  private setupMediaSession(): void {
+    if (!("mediaSession" in navigator)) return;
+    const ms = navigator.mediaSession;
+    const set = (a: MediaSessionAction, fn: MediaSessionActionHandler) => {
+      try {
+        ms.setActionHandler(a, fn);
+      } catch {
+        /* unsupported */
+      }
+    };
+    set("play", () => void this.audio.play().catch(() => undefined));
+    set("pause", () => this.audio.pause());
+    set("nexttrack", () => this.next());
+    set("previoustrack", () => this.prev());
+    set("seekto", (d) => d.seekTime !== undefined && this.seek(d.seekTime));
+  }
+
+  private updateMediaSession(): void {
+    if (!("mediaSession" in navigator)) return;
+    const t = this.current;
+    const ms = navigator.mediaSession;
+    if (!t) {
+      ms.metadata = null;
+      return;
+    }
+    if (ms.metadata?.title !== t.title || ms.metadata?.album !== t.album) {
+      ms.metadata = new MediaMetadata({ title: t.title, artist: t.artist, album: t.album, artwork: [{ src: location.origin + coverUrl(t.id) }] });
+    }
+    ms.playbackState = this.playing ? "playing" : "paused";
+  }
+
+  private restore(): Saved {
+    let raw: Partial<Saved> = {};
+    try {
+      raw = JSON.parse(localStorage.getItem(STORE) ?? "{}") as Partial<Saved>;
+    } catch {
+      /* defaults */
+    }
+    const ids = (v: unknown) => (Array.isArray(v) ? v.filter((x): x is string => typeof x === "string") : []);
+    return {
+      queue: ids(raw.queue),
+      order: Array.isArray(raw.order) ? ids(raw.order) : null,
+      index: typeof raw.index === "number" ? raw.index : -1,
+      position: typeof raw.position === "number" ? raw.position : 0,
+      volume: typeof raw.volume === "number" ? Math.max(0, Math.min(1, raw.volume)) : 0.8,
+      muted: raw.muted === true,
+      shuffle: raw.shuffle === true,
+      repeat: raw.repeat === "all" || raw.repeat === "one" ? raw.repeat : "off",
+    };
+  }
+
+  private saveSoon(): void {
+    if (this.saveTimer) return;
+    this.saveTimer = setTimeout(() => {
+      this.saveTimer = null;
+      this.save();
+    }, 2000);
+  }
+
+  private save(): void {
+    const s: Saved = {
+      queue: this.queue,
+      order: this.unshuffled,
+      index: this.index,
+      position: this.audio.currentTime || this.restorePosition,
+      volume: this.audio.volume,
+      muted: this.audio.muted,
+      shuffle: this.shuffle,
+      repeat: this.repeat,
+    };
+    try {
+      localStorage.setItem(STORE, JSON.stringify(s));
+    } catch {
+      /* storage full */
+    }
+  }
+}
+
+function shuffled<T>(a: T[]): T[] {
+  const out = a.slice();
+  for (let i = out.length - 1; i > 0; i--) {
+    const j = Math.floor(Math.random() * (i + 1));
+    [out[i], out[j]] = [out[j], out[i]];
+  }
+  return out;
+}
+
+// --- the playing bar -------------------------------------------------------------------------
+
+function cover(id: string | null, cls: string): HTMLElement {
+  const box = h("span", { class: `music-cover ${cls}`, html: icons.music });
+  if (id) {
+    const img = h("img", { src: coverUrl(id), alt: "", loading: "lazy", decoding: "async" }) as HTMLImageElement;
+    img.addEventListener("error", () => img.remove());
+    box.append(img);
+  }
+  return box;
+}
+
+export class NowPlaying {
+  readonly el: HTMLElement;
+  private readonly player: Player;
+  private readonly openLibrary: () => void;
+  private variant: Appearance["musicBar"] = "sidebar";
+  private refs: {
+    cover: HTMLElement;
+    coverId: string | null;
+    title: HTMLElement;
+    artist: HTMLElement;
+    play: HTMLButtonElement;
+    seek: HTMLInputElement | null;
+    progress: HTMLElement | null;
+    time: HTMLElement | null;
+    total: HTMLElement | null;
+    shuffle: HTMLButtonElement | null;
+    repeat: HTMLButtonElement | null;
+    mute: HTMLButtonElement | null;
+    volume: HTMLInputElement | null;
+  } | null = null;
+  private seeking = false;
+
+  constructor(player: Player, openLibrary: () => void) {
+    this.player = player;
+    this.openLibrary = openLibrary;
+    this.el = h("div", { class: "now-playing", role: "region", "aria-label": "Music player" });
+    player.onChange(() => this.update());
+  }
+
+  setVariant(v: Appearance["musicBar"]): void {
+    this.variant = v;
+    this.build();
+  }
+
+  private btn(cls: string, label: string, html: string, run: () => void): HTMLButtonElement {
+    return h("button", { class: `icon-btn np-${cls}`, title: label, "aria-label": label, html, onclick: run }) as HTMLButtonElement;
+  }
+
+  private build(): void {
+    const p = this.player;
+    const v = this.variant;
+    this.el.className = `now-playing np-${v}`;
+    const title = h("span", { class: "np-title" });
+    const artist = h("span", { class: "np-artist" });
+    const play = this.btn("play", "Play", ICONS.play, () => p.toggle());
+    const prev = this.btn("prev", "Previous", ICONS.prev, () => p.prev());
+    const next = this.btn("next", "Next", ICONS.next, () => p.next());
+    const coverEl = h("span", { class: "np-cover-slot" });
+    const info = h("button", { class: "np-info", title: "Open the music library", onclick: () => this.openLibrary() }, coverEl, h("span", { class: "np-text" }, title, artist));
+    let seek: HTMLInputElement | null = null;
+    let progress: HTMLElement | null = null;
+    let time: HTMLElement | null = null;
+    let total: HTMLElement | null = null;
+    let shuffle: HTMLButtonElement | null = null;
+    let repeat: HTMLButtonElement | null = null;
+    let mute: HTMLButtonElement | null = null;
+    let volume: HTMLInputElement | null = null;
+    if (v !== "statusbar") {
+      seek = h("input", { type: "range", class: "np-seek", min: "0", max: "1000", value: "0", step: "1", "aria-label": "Position" }) as HTMLInputElement;
+      seek.addEventListener("input", () => {
+        this.seeking = true;
+        if (time) time.textContent = formatTime((Number(seek!.value) / 1000) * (p.audio.duration || 0));
+      });
+      seek.addEventListener("change", () => {
+        this.seeking = false;
+        p.seek((Number(seek!.value) / 1000) * (p.audio.duration || 0));
+      });
+      time = h("span", { class: "np-time" });
+      total = h("span", { class: "np-time" });
+      shuffle = this.btn("shuffle", "Shuffle", ICONS.shuffle, () => p.toggleShuffle());
+      repeat = this.btn("repeat", "Repeat", ICONS.repeat, () => p.cycleRepeat());
+    } else {
+      progress = h("span", { class: "np-progress" }, h("span", { class: "np-progress-fill" }));
+    }
+    if (v === "bottom") {
+      mute = this.btn("mute", "Mute", ICONS.volume, () => p.toggleMute());
+      volume = h("input", { type: "range", class: "np-volume", min: "0", max: "100", step: "1", "aria-label": "Volume" }) as HTMLInputElement;
+      volume.addEventListener("input", () => p.setVolume(Number(volume!.value) / 100));
+    }
+    const lib = this.btn("library", "Music library", ICONS.library, () => this.openLibrary());
+    const controls = h("div", { class: "np-controls" }, ...(shuffle ? [shuffle] : []), prev, play, next, ...(repeat ? [repeat] : []));
+    if (v === "statusbar") {
+      this.el.replaceChildren(controls, info, progress!);
+    } else if (v === "sidebar") {
+      this.el.replaceChildren(h("div", { class: "np-row" }, info, lib), h("div", { class: "np-row np-seek-row" }, time!, seek!, total!), controls);
+    } else {
+      this.el.replaceChildren(info, h("div", { class: "np-middle" }, controls, h("div", { class: "np-seek-row" }, time!, seek!, total!)), h("div", { class: "np-right" }, mute!, volume!, lib));
+    }
+    this.refs = { cover: coverEl, coverId: null, title, artist, play, seek, progress, time, total, shuffle, repeat, mute, volume };
+    this.update();
+  }
+
+  private update(): void {
+    const r = this.refs;
+    if (!r) return;
+    const p = this.player;
+    const t = p.current;
+    const id = t?.id ?? null;
+    if (id !== r.coverId) {
+      r.coverId = id;
+      r.cover.replaceChildren(cover(id, "np-cover"));
+    }
+    r.title.textContent = t ? t.title : p.library.length ? "Nothing playing" : "Music";
+    r.artist.textContent = t ? [t.artist, t.album].filter(Boolean).join(" · ") : p.library.length ? "Choose something in the library" : "Open the library to choose a folder";
+    this.el.title = t ? `${t.title} — ${t.artist}` : "";
+    const playing = p.playing;
+    r.play.innerHTML = playing ? ICONS.pause : ICONS.play;
+    r.play.title = playing ? "Pause" : "Play";
+    r.play.setAttribute("aria-label", r.play.title);
+    const dur = p.audio.duration || t?.duration || 0;
+    const pos = p.audio.currentTime || 0;
+    if (r.seek && !this.seeking) r.seek.value = String(dur ? Math.round((pos / dur) * 1000) : 0);
+    if (r.time && !this.seeking) r.time.textContent = formatTime(pos);
+    if (r.total) r.total.textContent = formatTime(dur || null);
+    if (r.progress) (r.progress.firstElementChild as HTMLElement).style.width = `${dur ? (pos / dur) * 100 : 0}%`;
+    if (r.shuffle) r.shuffle.setAttribute("aria-pressed", String(p.shuffle));
+    if (r.repeat) {
+      r.repeat.setAttribute("aria-pressed", String(p.repeat !== "off"));
+      r.repeat.title = p.repeat === "one" ? "Repeat: this song" : p.repeat === "all" ? "Repeat: all" : "Repeat: off";
+      r.repeat.classList.toggle("np-repeat-one", p.repeat === "one");
+    }
+    if (r.mute) r.mute.innerHTML = p.audio.muted || p.audio.volume === 0 ? ICONS.muted : ICONS.volume;
+    if (r.volume && document.activeElement !== r.volume) r.volume.value = String(Math.round((p.audio.muted ? 0 : p.audio.volume) * 100));
+  }
+}
+
+// --- the library view --------------------------------------------------------------------------
+
+type View = Appearance["musicView"] | "queue";
+type Detail = { kind: "album"; key: string } | { kind: "artist"; name: string } | { kind: "folder"; path: string } | null;
+
+export class LibraryView {
+  readonly el: HTMLElement;
+  private readonly player: Player;
+  private readonly body: HTMLElement;
+  private readonly search: HTMLInputElement;
+  private readonly tabs = new Map<View, HTMLButtonElement>();
+  private readonly status: HTMLElement;
+  private readonly sortSelect: HTMLSelectElement;
+  private readonly layoutBtn: HTMLButtonElement;
+  private lib: MusicLibraryDto = { folder: "", scanning: false, error: null, tracks: [] };
+  private prefs: Appearance;
+  private readonly setPrefs: (p: Partial<Appearance>) => void;
+  private view: View;
+  private detail: Detail = null;
+  private query = "";
+  private searchTimer: ReturnType<typeof setTimeout> | null = null;
+  private loaded = false;
+  private chooser: import("./folderpicker.ts").FolderPicker | null = null;
+  private readonly onClosed: () => void;
+
+  constructor(player: Player, prefs: Appearance, setPrefs: (p: Partial<Appearance>) => void, onClosed: () => void) {
+    this.player = player;
+    this.prefs = prefs;
+    this.setPrefs = setPrefs;
+    this.onClosed = onClosed;
+    this.view = prefs.musicView;
+    this.search = h("input", { type: "search", class: "text-input music-search", placeholder: "Search music", "aria-label": "Search music", spellcheck: "false" }) as HTMLInputElement;
+    this.search.addEventListener("input", () => {
+      if (this.searchTimer) clearTimeout(this.searchTimer);
+      this.searchTimer = setTimeout(() => {
+        this.query = this.search.value.trim().toLowerCase();
+        this.render();
+      }, 120);
+    });
+    const tabs = h("div", { class: "segmented music-tabs", role: "tablist", "aria-label": "Library" });
+    for (const [v, label] of [["albums", "Albums"], ["artists", "Artists"], ["songs", "Songs"], ["folders", "Folders"], ["queue", "Queue"]] as [View, string][]) {
+      const b = h("button", { role: "tab", "data-view": v, onclick: () => this.show(v) }, label) as HTMLButtonElement;
+      this.tabs.set(v, b);
+      tabs.append(b);
+    }
+    this.sortSelect = h(
+      "select",
+      { class: "music-sort", "aria-label": "Sort by", title: "Sort by" },
+      ...(["artist", "album", "title", "year"] as const).map((s) => h("option", { value: s }, `Sort: ${s[0].toUpperCase()}${s.slice(1)}`)),
+    ) as HTMLSelectElement;
+    this.sortSelect.addEventListener("change", () => this.setPrefs({ musicSort: this.sortSelect.value as Appearance["musicSort"] }));
+    this.layoutBtn = h("button", { class: "btn btn-small music-layout", onclick: () => this.setPrefs({ musicLayout: this.prefs.musicLayout === "grid" ? "list" : "grid" }) }) as HTMLButtonElement;
+    this.status = h("div", { class: "music-status" });
+    this.body = h("div", { class: "music-body", tabindex: "-1" });
+    this.el = h(
+      "section",
+      { class: "music-view", role: "dialog", "aria-label": "Music library", hidden: true },
+      h(
+        "header",
+        { class: "music-head" },
+        h("h2", {}, "Music"),
+        tabs,
+        h("span", { class: "spacer" }),
+        this.search,
+        this.sortSelect,
+        this.layoutBtn,
+        h("button", { class: "icon-btn", title: "Close (Esc)", "aria-label": "Close the music library", html: icons.close, onclick: () => this.close() }),
+      ),
+      this.status,
+      this.body,
+    );
+    this.el.addEventListener("keydown", (e) => {
+      if (e.key === "Escape") {
+        e.stopPropagation();
+        if (this.detail) this.back();
+        else this.close();
+      }
+    });
+    player.onChange(() => this.markPlaying());
+  }
+
+  get isOpen(): boolean {
+    return !this.el.hidden;
+  }
+
+  open(): void {
+    this.el.hidden = false;
+    if (!this.loaded) void this.refresh();
+    else this.render();
+    this.search.focus();
+  }
+
+  close(): void {
+    if (this.el.hidden) return;
+    this.el.hidden = true;
+    this.onClosed();
+  }
+
+  setPrefsValue(p: Appearance): void {
+    const changed = p.musicSort !== this.prefs.musicSort || p.musicLayout !== this.prefs.musicLayout;
+    this.prefs = p;
+    if (changed && this.isOpen) this.render();
+  }
+
+  /** Fetch the library again (start, rescans, another folder). */
+  async refresh(): Promise<void> {
+    try {
+      this.lib = await api.music();
+      this.loaded = true;
+    } catch (err) {
+      this.lib = { folder: "", scanning: false, error: (err as Error).message, tracks: [] };
+    }
+    this.player.setLibrary(this.lib.tracks);
+    if (this.isOpen) this.render();
+  }
+
+  private show(v: View): void {
+    this.view = v;
+    this.detail = null;
+    this.render();
+  }
+
+  private back(): void {
+    this.detail = null;
+    this.render();
+  }
+
+  private async chooseFolder(): Promise<void> {
+    let picked: string | null;
+    if (hasNativeFolderPicker()) picked = await pickFolderNatively();
+    else {
+      if (!this.chooser) {
+        const { FolderPicker } = await import("./folderpicker.ts");
+        this.chooser = new FolderPicker({ title: "Choose your music folder", choose: "Use this folder", status: "Notes plays music from here, on this computer only." });
+        document.body.append(this.chooser.el);
+      }
+      picked = await this.chooser.pick(this.lib.folder || undefined);
+    }
+    if (!picked) return;
+    try {
+      await api.updateSettings({ musicFolder: picked });
+      this.detail = null;
+      await this.refresh();
+    } catch (err) {
+      toast((err as Error).message, "error");
+    }
+  }
+
+  private renderStatus(): void {
+    const l = this.lib;
+    const n = l.tracks.length;
+    const parts: (Node | string)[] = [];
+    if (l.folder) {
+      parts.push(h("span", { class: "music-folder", title: l.folder }, l.folder));
+      parts.push(h("span", {}, l.scanning ? ` · reading your music… ${n} songs so far` : ` · ${n} song${n === 1 ? "" : "s"}`));
+    }
+    if (l.error) parts.push(h("span", { class: "bad" }, ` ${l.error}`));
+    parts.push(h("span", { class: "spacer" }));
+    parts.push(h("button", { class: "btn btn-small", onclick: () => void this.chooseFolder() }, l.folder ? "Change folder…" : "Choose music folder…"));
+    if (l.folder) parts.push(h("button", { class: "btn btn-small", disabled: l.scanning, onclick: () => void api.musicRescan().then(() => this.refresh()) }, "Rescan"));
+    this.status.replaceChildren(...parts);
+  }
+
+  render(): void {
+    for (const [v, b] of this.tabs) {
+      b.setAttribute("aria-pressed", String(v === this.view));
+      b.setAttribute("aria-selected", String(v === this.view));
+    }
+    this.sortSelect.value = this.prefs.musicSort;
+    this.layoutBtn.textContent = this.prefs.musicLayout === "grid" ? "List" : "Covers";
+    this.layoutBtn.title = this.prefs.musicLayout === "grid" ? "Show albums as a list" : "Show albums as covers";
+    this.layoutBtn.hidden = !(this.view === "albums" || this.detail?.kind === "artist");
+    this.renderStatus();
+    const scroll = this.body.scrollTop;
+    this.body.replaceChildren(this.content());
+    if (!this.detail) this.body.scrollTop = scroll;
+    this.markPlaying();
+  }
+
+  private content(): Node {
+    const l = this.lib;
+    if (!l.folder) {
+      return h(
+        "div",
+        { class: "music-empty" },
+        h("p", {}, "Choose the folder that holds your music. Notes reads the songs in it (and its subfolders) on this computer only."),
+        h("button", { class: "btn btn-primary", onclick: () => void this.chooseFolder() }, "Choose music folder…"),
+      );
+    }
+    if (!l.tracks.length) return h("div", { class: "music-empty" }, h("p", {}, l.scanning ? "Reading your music…" : "No music found in this folder (MP3, M4A, FLAC, Ogg, Opus or WAV)."));
+    const tracks = l.tracks.filter((t) => matches(t, this.query));
+    const d = this.detail;
+    if (d?.kind === "album") {
+      const a = albumsOf(l.tracks).find((x) => x.key === d.key);
+      return a ? this.albumDetail(a) : this.emptyResult();
+    }
+    if (d?.kind === "artist") return this.artistDetail(d.name);
+    if (d?.kind === "folder") {
+      const list = l.tracks.filter((t) => t.folder === d.path).sort(byDiscTrack);
+      return h("div", {}, this.detailHead(d.path || "(top folder)", `${list.length} songs`, list), this.trackTable(list, { album: true, artist: true }));
+    }
+    switch (this.view) {
+      case "albums":
+        return this.albumList(sortAlbums(albumsOf(tracks), this.prefs.musicSort));
+      case "artists":
+        return this.artistList(tracks);
+      case "songs":
+        return tracks.length ? this.trackTable(sortTracks(tracks, this.prefs.musicSort), { album: true, artist: true }) : this.emptyResult();
+      case "folders":
+        return this.folderList(tracks);
+      case "queue":
+        return this.queueList();
+    }
+  }
+
+  private emptyResult(): HTMLElement {
+    return h("div", { class: "music-empty" }, h("p", {}, "Nothing matches."));
+  }
+
+  private albumList(albums: Album[]): HTMLElement {
+    if (!albums.length) return this.emptyResult();
+    const grid = this.prefs.musicLayout === "grid";
+    return h(
+      "div",
+      { class: grid ? "music-grid" : "music-rows" },
+      ...albums.map((a) =>
+        h(
+          "button",
+          {
+            class: grid ? "music-card" : "music-row",
+            "data-album": a.key,
+            title: `${a.title || "Unknown album"} — ${a.artist}`,
+            onclick: () => {
+              this.detail = { kind: "album", key: a.key };
+              this.render();
+              this.body.scrollTop = 0;
+            },
+            ondblclick: () => this.player.playList(a.tracks.map((t) => t.id), 0, false),
+          },
+          cover(a.coverId, grid ? "music-card-cover" : "music-row-cover"),
+          h("span", { class: "music-card-title" }, a.title || "Unknown album"),
+          h("span", { class: "music-card-sub" }, [a.artist, a.year].filter(Boolean).join(" · ")),
+        ),
+      ),
+    );
+  }
+
+  private detailHead(title: string, sub: string, list: MusicTrackDto[], coverId?: string): HTMLElement {
+    return h(
+      "div",
+      { class: "music-detail-head" },
+      h("button", { class: "icon-btn music-back", title: "Back (Esc)", "aria-label": "Back", html: ICONS.back, onclick: () => this.back() }),
+      coverId ? cover(coverId, "music-detail-cover") : "",
+      h(
+        "div",
+        { class: "music-detail-text" },
+        h("h3", {}, title),
+        h("p", {}, sub),
+        h(
+          "div",
+          { class: "music-detail-actions" },
+          h("button", { class: "btn btn-primary music-play-all", onclick: () => this.player.playList(list.map((t) => t.id), 0, false) }, "Play"),
+          h("button", { class: "btn", onclick: () => this.player.playList(list.map((t) => t.id), Math.floor(Math.random() * list.length), true) }, "Shuffle"),
+          h("button", { class: "btn", onclick: () => this.player.enqueue(list.map((t) => t.id)) }, "Add to queue"),
+        ),
+      ),
+    );
+  }
+
+  private albumDetail(a: Album): HTMLElement {
+    const total = a.tracks.reduce((s, t) => s + (t.duration ?? 0), 0);
+    const sub = [a.artist, a.year, `${a.tracks.length} song${a.tracks.length === 1 ? "" : "s"}`, total ? formatTime(total) : ""].filter(Boolean).join(" · ");
+    const variousArtists = new Set(a.tracks.map((t) => t.artist)).size > 1;
+    return h("div", {}, this.detailHead(a.title || "Unknown album", sub, a.tracks, a.coverId), this.trackTable(a.tracks, { artist: variousArtists, numbers: true }));
+  }
+
+  private artistList(tracks: MusicTrackDto[]): HTMLElement {
+    const by = new Map<string, { songs: number; albums: Set<string>; coverId: string }>();
+    for (const t of tracks) {
+      const name = t.albumArtist || t.artist || "Unknown artist";
+      let e = by.get(name);
+      if (!e) by.set(name, (e = { songs: 0, albums: new Set(), coverId: t.id }));
+      e.songs++;
+      e.albums.add(t.album);
+      if (t.cover) e.coverId = t.id;
+    }
+    const names = [...by.keys()].sort(cmp);
+    if (!names.length) return this.emptyResult();
+    return h(
+      "div",
+      { class: "music-rows" },
+      ...names.map((n) => {
+        const e = by.get(n)!;
+        return h(
+          "button",
+          {
+            class: "music-row",
+            "data-artist": n,
+            onclick: () => {
+              this.detail = { kind: "artist", name: n };
+              this.render();
+              this.body.scrollTop = 0;
+            },
+          },
+          cover(e.coverId, "music-row-cover"),
+          h("span", { class: "music-card-title" }, n),
+          h("span", { class: "music-card-sub" }, `${e.albums.size} album${e.albums.size === 1 ? "" : "s"} · ${e.songs} song${e.songs === 1 ? "" : "s"}`),
+        );
+      }),
+    );
+  }
+
+  private artistDetail(name: string): HTMLElement {
+    const mine = this.lib.tracks.filter((t) => (t.albumArtist || t.artist || "Unknown artist") === name || t.artist === name);
+    const albums = sortAlbums(albumsOf(mine), "year");
+    const list = albums.flatMap((a) => a.tracks);
+    return h("div", {}, this.detailHead(name, `${albums.length} album${albums.length === 1 ? "" : "s"} · ${list.length} songs`, list, albums[0]?.coverId), this.albumList(albums));
+  }
+
+  private folderList(tracks: MusicTrackDto[]): HTMLElement {
+    const by = new Map<string, number>();
+    for (const t of tracks) by.set(t.folder, (by.get(t.folder) ?? 0) + 1);
+    const folders = [...by.keys()].sort((a, b) => collator.compare(a, b));
+    if (!folders.length) return this.emptyResult();
+    return h(
+      "div",
+      { class: "music-rows" },
+      ...folders.map((f) =>
+        h(
+          "button",
+          {
+            class: "music-row music-folder-row",
+            "data-folder": f,
+            onclick: () => {
+              this.detail = { kind: "folder", path: f };
+              this.render();
+              this.body.scrollTop = 0;
+            },
+          },
+          h("span", { class: "music-row-icon", html: icons.folder }),
+          h("span", { class: "music-card-title" }, f || "(top folder)"),
+          h("span", { class: "music-card-sub" }, `${by.get(f)} song${by.get(f) === 1 ? "" : "s"}`),
+        ),
+      ),
+    );
+  }
+
+  private queueList(): HTMLElement {
+    const p = this.player;
+    if (!p.queue.length) return h("div", { class: "music-empty" }, h("p", {}, "The queue is empty. Play an album, a song or a folder."));
+    const rows = p.queue.map((id, i) => {
+      const t = p.track(id);
+      return h(
+        "div",
+        { class: `music-track${i === p.index ? " current" : ""}`, "data-id": id, role: "row", tabindex: "0", ondblclick: () => p.jump(i), onkeydown: (e: KeyboardEvent) => e.key === "Enter" && p.jump(i) },
+        h("span", { class: "mt-num" }, String(i + 1)),
+        h("span", { class: "mt-title" }, t?.title ?? id),
+        h("span", { class: "mt-artist" }, t?.artist ?? ""),
+        h("span", { class: "mt-time" }, formatTime(t?.duration)),
+        h("button", { class: "icon-btn mt-action", title: "Remove from the queue", "aria-label": "Remove from the queue", html: icons.close, onclick: () => (p.removeAt(i), this.render()) }),
+      );
+    });
+    return h("div", { class: "music-table", role: "grid", "aria-label": "Queue" }, ...rows);
+  }
+
+  /** Songs; double-click or Enter plays this list from that song. */
+  private trackTable(list: MusicTrackDto[], show: { artist?: boolean; album?: boolean; numbers?: boolean }): HTMLElement {
+    const ids = list.map((t) => t.id);
+    const multiDisc = show.numbers && new Set(list.map((t) => t.disc ?? 1)).size > 1;
+    const rows = list.map((t, i) =>
+      h(
+        "div",
+        {
+          class: "music-track",
+          "data-id": t.id,
+          role: "row",
+          tabindex: "0",
+          ondblclick: () => this.player.playList(ids, i, false),
+          onkeydown: (e: KeyboardEvent) => {
+            if (e.key === "Enter") this.player.playList(ids, i, false);
+            else if (e.key === "ArrowDown") ((e.currentTarget as HTMLElement).nextElementSibling as HTMLElement | null)?.focus();
+            else if (e.key === "ArrowUp") ((e.currentTarget as HTMLElement).previousElementSibling as HTMLElement | null)?.focus();
+            else return;
+            e.preventDefault();
+          },
+        },
+        h("span", { class: "mt-num" }, show.numbers ? `${multiDisc ? `${t.disc ?? 1}-` : ""}${t.track ?? ""}` : ""),
+        h("span", { class: "mt-title" }, t.title),
+        show.artist ? h("span", { class: "mt-artist" }, t.artist) : "",
+        show.album ? h("span", { class: "mt-album" }, t.album) : "",
+        h("span", { class: "mt-time" }, formatTime(t.duration)),
+        h("button", { class: "icon-btn mt-action", title: "Play next", "aria-label": `Play ${t.title} next`, html: ICONS.next, onclick: (e: MouseEvent) => (e.stopPropagation(), this.player.enqueue([t.id], true)) }),
+        h("button", { class: "icon-btn mt-action", title: "Add to the queue", "aria-label": `Add ${t.title} to the queue`, html: icons.plus, onclick: (e: MouseEvent) => (e.stopPropagation(), this.player.enqueue([t.id])) }),
+      ),
+    );
+    return h("div", { class: `music-table${show.album ? " with-album" : ""}${show.artist ? " with-artist" : ""}`, role: "grid", "aria-label": "Songs" }, ...rows);
+  }
+
+  private markPlaying(): void {
+    if (!this.isOpen) return;
+    const id = this.player.current?.id;
+    for (const el of this.body.querySelectorAll<HTMLElement>(".music-track.playing")) if (el.dataset.id !== id) el.classList.remove("playing");
+    if (id) for (const el of this.body.querySelectorAll<HTMLElement>(`.music-track[data-id="${CSS.escape(id)}"]`)) el.classList.add("playing");
+  }
+}
+
+// --- glue -------------------------------------------------------------------------------------
+
+export interface MusicSlots {
+  sidebar: HTMLElement;
+  statusbar: HTMLElement;
+  bottom: HTMLElement;
+}
+
+/** The add-on as main.ts sees it. */
+export class MusicAddon {
+  readonly player = new Player();
+  private readonly bar: NowPlaying;
+  readonly view: LibraryView;
+  private readonly slots: MusicSlots;
+  private refreshTimer: ReturnType<typeof setTimeout> | null = null;
+
+  constructor(opts: { slots: MusicSlots; host: HTMLElement; prefs: Appearance; setPrefs: (p: Partial<Appearance>) => void; onViewClosed: () => void }) {
+    this.slots = opts.slots;
+    this.view = new LibraryView(this.player, opts.prefs, opts.setPrefs, opts.onViewClosed);
+    this.bar = new NowPlaying(this.player, () => this.toggleView());
+    opts.host.append(this.view.el);
+    this.applyPrefs(opts.prefs);
+    void this.view.refresh();
+  }
+
+  applyPrefs(p: Appearance): void {
+    const slot = this.slots[p.musicBar];
+    if (this.bar.el.parentElement !== slot) {
+      for (const s of Object.values(this.slots)) s.hidden = true;
+      slot.append(this.bar.el);
+      slot.hidden = false;
+    }
+    this.bar.setVariant(p.musicBar);
+    this.view.setPrefsValue(p);
+  }
+
+  toggleView(): void {
+    if (this.view.isOpen) this.view.close();
+    else this.view.open();
+  }
+
+  /** The server says the library changed (scan progress, rescans). */
+  libraryChanged(): void {
+    if (this.refreshTimer) return;
+    this.refreshTimer = setTimeout(() => {
+      this.refreshTimer = null;
+      void this.view.refresh();
+    }, 400);
+  }
+
+  /** Switched off: stop playing and take everything away. */
+  dispose(): void {
+    this.player.stop();
+    this.player.audio.removeAttribute("src");
+    this.player.audio.load();
+    this.view.el.remove();
+    this.bar.el.remove();
+    for (const s of Object.values(this.slots)) s.hidden = true;
+  }
+}

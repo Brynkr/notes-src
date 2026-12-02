@@ -13,11 +13,13 @@ import path from "node:path";
 import { SearchIndex } from "../../server/search.ts";
 import type { SyncStatusDto } from "../../shared/types.ts";
 import { Terminals } from "../../server/terminal.ts";
+import { MusicLibrary } from "../../server/music.ts";
+import { PNG, wav } from "../musicfiles.ts";
 import { tempDir } from "../helpers.ts";
 
 const status: SyncStatusDto = { state: "synced", lastSyncMs: 0, lastAttemptMs: 0, message: null, conflicts: [], ahead: 0, skipped: [] };
 
-async function start(passwordHash?: string, opts: { allowedHosts?: string[]; noRuntime?: boolean; onShutdown?: () => void; outside?: OutsideFolders | null; starting?: () => boolean; terminals?: Terminals | null } = {}) {
+async function start(passwordHash?: string, opts: { allowedHosts?: string[]; noRuntime?: boolean; onShutdown?: () => void; outside?: OutsideFolders | null; starting?: () => boolean; terminals?: Terminals | null; music?: MusicLibrary | null } = {}) {
   const dir = await tempDir("notes-http-");
   const store = new NoteStore({ root: dir, worktreeLock: new Queue(), machineName: "t" });
   const saved: string[][] = [];
@@ -45,6 +47,7 @@ async function start(passwordHash?: string, opts: { allowedHosts?: string[]; noR
       platform: process.platform,
       local: true,
       terminal: true,
+      music: true,
       jamaUrl: "",
     }),
     host: "127.0.0.1",
@@ -55,6 +58,7 @@ async function start(passwordHash?: string, opts: { allowedHosts?: string[]; noR
     shutdown: opts.onShutdown,
     outside: () => opts.outside ?? null,
     terminals: () => opts.terminals ?? null,
+    music: () => opts.music ?? null,
     starting: opts.starting,
   });
   await new Promise<void>((r) => app.server.listen(0, "127.0.0.1", r));
@@ -499,6 +503,62 @@ describe("HTTP API: terminal", () => {
           await new Promise((r) => setTimeout(r, 100));
         }
       }
+    }
+  });
+});
+
+describe("HTTP API: music", () => {
+  test("refused when other machines can reach the server", async () => {
+    const s = await start(undefined, { music: null });
+    try {
+      for (const u of ["/api/music", "/api/music/file?id=x", "/api/music/cover?id=x"]) assert.equal((await fetch(s.base + u)).status, 403, u);
+    } finally {
+      await s.close();
+      fs.rmSync(s.dir, { recursive: true, force: true });
+    }
+  });
+
+  test("library, streaming with Range (seeking), covers", async () => {
+    const folder = fs.mkdtempSync(path.join(os.tmpdir(), "notes-music-http-"));
+    fs.mkdirSync(path.join(folder, "Lab"));
+    const song = wav(1, { title: "Beep", artist: "Lab", album: "Tests" });
+    fs.writeFileSync(path.join(folder, "Lab", "beep.wav"), song);
+    fs.writeFileSync(path.join(folder, "Lab", "folder.png"), PNG);
+    const music = new MusicLibrary({ cacheFile: folder + "-cache.json" });
+    music.setFolder(folder);
+    await music.idle();
+    const s = await start(undefined, { music });
+    try {
+      const lib = await (await fetch(`${s.base}/api/music`)).json();
+      assert.equal(lib.tracks.length, 1);
+      const id = lib.tracks[0].id;
+      assert.equal(lib.tracks[0].title, "Beep");
+      const whole = await fetch(`${s.base}/api/music/file?id=${id}`);
+      assert.equal(whole.status, 200);
+      assert.equal(whole.headers.get("content-type"), "audio/wav");
+      assert.equal(whole.headers.get("accept-ranges"), "bytes");
+      assert.equal((await whole.arrayBuffer()).byteLength, song.length);
+      const part = await fetch(`${s.base}/api/music/file?id=${id}`, { headers: { Range: "bytes=100-199" } });
+      assert.equal(part.status, 206);
+      assert.equal(part.headers.get("content-range"), `bytes 100-199/${song.length}`);
+      assert.deepEqual(Buffer.from(await part.arrayBuffer()), song.subarray(100, 200));
+      const tail = await fetch(`${s.base}/api/music/file?id=${id}`, { headers: { Range: "bytes=-10" } });
+      assert.deepEqual(Buffer.from(await tail.arrayBuffer()), song.subarray(song.length - 10));
+      const open = await fetch(`${s.base}/api/music/file?id=${id}`, { headers: { Range: `bytes=${song.length - 5}-` } });
+      assert.equal((await open.arrayBuffer()).byteLength, 5);
+      assert.equal((await fetch(`${s.base}/api/music/file?id=${id}`, { headers: { Range: `bytes=${song.length + 5}-` } })).status, 416);
+      assert.equal((await fetch(`${s.base}/api/music/file?id=nope`)).status, 404);
+      const cover = await fetch(`${s.base}/api/music/cover?id=${id}`);
+      assert.equal(cover.headers.get("content-type"), "image/png");
+      assert.deepEqual(Buffer.from(await cover.arrayBuffer()), PNG);
+      assert.equal((await fetch(`${s.base}/api/music/rescan`, { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" })).status, 403, "CSRF header required");
+      assert.equal((await fetch(`${s.base}/api/music/rescan`, { method: "POST", headers: { "Content-Type": "application/json", "X-Notes-App": "1" }, body: "{}" })).status, 200);
+      await music.idle();
+    } finally {
+      await s.close();
+      fs.rmSync(s.dir, { recursive: true, force: true });
+      fs.rmSync(folder, { recursive: true, force: true });
+      fs.rmSync(folder + "-cache.json", { force: true });
     }
   });
 });
