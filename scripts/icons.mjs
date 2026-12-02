@@ -12,7 +12,7 @@ for (const size of [512, 256]) {
 }
 await b.close();
 import { execFileSync } from "node:child_process";
-execFileSync("python3", ["-c", `
+execFileSync(process.platform === "win32" ? "python" : "python3", ["-c", `
 from PIL import Image
 im = Image.open('installer/assets/icon-512.png').convert('RGBA')
 im.save('installer/assets/icon.ico', sizes=[(16,16),(24,24),(32,32),(48,48),(64,64),(128,128),(256,256)])

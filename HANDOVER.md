@@ -575,6 +575,6 @@ otes-exe-test-*` copies.
   - The unsaved-text copy in localStorage is written every 300 ms for normal notes, up to every 2 s for very long ones (Ctrl+S and closing still write at once). `notes:list-shown` is now marked after the list is drawn.
   - Keeping it fast: the budgets above, a rule in CLAUDE.md (run `test:perf` after touching start-up, typing, list, search or saving; explain any raised budget here), and Settings → Diagnostics for real-world numbers on each device.
 - *Known, not mine:* sync test 8d (rate limited) fails on this Windows PC on unchanged `main` too (times out waiting for the push after the hold).
-- *New icon* (asked): six first drafts shown to the owner (page, branching note, N monogram, split panes, pen nib, sync bookmark); waiting for a choice before replacing `web/static/icon.svg` and running `npm run icons`.
+- *New icon* (decided 2 Dec 2026): of six drafts the owner chose the notebook (option F) **without** its bookmark ribbon: cream notebook with a spine and two lines on a plum (`#6b3f6e`) rounded square. `web/static/icon.svg`, `icon-maskable.svg` (full bleed, content in the safe zone), manifest `theme_color`, and `installer/assets` (PNG + ICO, regenerated with `npm run icons`, which now calls `python` on Windows). The app's own accent colours are unchanged.
 - *Asked next* (owner, after this round): an integrated or pop-out terminal on every desktop OS, a minimal music player near the sidebar pointed at a music folder, and Jama hover previews. Decisions pending (Section 5 style): see the session's questions.
 
