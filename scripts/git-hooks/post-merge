@@ -1,0 +1,19 @@
+#!/bin/sh
+# After main changes in the main checkout (a merge, or a pull that brought in
+# commits), build and install it, so the installed Notes is never behind main.
+# Turned on once per clone by:  git config core.hooksPath scripts/git-hooks
+# Skipped on other branches and in other worktrees, so a side branch can't
+# replace the installed copy. Skip once with NOTES_NO_AUTO_INSTALL=1.
+
+[ -n "$NOTES_NO_AUTO_INSTALL" ] && exit 0
+[ -n "$NOTES_UPDATING" ] && exit 0                       # scripts/update.mjs is already doing this
+[ "$(git rev-parse --abbrev-ref HEAD)" = "main" ] || exit 0
+[ "$(git rev-parse --git-dir)" = "$(git rev-parse --git-common-dir)" ] || exit 0   # not a linked worktree
+command -v node >/dev/null 2>&1 || { echo "post-merge: node not found, so Notes was not reinstalled." >&2; exit 0; }
+
+top=$(git rev-parse --show-toplevel)
+log="${TMPDIR:-${TEMP:-/tmp}}/notes-auto-install.log"
+echo "Installing the new main in the background (log: $log)"
+# Detached, so the merge or push isn't held up; the installer restarts Notes.
+( cd "$top" && NOTES_UPDATING=1 node scripts/update.mjs --no-pull </dev/null >"$log" 2>&1 & )
+exit 0

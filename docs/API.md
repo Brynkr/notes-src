@@ -32,7 +32,7 @@ Raspberry Pi (web UI + API) ──────git───┘
 
 | Method and path | Body / query | Returns |
 | --- | --- | --- |
-| `GET /api/info` | | `{ machineName, repoPath, notesDir, remote, branch, version, local, jamaUrl }` (`jamaUrl` is the Jama address from Settings, `""` when not set) |
+| `GET /api/info` | | `{ machineName, repoPath, notesDir, remote, branch, version, build, local, jamaUrl }` (`jamaUrl` is the Jama address from Settings, `""` when not set) |
 | `GET /api/status` | | sync status (see below) |
 | `GET /api/notes[?mode=home\|work]` | | `NoteMeta[]`, newest first; optionally only one mode |
 | `GET /api/note?path=P` | | `{ path, text, hash }` (`path` is where the note is now; see Home and Work) |

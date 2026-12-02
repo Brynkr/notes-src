@@ -283,6 +283,7 @@ export function createApp(ctx: AppContext) {
         return send(res, 200, {
           server: {
             version: ctx.info().version,
+            build: ctx.info().build,
             node: process.version,
             platform: `${process.platform} ${process.arch}`,
             uptimeSeconds: Math.round(process.uptime()),

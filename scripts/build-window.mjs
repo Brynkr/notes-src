@@ -7,6 +7,7 @@ import { createHash } from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { buildLabel } from "./buildinfo.mjs";
 
 const SDK = "1.0.3719.77";
 const SHA512 = "Cpq7EGgijiCN0lg1RlTZuZcRkzyo/USU9cEJMSPh6FG4PLjmTEpJ5NKuJqQ06ONnVVARCcTLf31IjjhFJUrApw==";
@@ -51,7 +52,7 @@ export async function buildWindow(out = path.join("dist", "window")) {
   }
   const { version } = JSON.parse(fs.readFileSync("package.json", "utf8"));
   const info = path.join(out, "version.cs");
-  fs.writeFileSync(info, `[assembly: System.Reflection.AssemblyVersion("${version}.0")]\n[assembly: System.Reflection.AssemblyFileVersion("${version}.0")]\n`);
+  fs.writeFileSync(info, `[assembly: System.Reflection.AssemblyVersion("${version}.0")]\n[assembly: System.Reflection.AssemblyFileVersion("${version}.0")]\n[assembly: System.Reflection.AssemblyInformationalVersion("${buildLabel(version)}")]\n`);
   try {
     execFileSync(
       csc,
