@@ -50,6 +50,9 @@ export interface RuntimeEvents {
 }
 
 // Separators in git's -z / --format output (written as char codes to keep this file plain ASCII text).
+/** How long after an API save its search-index update waits (coalesces autosaves). */
+const INDEX_DELAY_MS = 1500;
+
 const NUL = String.fromCharCode(0);
 const LF = String.fromCharCode(10);
 const TAB = String.fromCharCode(9);
@@ -91,8 +94,10 @@ export class NotesRuntime extends EventEmitter<RuntimeEvents> {
     const moved = await rt.moveIntoModes();
     await rt.store.scan();
     const indexed = rt.search.indexed();
-    for (const [p, k] of rt.store.known) if (indexed.get(p) !== k.hash) rt.reindex(p);
-    for (const p of indexed.keys()) if (!rt.store.known.has(p)) rt.search.remove(p);
+    rt.search.batch(() => {
+      for (const [p, k] of rt.store.known) if (indexed.get(p) !== k.hash) rt.reindex(p);
+      for (const p of indexed.keys()) if (!rt.store.known.has(p)) rt.search.remove(p);
+    });
     rt.wire();
     rt.watcher.start();
     if (cfg.sync) {
@@ -190,9 +195,30 @@ export class NotesRuntime extends EventEmitter<RuntimeEvents> {
     }
   }
 
+  /**
+   * Notes saved through the API, waiting to be re-indexed. Indexing a long note
+   * takes tens of milliseconds, so it happens just after the save has answered,
+   * once per burst of autosaves. Search and backlinks flush the queue first, so
+   * their results are never stale.
+   */
+  private readonly indexQueue = new Set<string>();
+  private indexTimer: ReturnType<typeof setTimeout> | null = null;
+
+  flushIndex(): void {
+    if (this.indexTimer) clearTimeout(this.indexTimer);
+    this.indexTimer = null;
+    const paths = [...this.indexQueue];
+    this.indexQueue.clear();
+    for (const p of paths) this.reindex(p);
+  }
+
   /** After a write through the API. */
   saved(paths: string[]): void {
-    for (const p of paths) this.reindex(p);
+    for (const p of paths) this.indexQueue.add(p);
+    if (!this.indexTimer) {
+      this.indexTimer = setTimeout(() => this.flushIndex(), INDEX_DELAY_MS);
+      this.indexTimer.unref?.();
+    }
     if (this.cfg.sync) this.scheduler.noteSaved();
     this.emitEvent({ type: "status", status: this.status() });
   }
@@ -331,6 +357,7 @@ export class NotesRuntime extends EventEmitter<RuntimeEvents> {
   async stop(finalSyncMs = 10_000): Promise<void> {
     this.watcher.stop();
     if (this.cfg.sync) await this.scheduler.shutdown(finalSyncMs);
+    this.flushIndex();
     this.search.close();
     this.removeAllListeners();
   }

@@ -19,6 +19,8 @@ export class TopBar {
   readonly ideBtn: HTMLButtonElement;
   /** IDE mode only: show/hide the minimap. */
   readonly minimapBtn: HTMLButtonElement;
+  /** Performance mode on/off (same switch as Settings → Performance). */
+  readonly perfBtn: HTMLButtonElement;
 
   constructor(store: AppearanceStore, opts: { goto: () => void; ide: { value: boolean; set(on: boolean): void; onChange(fn: (on: boolean) => void): void } }) {
     this.store = store;
@@ -31,6 +33,15 @@ export class TopBar {
       onclick: () => store.set({ minimap: !store.value.minimap }),
     });
     store.onChange((a) => this.minimapBtn.setAttribute("aria-pressed", String(a.minimap)));
+    this.perfBtn = h("button", {
+      class: "icon-btn perf-btn",
+      title: "Performance mode: drop the heavier extras so typing stays light",
+      "aria-label": "Performance mode",
+      "aria-pressed": String(store.value.performance),
+      html: icons.bolt,
+      onclick: () => store.set({ performance: !store.value.performance }),
+    });
+    store.onChange((a) => this.perfBtn.setAttribute("aria-pressed", String(a.performance)));
     this.ideBtn = h("button", {
       class: "icon-btn ide-btn",
       title: "IDE mode: file tree, code highlighting, git changes",
@@ -75,6 +86,7 @@ export class TopBar {
         h("button", { class: "icon-btn", title: `Larger text (${modKey}++)`, "aria-label": "Larger text", html: icons.plus, onclick: () => store.zoomBy(ZOOM_STEP) }),
       ),
       this.minimapBtn,
+      this.perfBtn,
       this.ideBtn,
       h("div", { class: "appearance-anchor" }, this.appearanceBtn, this.panel.el),
     );

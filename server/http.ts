@@ -51,6 +51,8 @@ export interface RuntimeLike {
   syncNow(): Promise<SyncStatusDto>;
   focus(): void;
   saved(paths: string[]): void;
+  /** Re-index notes whose saves are still queued (before search or backlinks). */
+  flushIndex?(): void;
   history?(notePath: string): Promise<HistoryEntry[]>;
   version?(commit: string, file: string): Promise<string>;
   changes?(mode: Mode | null): Promise<ChangeEntry[]>;
@@ -605,13 +607,16 @@ export function createApp(ctx: AppContext) {
       case "GET /api/search": {
         const q = url.searchParams.get("q") ?? "";
         const mode = modeParam(url);
-        return send(res, 200, rt().search.search(q, mode ? (p) => inMode(p, mode) : undefined));
+        const r = rt();
+        r.flushIndex?.();
+        return send(res, 200, r.search.search(q, mode ? (p) => inMode(p, mode) : undefined));
       }
       case "GET /api/backlinks": {
         const p = url.searchParams.get("path") ?? "";
         if (parseOutsidePath(p)) return send(res, 200, []); // outside folders: no links index
         const r = rt();
         r.store.resolve(p); // validates
+        r.flushIndex?.();
         const meta = r.store.known.get(p)?.meta;
         const hits = r.search
           .backlinks(keysForNote(p, meta?.title ?? ""))

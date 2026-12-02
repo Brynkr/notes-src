@@ -49,6 +49,9 @@ export class SearchIndex {
 
   private init(db: DatabaseSync): DatabaseSync {
     db.exec("PRAGMA journal_mode = WAL");
+    // The index is disposable (rebuilt from the files if lost), so it doesn't need a
+    // disk flush on every commit: that made indexing 2,000 notes take 12 s.
+    db.exec("PRAGMA synchronous = NORMAL");
     const v = (db.prepare("PRAGMA user_version").get() as { user_version: number }).user_version;
     if (v !== SCHEMA_VERSION) {
       db.exec("DROP TABLE IF EXISTS files; DROP TABLE IF EXISTS fts; DROP TABLE IF EXISTS links;");
@@ -67,6 +70,24 @@ export class SearchIndex {
     return db;
   }
 
+  private inBatch = false;
+
+  /** Run many upserts/removes as one transaction (start-up indexing). */
+  batch(fn: () => void): void {
+    if (this.inBatch) return fn();
+    this.db.exec("BEGIN");
+    this.inBatch = true;
+    try {
+      fn();
+      this.db.exec("COMMIT");
+    } catch (err) {
+      this.db.exec("ROLLBACK");
+      throw err;
+    } finally {
+      this.inBatch = false;
+    }
+  }
+
   /** Paths and hashes currently indexed. */
   indexed(): Map<string, string> {
     const rows = this.db.prepare("SELECT path, hash FROM files").all() as { path: string; hash: string }[];
@@ -78,7 +99,8 @@ export class SearchIndex {
     const body = splitFrontMatter(text).body;
     const row = this.db.prepare("SELECT id, hash FROM files WHERE path = ?").get(notePath) as { id: number; hash: string } | undefined;
     if (row && row.hash === hash) return;
-    this.db.exec("BEGIN");
+    const own = !this.inBatch;
+    if (own) this.db.exec("BEGIN");
     try {
       let id: number;
       if (row) {
@@ -94,9 +116,9 @@ export class SearchIndex {
       for (const link of parseWikiLinks(text)) {
         insertLink.run(id, linkKey(link.target), lineAround(text, link.from));
       }
-      this.db.exec("COMMIT");
+      if (own) this.db.exec("COMMIT");
     } catch (err) {
-      this.db.exec("ROLLBACK");
+      if (own) this.db.exec("ROLLBACK");
       throw err;
     }
   }
@@ -113,17 +135,36 @@ export class SearchIndex {
   search(query: string, keep?: (path: string) => boolean, limit = 50): SearchHit[] {
     const match = toFtsQuery(query);
     if (!match) return [];
-    const rows = this.db
+    // Rank and filter first (cheap), then make snippets only for the hits shown:
+    // snippet() is the expensive part, and a common word can match thousands of notes.
+    const ranked = this.db
       .prepare(
-        `SELECT files.path AS path, fts.title AS title,
-                snippet(fts, 1, ?, ?, '…', 12) AS snippet
+        `SELECT fts.rowid AS id, files.path AS path
          FROM fts JOIN files ON files.id = fts.rowid
          WHERE fts MATCH ?
          ORDER BY bm25(fts, 8.0, 1.0)
          LIMIT ?`,
       )
-      .all(MARK_START, MARK_END, match, keep ? 5000 : limit) as unknown as SearchHit[];
-    return (keep ? rows.filter((r) => keep(r.path)).slice(0, limit) : rows).map((r) => ({ ...r, snippet: cleanSnippet(r.snippet) }));
+      .all(match, keep ? 5000 : limit) as { id: number; path: string }[];
+    const top = (keep ? ranked.filter((r) => keep(r.path)) : ranked).slice(0, limit);
+    if (!top.length) return [];
+    // SQLite's snippet() gets very slow on a long note with many matches (1.4 s for
+    // an 8,000-line note), so long notes get a simpler one made here instead.
+    const rows = this.db
+      .prepare(
+        `SELECT rowid AS id, title,
+                CASE WHEN length(body) <= ${LONG_BODY} THEN snippet(fts, 1, ?, ?, '…', 12) END AS snippet,
+                CASE WHEN length(body) > ${LONG_BODY} THEN body END AS body
+         FROM fts WHERE fts MATCH ? AND rowid IN (${top.map(() => "?").join(",")})`,
+      )
+      .all(MARK_START, MARK_END, match, ...top.map((r) => r.id)) as { id: number; title: string; snippet: string | null; body: string | null }[];
+    const byId = new Map(rows.map((r) => [r.id, r]));
+    return top.flatMap((r) => {
+      const row = byId.get(r.id);
+      if (!row) return [];
+      const snippet = row.snippet ?? quickSnippet(row.body ?? "", queryWords(query));
+      return [{ path: r.path, title: row.title, snippet: cleanSnippet(snippet) }];
+    });
   }
 
   /** Notes containing a wiki link to any of `keys` (see keysForNote), with the linking line. */
@@ -151,13 +192,43 @@ export class SearchIndex {
  * as a prefix (search-as-you-type). User input never reaches FTS syntax.
  */
 export function toFtsQuery(input: string): string {
-  const words = input
+  const words = queryWords(input);
+  if (!words.length) return "";
+  return words.map((w, i) => `"${w.replace(/"/g, '""')}"${i === words.length - 1 ? "*" : ""}`).join(" ");
+}
+
+function queryWords(input: string): string[] {
+  return input
     .normalize("NFKC")
     .split(/[^\p{L}\p{N}_]+/u)
     .filter(Boolean)
     .slice(0, 12);
-  if (!words.length) return "";
-  return words.map((w, i) => `"${w.replace(/"/g, '""')}"${i === words.length - 1 ? "*" : ""}`).join(" ");
+}
+
+/** Notes longer than this (characters) get quickSnippet instead of SQLite's snippet(). */
+const LONG_BODY = 20_000;
+
+/**
+ * A search snippet for a long note, in one pass: the text around the first
+ * match, with every match in it marked. Like the search, words match whole and
+ * the last one as a prefix. (No accent folding, unlike the index; it's a preview.)
+ */
+export function quickSnippet(body: string, words: string[]): string {
+  if (!words.length) return body.slice(0, 120);
+  // Query words are letters, digits and _ only (queryWords), so they need no escaping.
+  const word = String.raw`[\p{L}\p{N}_]`;
+  const alts = words.map((w, i) => w + (i === words.length - 1 ? `${word}*` : `(?!${word})`));
+  const re = new RegExp(`(?<!${word})(?:${alts.join("|")})`, "giu");
+  const first = re.exec(body);
+  if (!first) return body.slice(0, 120) + (body.length > 120 ? "…" : "");
+  let from = Math.max(0, first.index - 50);
+  let to = Math.min(body.length, first.index + 110);
+  // Don't start or end in the middle of a word.
+  if (from > 0) from = body.indexOf(" ", from) + 1 || first.index;
+  if (to < body.length) to = Math.max(body.lastIndexOf(" ", to), first.index + first[0].length);
+  const window = body.slice(from, to);
+  const marked = window.replace(new RegExp(re.source, "giu"), (m) => MARK_START + m + MARK_END);
+  return (from > 0 ? "…" : "") + marked + (to < body.length ? "…" : "");
 }
 
 /**

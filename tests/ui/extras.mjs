@@ -31,6 +31,8 @@ fs.mkdirSync(repo);
 execFileSync("git", ["init", "-q", "-b", "main"], { cwd: repo, env });
 put("Home/20261128-100000-tasks.md", "# Tasks\n\nalpha\nbeta\ngamma\n\nTrace PROJ-REQ-123 and GID-4567 here.\n");
 put("Work/tool.py", "def main():\n    return 1\n");
+const LONG = "Home/20261128-090000-long.md";
+put(LONG, "# Long\n\n" + Array.from({ length: 300 }, (_, i) => `Line ${i} of a long note.`).join("\n\n") + "\n");
 fs.mkdirSync(SHOTS, { recursive: true });
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
@@ -187,6 +189,7 @@ try {
     await page.keyboard.down("Control");
     await page.click(".pane.active .cm-jama");
     await page.keyboard.up("Control");
+    await sleep(50);
     assert.deepEqual(await page.evaluate(() => window.__opened), ["https://acme.jamacloud.com/perspective.req#/search?term=PROJ-REQ-123"]);
     await shot("34-jama-links");
   });
@@ -247,6 +250,66 @@ try {
     await page.keyboard.press("Escape");
     await waitFor(() => page.$eval("html", (e) => e.dataset.perf === "off"), "off again");
     await page.waitForSelector(".pane.active .cm-image img");
+  });
+
+  await step("the ⚡ button in the top bar (left of IDE) is the same performance switch", async () => {
+    const [perf, ideBox] = await Promise.all([page.$eval(".perf-btn", (e) => e.getBoundingClientRect().toJSON()), page.$eval(".ide-btn", (e) => e.getBoundingClientRect().toJSON())]);
+    assert.ok(perf.right <= ideBox.left + 1 && ideBox.left - perf.right < 12 && Math.abs(perf.top - ideBox.top) < 2, `⚡ at ${perf.left}, IDE at ${ideBox.left}`);
+    assert.equal(await page.$eval(".perf-btn", (e) => e.getAttribute("aria-pressed")), "false");
+    await page.click(".perf-btn");
+    await waitFor(() => page.$eval("html", (e) => e.dataset.perf === "on"), "performance mode on");
+    assert.equal(await page.$eval(".perf-btn", (e) => e.getAttribute("aria-pressed")), "true");
+    await waitFor(async () => !(await page.$(".pane.active .cm-image")), "image preview gone");
+    await shot("37-perf-button");
+    await combo(["Control"], "Comma");
+    await page.waitForSelector(".perf-toggle");
+    assert.equal(await page.$eval(".perf-toggle", (e) => e.checked), true, "Settings shows it on");
+    await page.keyboard.press("Escape");
+    await page.click(".perf-btn");
+    await waitFor(() => page.$eval("html", (e) => e.dataset.perf === "off"), "off again");
+    await page.waitForSelector(".pane.active .cm-image img");
+  });
+
+  await step("Settings → Smooth scrolling off: a wheel step scrolls at once", async () => {
+    await page.click(`.note-item[data-path="${LONG}"]`);
+    await waitFor(async () => (await page.$eval(".pane.active .pane-title", (e) => e.textContent)) === "Long", "long note open");
+    const box = await (await page.$(".pane.active .cm-scroller")).boundingBox();
+    await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+    // Record whether the browser's own (animated) scroll was cancelled.
+    await page.evaluate(() => {
+      window.__wheelCancelled = [];
+      // Read after the event has gone through every listener (ours may be added later).
+      window.addEventListener("wheel", (e) => setTimeout(() => window.__wheelCancelled.push(e.defaultPrevented)));
+    });
+    await page.mouse.wheel({ deltaY: 120 });
+    await sleep(200);
+    assert.deepEqual(await page.evaluate(() => window.__wheelCancelled), [false], "smooth (browser) scrolling by default");
+    await combo(["Control"], "Comma");
+    await page.waitForSelector(".smooth-toggle");
+    assert.equal(await page.$eval(".smooth-toggle", (e) => e.checked), true, "on by default");
+    await page.click(".smooth-toggle");
+    await page.keyboard.press("Escape");
+    assert.equal(await page.evaluate(() => JSON.parse(localStorage.getItem("notes-app:appearance:v1")).smoothScroll), false, "kept on this device");
+    await page.$eval(".pane.active .cm-scroller", (e) => (e.scrollTop = 0));
+    await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+    await page.evaluate(() => (window.__wheelCancelled.length = 0));
+    await page.mouse.wheel({ deltaY: 120 });
+    assert.equal(await page.$eval(".pane.active .cm-scroller", (e) => e.scrollTop), 120, "moved the whole step at once");
+    await sleep(50);
+    assert.deepEqual(await page.evaluate(() => window.__wheelCancelled), [true]);
+    // Ctrl+wheel (zoom) is left to the browser.
+    await page.keyboard.down("Control");
+    await page.mouse.wheel({ deltaY: 120 });
+    await page.keyboard.up("Control");
+    assert.deepEqual(await page.evaluate(() => window.__wheelCancelled), [true, false]);
+    // Back on: the browser scrolls again.
+    await combo(["Control"], "Comma");
+    await page.waitForSelector(".smooth-toggle");
+    await page.click(".smooth-toggle");
+    await page.keyboard.press("Escape");
+    await page.mouse.wheel({ deltaY: 120 });
+    await sleep(50);
+    assert.deepEqual(await page.evaluate(() => window.__wheelCancelled), [true, false, false]);
   });
 
   await step("Ctrl+Shift+F in IDE mode opens find in files (the search box is replaced by the tree there)", async () => {

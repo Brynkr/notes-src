@@ -1,0 +1,276 @@
+// Performance budgets, in headless Chrome against a big notes folder: start-up,
+// opening notes, typing, scrolling, search, server timings. Each number has a
+// budget well above what it measures today (Dec 2026, see HANDOVER), so normal
+// noise passes but a real regression fails. Prints a table either way.
+// Run: npm run test:perf. PROFILE=1 saves a CPU profile of typing in the big note,
+// TRACE=1 a Chrome trace of it, SERVER_PROF=1 a CPU profile of the server (all in SHOTS).
+
+import assert from "node:assert/strict";
+import { execFileSync, spawn } from "node:child_process";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import puppeteer from "puppeteer-core";
+import { CHROME } from "./chrome.mjs";
+
+const SHOTS = process.env.SHOTS ?? path.resolve("tests/ui/screenshots");
+const PORT = 4794;
+const NOTES = Number(process.env.PERF_NOTES ?? 2000);
+const BIG_LINES = 8000;
+
+/** Budgets (ms unless noted). Measured values on the owner's Windows PC are in HANDOVER. */
+const BUDGET = {
+  startJsKB: 620,
+  listShown: 2500,
+  openBig: 1200,
+  openSmall: 250,
+  keyMainThread: 25, // main-thread time per typed character, small note (mostly the browser itself)
+  keyBigExtra: 12, // how much more each character costs in an 8,000-line note
+  keySlowShare: 0.05, // share of key presses that took ≥ 50 ms to paint
+  scrollLongestFrame: 120,
+  search: 600,
+  serverList: 60,
+  serverSave: 60,
+};
+
+const root = fs.mkdtempSync(path.join(os.tmpdir(), "notes-perf-"));
+const env = {
+  ...process.env,
+  GIT_CONFIG_GLOBAL: path.join(root, "gitconfig"),
+  GIT_CONFIG_NOSYSTEM: "1",
+  NOTES_APP_CONFIG_DIR: path.join(root, "c"),
+  NOTES_APP_DATA_DIR: path.join(root, "d"),
+};
+fs.writeFileSync(env.GIT_CONFIG_GLOBAL, "[user]\n\tname = T\n\temail = t@example.com\n[init]\n\tdefaultBranch = main\n");
+const repo = path.join(root, "notes");
+fs.mkdirSync(path.join(repo, "Home"), { recursive: true });
+execFileSync("git", ["init", "-q", "-b", "main"], { cwd: repo, env });
+
+// --- a big folder: NOTES ordinary notes and one very long one -------------------
+const words = "alpha beta gamma delta sync merge branch pane buffer cursor editor theme folder note title link search index".split(" ");
+let seed = 7;
+const rand = (n) => ((seed = (seed * 1103515245 + 12345) % 2 ** 31), seed % n);
+const sentence = (n) => Array.from({ length: n }, () => words[rand(words.length)]).join(" ");
+const pad = (n) => String(n).padStart(4, "0");
+for (let i = 0; i < NOTES; i++) {
+  const body = [`# Note ${i} ${sentence(3)}`, "", sentence(30), "", `- [ ] ${sentence(5)}`, `- see [[Note ${(i * 7) % NOTES} x]]`, "", sentence(60)].join("\n");
+  const name = `Home/20261101-${pad(Math.floor(i / 60))}${pad(i % 60).slice(2)}-note-${i}.md`;
+  fs.writeFileSync(path.join(repo, name), body + "\n");
+}
+const BIG = "Home/20261201-120000-big.md";
+{
+  const lines = ["# Big note", ""];
+  for (let i = 0; lines.length < BIG_LINES; i++) {
+    if (i % 40 === 0) lines.push(`## Section ${i / 40}`, "");
+    else if (i % 97 === 0) lines.push("```python", "def f(x):", "    return x * 2", "```");
+    else if (i % 13 === 0) lines.push(`- [x] done ${sentence(6)} [[Note ${i % NOTES} y]] PROJ-REQ-${i}`);
+    else lines.push(`${sentence(14)} **${words[i % words.length]}** _${words[(i + 3) % words.length]}_ \`code\``);
+  }
+  fs.writeFileSync(path.join(repo, BIG), lines.join("\n") + "\n");
+}
+fs.mkdirSync(SHOTS, { recursive: true });
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+const server = spawn(process.execPath, [...(process.env.SERVER_PROF ? ["--cpu-prof", "--cpu-prof-dir=" + SHOTS] : []), "dist/server.js", "--repo", repo, "--port", String(PORT), "--no-sync"], { env, stdio: ["ignore", "pipe", "pipe"] });
+let log = "";
+server.stdout.on("data", (d) => (log += d));
+server.stderr.on("data", (d) => (log += d));
+for (let i = 0; i < 300 && !log.includes("open:"); i++) await sleep(100);
+
+const profileDir = path.join(root, "profile");
+const browser = await puppeteer.launch({
+  executablePath: CHROME,
+  headless: true,
+  userDataDir: profileDir,
+  args: ["--no-sandbox", "--no-proxy-server", "--window-size=1280,800"],
+});
+const page = await browser.newPage();
+await page.setViewport({ width: 1280, height: 800 });
+const errors = [];
+page.on("pageerror", (e) => errors.push(String(e)));
+const cdp = await page.createCDPSession();
+await cdp.send("Performance.enable");
+const taskMs = async () => (await cdp.send("Performance.getMetrics")).metrics.find((m) => m.name === "TaskDuration").value * 1000;
+
+const results = [];
+const record = (name, value, budget, unit = "ms") => {
+  results.push({ name, value, budget, unit, ok: value <= budget });
+  console.log(`- ${name.padEnd(42)} ${String(Math.round(value * 100) / 100).padStart(8)} ${unit.padEnd(3)} (budget ${budget})`);
+};
+const waitFor = async (fn, what, ms = 30_000) => {
+  const t0 = Date.now();
+  for (;;) {
+    const v = await fn();
+    if (v) return v;
+    if (Date.now() - t0 > ms) throw new Error(`timed out waiting for ${what}`);
+    await sleep(20);
+  }
+};
+/** Time from running `act` in the page until `done` is true, measured in the page (rAF after done). */
+const timeInPage = (act, done) =>
+  page.evaluate(
+    (actSrc, doneSrc) =>
+      new Promise((resolve) => {
+        const act = new Function(actSrc);
+        const done = new Function(doneSrc);
+        const t0 = performance.now();
+        act();
+        const tick = () => (done() ? requestAnimationFrame(() => resolve(performance.now() - t0)) : requestAnimationFrame(tick));
+        tick();
+      }),
+    act,
+    done,
+  );
+
+let failed = false;
+try {
+  // Start-up: a fresh profile, so nothing comes from the service worker's cache.
+  await page.goto(`http://localhost:${PORT}/`, { waitUntil: "domcontentloaded" });
+  await waitFor(() => page.evaluate(() => performance.getEntriesByName("notes:list-shown").length > 0), "note list");
+  await page.waitForSelector(".note-item");
+  record("note list shown after load (2,000 notes)", await page.evaluate(() => performance.getEntriesByName("notes:list-shown")[0].startTime), BUDGET.listShown);
+  // What loaded before the list showed (opening the restored note may fetch a code-block parser after that).
+  const jsBytes = await page.evaluate(() => {
+    const shown = performance.getEntriesByName("notes:list-shown")[0].startTime;
+    return performance.getEntriesByType("resource").filter((r) => r.name.endsWith(".js") && r.startTime <= shown).reduce((a, r) => a + r.decodedBodySize, 0);
+  });
+  record("start-up JavaScript", jsBytes / 1024, BUDGET.startJsKB, "KB");
+  if (jsBytes / 1024 > BUDGET.startJsKB) console.log(await page.evaluate(() => performance.getEntriesByType("resource").filter((r) => r.name.endsWith(".js")).map((r) => `${r.name} ${r.initiatorType} ${r.decodedBodySize}`).join(" | ")));
+
+  // Opening notes. The first open also warms up the editor code paths.
+  await page.waitForSelector(`.note-item[data-path="${BIG}"]`);
+  const small = await page.$$eval(".note-item", (els) => els.slice(3, 13).map((e) => e.dataset.path));
+  await page.click(`.note-item[data-path="${small[0]}"]`);
+  await page.waitForSelector(".pane.active .cm-content");
+  const smallTimes = [];
+  for (const p of small.slice(1)) {
+    smallTimes.push(
+      await timeInPage(
+        `document.querySelector('.note-item[data-path="${p}"]').click()`,
+        `return document.querySelector('.pane.active .pane-title').title === ${JSON.stringify(p)} && document.querySelector('.pane.active .cm-line')`,
+      ),
+    );
+  }
+  smallTimes.sort((a, b) => a - b);
+  record("open a note (median of 9)", smallTimes[4], BUDGET.openSmall);
+  record("open an 8,000-line note", await timeInPage(
+    `document.querySelector('.note-item[data-path="${BIG}"]').click()`,
+    `return document.querySelector('.pane.active .pane-title').textContent === "Big note" && document.querySelectorAll('.pane.active .cm-line').length > 10`,
+  ), BUDGET.openBig);
+
+  // Typing: the same text into a small note and into the middle of the big one.
+  // Main-thread time per character includes the browser's own work for each key
+  // (in headless Chrome that's most of it), so the small note is the reference and
+  // the big note's extra cost is what the app adds for a long document.
+  const typeHere = async (label) => {
+    await page.evaluate(() => {
+      const sc = document.querySelector(".pane.active .cm-scroller");
+      sc.scrollTop = sc.scrollHeight / 2;
+    });
+    await sleep(300);
+    const mid = await page.evaluateHandle(() => {
+      const sc = document.querySelector(".pane.active .cm-scroller").getBoundingClientRect();
+      const lines = [...document.querySelectorAll(".pane.active .cm-line")];
+      return lines.find((l) => l.getBoundingClientRect().top > sc.top + sc.height / 2) ?? lines[lines.length - 1];
+    });
+    const mb = await mid.boundingBox();
+    await page.mouse.click(mb.x + mb.width - 2, mb.y + 4);
+    await page.keyboard.press("End");
+    await sleep(300);
+    await page.evaluate(() => {
+      window.__keys = [];
+      new PerformanceObserver((l) => {
+        for (const e of l.getEntries()) if (e.name === "keydown") window.__keys.push(e.duration);
+      }).observe({ type: "event", durationThreshold: 16 });
+    });
+    const profiling = process.env.PROFILE && label === "big";
+    if (profiling) {
+      await cdp.send("Profiler.enable");
+      await cdp.send("Profiler.start");
+    }
+    if (process.env.TRACE && label === "big") await page.tracing.start({ path: path.join(SHOTS, "perf-typing.trace.json"), categories: ["devtools.timeline", "disabled-by-default-devtools.timeline"] });
+    const text = " the quick brown fox jumps over the lazy dog [[Note 5 x]] and **bold** text".repeat(3);
+    const before = await taskMs();
+    await page.keyboard.type(text, { delay: 8 });
+    await sleep(900); // autosave fires 0.6 s after the last key: count it too
+    const spent = (await taskMs()) - before;
+    if (process.env.TRACE && label === "big") await page.tracing.stop();
+    if (profiling) {
+      const { profile } = await cdp.send("Profiler.stop");
+      const out = path.join(SHOTS, "perf-typing.cpuprofile");
+      fs.writeFileSync(out, JSON.stringify(profile));
+      console.log(`  CPU profile: ${out}`);
+    }
+    const slow = await page.evaluate(() => window.__keys.filter((d) => d >= 50).length);
+    await waitFor(() => page.evaluate(() => document.querySelector(".pane.active .dirty-dot")?.classList.contains("clean")), "saved", 10_000);
+    return { perChar: spent / text.length, slowShare: slow / text.length };
+  };
+  await page.click(`.note-item[data-path="${small[1]}"]`);
+  await waitFor(() => page.evaluate((p) => document.querySelector(".pane.active .pane-title").title === p, small[1]), "small note");
+  const smallType = await typeHere("small");
+  record("main thread per typed character (small note)", smallType.perChar, BUDGET.keyMainThread);
+  await page.click(`.note-item[data-path="${BIG}"]`);
+  await waitFor(() => page.evaluate(() => document.querySelector(".pane.active .pane-title").textContent === "Big note"), "big note");
+  const bigType = await typeHere("big");
+  record("  extra per character in an 8,000-line note", Math.max(0, bigType.perChar - smallType.perChar), BUDGET.keyBigExtra);
+  record("key presses ≥ 50 ms to paint (share)", Math.max(smallType.slowShare, bigType.slowShare), BUDGET.keySlowShare, "");
+
+  // Scrolling the big note with the wheel: the longest gap between frames.
+  const box = await (await page.$(".pane.active .cm-scroller")).boundingBox();
+  await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+  await page.evaluate(() => {
+    window.__frames = [];
+    const loop = (t) => {
+      window.__frames.push(t);
+      if (window.__frames.length < 2000) requestAnimationFrame(loop);
+    };
+    requestAnimationFrame(loop);
+  });
+  for (let i = 0; i < 60; i++) {
+    await page.mouse.wheel({ deltaY: i < 40 ? 400 : -600 });
+    await sleep(16);
+  }
+  await sleep(300);
+  const gap = await page.evaluate(() => {
+    const f = window.__frames.slice();
+    window.__frames.length = 2000; // stop the loop
+    let max = 0;
+    for (let i = 1; i < f.length; i++) max = Math.max(max, f[i] - f[i - 1]);
+    return max;
+  });
+  record("longest frame while wheel-scrolling", gap, BUDGET.scrollLongestFrame);
+
+  // Search box: type a word, wait for results.
+  await page.click(".search-input");
+  record("search results after typing", await timeInPage(
+    `const i = document.querySelector('.search-input'); i.value = 'merge branch'; i.dispatchEvent(new Event('input', { bubbles: true }))`,
+    `return document.querySelector('.note-list mark, .note-item mark')`,
+  ), BUDGET.search);
+
+  // Server timings, from its own diagnostics (median per route).
+  for (let i = 0; i < 10; i++) await page.evaluate(() => fetch("/api/notes").then((r) => r.json()));
+  const diag = await page.evaluate(() => fetch("/api/diagnostics").then((r) => r.json()));
+  const avg = (route) => diag.timings.find((t) => t.name === route)?.avgMs ?? NaN;
+  record("server: list notes (average)", avg("GET /api/notes"), BUDGET.serverList);
+  record("server: save a note (average)", avg("PUT /api/note"), BUDGET.serverSave);
+
+  assert.deepEqual(errors, [], "page errors");
+} catch (e) {
+  failed = true;
+  console.error(e);
+  console.error(log.slice(-2000));
+} finally {
+  await browser.close();
+  if (process.env.SERVER_PROF) { await fetch(`http://localhost:${PORT}/api/shutdown`, { method: "POST", headers: { "X-Notes-App": "1", "X-Notes-Control": fs.readFileSync(path.join(env.NOTES_APP_DATA_DIR, `control-${PORT}.token`), "utf8").trim() } }).catch(() => undefined); await sleep(3000); }
+  server.kill();
+  await sleep(300);
+  fs.rmSync(root, { recursive: true, force: true, maxRetries: 5 });
+}
+fs.writeFileSync(path.join(SHOTS, "perf.json"), JSON.stringify(results, null, 2));
+const over = results.filter((r) => !r.ok);
+if (over.length) {
+  console.error(`\nOver budget: ${over.map((r) => `${r.name} ${Math.round(r.value)} > ${r.budget}`).join("; ")}`);
+  process.exit(1);
+}
+if (failed) process.exit(1);
+console.log("\nperf: all within budget");

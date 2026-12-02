@@ -11,7 +11,8 @@ npm install
 npm run build        # esbuild -> dist/server.js + dist/web/
 npm run typecheck    # tsc --noEmit (TypeScript 7)
 npm test             # node:test, runs .ts directly; real git against temp repos
-npm run test:ui      # builds, then headless Chrome end-to-end: smoke, features, offline, appearance (set CHROME=... if not found)
+npm run test:ui      # builds, then headless Chrome end-to-end: smoke, features, offline, appearance, ide, extras, perf (set CHROME=... if not found)
+npm run test:perf    # performance budgets only: start-up, opening, typing, scrolling, search, server (PROFILE=1 / TRACE=1 / SERVER_PROF=1 for profiles)
 npm run package      # release/*.zip + *.tar.gz with installers
 npm run update       # git pull, build, run this OS's installer, launch (also update.cmd / update.sh; replaces the installed copy)
 npm run test:window  # Windows only: opens the app window and drives it (port 4798, temp settings)
@@ -27,6 +28,7 @@ NOTES_APP_CONFIG_DIR=/tmp/c NOTES_APP_DATA_DIR=/tmp/d node dist/server.js   # fr
 - All note writes go through `NoteStore.write` in `server/notes.ts`. It holds the worktree lock shared with sync and does the baseHash conflict check.
 - Lock order is worktree lock, then git queue. Fetch and push must not hold the worktree lock (typing must never wait on the network).
 - Never run `reset --hard`, `clean`, force-push, or anything destructive against a real notes repo. Tests use temp repos only (`tests/helpers.ts` isolates git config).
+- Performance is a feature: `tests/ui/perf.mjs` has budgets (2,000 notes, an 8,000-line note). Run `npm run test:perf` after anything that touches start-up, typing, the note list, search or saving; if a change needs a budget raised, say why in HANDOVER. Heavy or rarely used code loads on demand (dynamic `import()`), never at start-up.
 - Every sync code path needs a test in `tests/sync/` before it's done. Run the UI suite after UI changes and look at the screenshots.
 - The server has no runtime npm dependencies. Keep it that way unless there's a strong reason (say why).
 - Source files import with `.ts` extensions and use only erasable TypeScript syntax (no enums or parameter properties), so Node can run tests directly.

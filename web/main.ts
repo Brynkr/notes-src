@@ -28,6 +28,7 @@ import { HistoryDialog } from "./ui/history.ts";
 import { AppearanceStore } from "./appearance/prefs.ts";
 import { explainGitProblem } from "../shared/gitproblems.ts";
 import { TopBar } from "./ui/appearance.ts";
+import { setSmoothScrolling } from "./ui/scrolling.ts";
 
 // Apply the saved look before anything renders (setup screen included).
 const appearance = new AppearanceStore();
@@ -222,12 +223,13 @@ async function refreshNotes(): Promise<void> {
         void explorer?.refreshOutside();
       }
       rebuildLinkKeys();
-      if (!orderLoaded) {
+      const first = !orderLoaded;
+      if (first) {
         orderLoaded = true;
         void refreshOrder();
-        performance.mark("notes:list-shown");
       }
       sidebar.setNotes(modeNotes());
+      if (first) performance.mark("notes:list-shown"); // after the list is drawn
       grid.notesChanged();
       sidebar.setActivePath(workspace.active.notePath);
       explorer?.setActivePath(workspace.active.notePath);
@@ -473,6 +475,8 @@ const settingsDialog = new SettingsDialog({
   device: {
     performance: () => appearance.value.performance,
     setPerformance: (on) => appearance.set({ performance: on }),
+    smoothScroll: () => appearance.value.smoothScroll,
+    setSmoothScroll: (on) => appearance.set({ smoothScroll: on }),
     openDiagnostics: () => void openDiagnostics(),
   },
 });
@@ -525,7 +529,9 @@ const resizer = h("div", { class: "resizer", role: "separator", "aria-orientatio
 const scrim = h("div", { class: "scrim", onclick: () => setSidebarOpen(false) });
 const topbar = new TopBar(appearance, { goto: () => switcher.show(), ide });
 topbar.el.prepend(sidebarToggle);
+setSmoothScrolling(appearance.value.smoothScroll);
 appearance.onChange((a, changed) => {
+  if (changed.includes("smoothScroll")) setSmoothScrolling(a.smoothScroll);
   if (changed.some((k) => k === "lineNumbers" || k === "activeLine" || k === "spellcheck" || k === "closeBrackets" || k === "minimap" || k === "performance")) {
     grid.applyEditorPrefs(editorPrefs(a));
   }

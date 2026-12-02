@@ -99,6 +99,8 @@ export interface Appearance {
   customMono: string;
   /** Performance mode: drop the heavier extras (see EditorPrefs.performance, [data-perf] in style.css). */
   performance: boolean;
+  /** Smooth (animated) wheel scrolling, the browser's default. Off = each wheel step scrolls at once (web/ui/scrolling.ts). */
+  smoothScroll: boolean;
 }
 
 export const DEFAULTS: Appearance = {
@@ -137,6 +139,7 @@ export const DEFAULTS: Appearance = {
   customFont: "",
   customMono: "",
   performance: false,
+  smoothScroll: true,
 };
 
 export const ZOOM_MIN = 0.7;
@@ -194,6 +197,7 @@ export function validate(raw: unknown): Appearance {
     customFont: cleanFontName(r.customFont),
     customMono: cleanFontName(r.customMono),
     performance: typeof r.performance === "boolean" ? r.performance : d.performance,
+    smoothScroll: typeof r.smoothScroll === "boolean" ? r.smoothScroll : d.smoothScroll,
   };
 }
 

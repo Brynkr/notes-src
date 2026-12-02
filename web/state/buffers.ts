@@ -323,10 +323,14 @@ export class BufferStore {
 
   private stash(): void {
     if (this.stashTimer) return;
+    // Each write copies every unsaved note into localStorage, synchronously. For a
+    // very long note that's a noticeable pause, so wait longer the more there is
+    // (300 ms for normal notes, up to 2 s); Ctrl+S and closing the page write at once.
+    const chars = this.all().reduce((n, b) => n + (b.dirty ? b.doc.length : 0), 0);
     this.stashTimer = setTimeout(() => {
       this.stashTimer = null;
       this.writeStash();
-    }, 300);
+    }, Math.min(2000, 300 + chars / 250));
   }
 
   private writeStash(): boolean {

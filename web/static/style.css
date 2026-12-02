@@ -856,7 +856,7 @@ html[data-hover="strong"] .pane:not(.active):hover .pane-head .icon-btn { opacit
 .app.narrow .appearance-panel { position: fixed; top: 48px; left: 8px; right: 8px; width: auto; max-height: calc(100dvh - 64px); }
 
 /* --- IDE mode: file tree, changes, code panes ---------------------------- */
-.ide-btn[aria-pressed="true"] { background: var(--accent-soft); color: var(--accent); }
+.ide-btn[aria-pressed="true"], .perf-btn[aria-pressed="true"] { background: var(--accent-soft); color: var(--accent); }
 .explorer { flex: 1; min-height: 0; display: flex; flex-direction: column; }
 .explorer[hidden] { display: none; }
 .explorer-tabs { margin-top: 0; }
@@ -976,6 +976,7 @@ html[data-labels="plain"] .dialog-body h3 { text-transform: none; letter-spacing
 html[data-tints="off"] { --accent-soft: var(--panel-2); }
 html[data-tints="off"] .segmented button[aria-pressed="true"] { background: var(--panel-2); color: var(--ink); font-weight: 700; }
 html[data-tints="off"] .ide-btn[aria-pressed="true"],
+html[data-tints="off"] .perf-btn[aria-pressed="true"],
 html[data-tints="off"] .appearance-btn[aria-expanded="true"],
 html[data-tints="off"] .layout-btn.on { color: var(--ink); }
 /* Pill-shaped chips only with round corners. */
@@ -1122,3 +1123,12 @@ html[data-ide="on"] .pane-tabs:not(:empty) { display: flex; overflow-x: auto; ov
 .pane-tab-close { border: 0; background: none; color: var(--faint); font-size: 14px; line-height: 1; padding: 2px 6px; margin-right: 2px; cursor: pointer; border-radius: var(--r-sm); visibility: hidden; }
 .pane-tab.active .pane-tab-close, .pane-tab:hover .pane-tab-close { visibility: visible; }
 .pane-tab-close:hover { color: var(--ink); background: var(--panel-2); }
+
+/* --- Rendering containment (performance) ------------------------------------
+   Typing in a pane must not make the browser re-lay-out or repaint the rest of
+   the window. Panes and the sidebar are laid out and painted on their own, and
+   list rows scrolled out of sight are skipped entirely (a 2,000-note list was
+   21,000 layout objects touched on every keystroke). tests/ui/perf.mjs checks it. */
+.sidebar, .pane { contain: layout paint style; }
+.note-item, .tree-row { content-visibility: auto; contain-intrinsic-size: auto 48px; }
+.tree-row { contain-intrinsic-size: auto 28px; }

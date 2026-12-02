@@ -65,6 +65,8 @@ class Pane {
   notePath: string | null = null;
   private loadSeq = 0;
   private titleFrame = 0;
+  /** What the header shows now (path, title, save state), to skip redundant redraws. */
+  private headerDrawn = "";
   private readonly deps: PaneDeps;
 
   constructor(id: string, deps: PaneDeps) {
@@ -393,6 +395,7 @@ class Pane {
   }
 
   private showEmpty(): void {
+    this.headerDrawn = "";
     this.titleEl.textContent = "No note";
     this.titleEl.removeAttribute("title");
     this.crumbsEl.replaceChildren();
@@ -497,16 +500,22 @@ class Pane {
       this.titleFrame = 0;
       const b = this.buffer;
       if (!b) return;
+      // Runs after every keystroke: only touch the DOM where something really changed,
+      // so typing doesn't make the browser re-lay-out and repaint the header.
+      const note = isNotePath(b.path);
+      const state = b.lastError ? "error" : b.offline && b.dirty ? "offline" : b.saving ? "saving" : b.dirty ? "dirty" : "clean";
+      const title = note ? extractTitle(b.doc.sliceString(0, 4000), b.path) /* the title is near the top: don't copy the whole note per keystroke */ : baseName(b.path);
+      const key = JSON.stringify([b.path, title, state, b.lastError ?? ""]);
+      if (key === this.headerDrawn) return;
+      this.headerDrawn = key;
       this.deleteBtn.hidden = false;
       this.historyBtn.hidden = false;
-      const note = isNotePath(b.path);
-      this.titleEl.textContent = note ? extractTitle(b.doc.sliceString(0, 4000), b.path) /* the title is near the top: don't copy the whole note per keystroke */ : baseName(b.path);
+      this.titleEl.textContent = title;
       this.titleEl.title = b.path;
       if (this.crumbsFor !== b.path) this.renderCrumbs(b.path);
       this.langEl.hidden = note;
       this.imageBtn.hidden = !note;
       this.langEl.textContent = note ? "" : (languageName(b.path) ?? "");
-      const state = b.lastError ? "error" : b.offline && b.dirty ? "offline" : b.saving ? "saving" : b.dirty ? "dirty" : "clean";
       this.dotEl.className = `dirty-dot ${state}`;
       this.dotEl.title = {
         error: `Not saved: ${b.lastError}`,

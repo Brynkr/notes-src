@@ -42,14 +42,14 @@ const fences = new Map<string, LanguageDescription>();
 
 /** For Markdown's code fences: "```py" → a description whose parser loads the first time it's used. */
 export function fenceLanguage(info: string): LanguageDescription | null {
-  const key = ALIASES[info.trim().split(/s+/)[0]?.toLowerCase() ?? ""];
+  const key = ALIASES[info.trim().split(/\s+/)[0]?.toLowerCase() ?? ""];
   if (!key) return null;
   let d = fences.get(key);
   if (!d) {
     d = LanguageDescription.of({
       name: key,
       load: async () => {
-        const s = (await loadParsers()).languageSupportFor(key);
+        const s = await (await loadParsers()).languageSupportFor(key);
         if (!s) throw new Error(`no parser for ${key}`);
         return s;
       },

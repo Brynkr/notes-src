@@ -53,6 +53,7 @@ export const icons = {
   folder: svg('<path d="M2 4.5A1.5 1.5 0 0 1 3.5 3h2.8l1.4 1.5h4.8A1.5 1.5 0 0 1 14 6v5.5a1.5 1.5 0 0 1-1.5 1.5h-9A1.5 1.5 0 0 1 2 11.5z"/>'),
   folderPlus: svg('<path d="M2 4.5A1.5 1.5 0 0 1 3.5 3h2.8l1.4 1.5h4.8A1.5 1.5 0 0 1 14 6v5.5a1.5 1.5 0 0 1-1.5 1.5h-9A1.5 1.5 0 0 1 2 11.5z"/><path d="M8 7v4M6 9h4"/>'),
   folderLink: svg('<path d="M2 4.5A1.5 1.5 0 0 1 3.5 3h2.8l1.4 1.5h4.8A1.5 1.5 0 0 1 14 6v5.5a1.5 1.5 0 0 1-1.5 1.5h-9A1.5 1.5 0 0 1 2 11.5z"/><path d="M7 10.5l3-3M8 7.5h2v2"/>'),
+  bolt: svg('<path d="M9 1.8L3.6 9h4l-1 5.2L12.4 7h-4z"/>'),
   minimap: svg('<rect x="2.5" y="2.5" width="11" height="11" rx="1.5"/><path d="M10 2.5v11M4.5 5.5h3.5M4.5 8h2.5M4.5 10.5h3"/>'),
   image: svg('<rect x="2" y="3" width="12" height="10" rx="1.5"/><circle cx="5.5" cy="6.5" r="1.2"/><path d="M2.5 12l3.5-3.5 2.5 2.5 2-2 3 3"/>'),
   minus: svg('<path d="M3 8h10"/>'),

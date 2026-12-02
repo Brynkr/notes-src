@@ -4,7 +4,7 @@ import path from "node:path";
 import { afterEach, beforeEach, describe, test } from "node:test";
 import { Queue } from "../../server/git.ts";
 import { extractTitle, noteFilename, NoteStore, parseTags, resolveNotePath, sha256, slugify, splitFrontMatter } from "../../server/notes.ts";
-import { SearchIndex, toFtsQuery } from "../../server/search.ts";
+import { quickSnippet, SearchIndex, toFtsQuery } from "../../server/search.ts";
 import { NoteWatcher } from "../../server/watcher.ts";
 import { MARK_END, MARK_START } from "../../shared/types.ts";
 import { tempDir } from "../helpers.ts";
@@ -209,6 +209,33 @@ describe("SearchIndex", () => {
     assert.deepEqual(idx.search("hose"), []);
     assert.deepEqual(idx.search('"; DROP TABLE files; --'), []);
     idx.close();
+  });
+
+  test("a mode filter keeps ranking; long notes get a quick snippet, fast", () => {
+    const idx = new SearchIndex(":memory:");
+    idx.batch(() => {
+      for (let i = 0; i < 300; i++) idx.upsert(`Work/w${i}.md`, `w${i}`, `# W ${i}\n\nmerge branch merge branch\n`);
+      idx.upsert("Home/small.md", "s", "# Small\n\nOne merge here.\n");
+      // A long note full of matches: SQLite's snippet() took over a second on one like this.
+      idx.upsert("Home/long.md", "l", "# Long\n\n" + "words before the merge and the branch, more words after\n".repeat(8000));
+    });
+    const t0 = performance.now();
+    const hits = idx.search("merge bra", (p) => p.startsWith("Home/"));
+    assert.ok(performance.now() - t0 < 300, `search took ${Math.round(performance.now() - t0)} ms`);
+    assert.deepEqual(hits.map((h) => h.path).sort(), ["Home/long.md"]);
+    assert.ok(hits[0].snippet.includes(`${MARK_START}merge${MARK_END}`) && hits[0].snippet.includes(`${MARK_START}branch${MARK_END}`), hits[0].snippet);
+    assert.ok(hits[0].snippet.length < 300);
+    assert.deepEqual(idx.search("one merge", (p) => p.startsWith("Home/")).map((h) => h.path), ["Home/small.md"]);
+    idx.close();
+  });
+
+  test("quickSnippet: whole words, last word as a prefix, marks every match in the window", () => {
+    const body = "x ".repeat(100) + "we Merge the branches; emerge is not a match " + "y ".repeat(100);
+    const s = quickSnippet(body, ["merge", "bran"]);
+    assert.ok(s.startsWith("…") && s.endsWith("…"));
+    assert.ok(s.includes(`${MARK_START}Merge${MARK_END}`) && s.includes(`${MARK_START}branches${MARK_END}`));
+    assert.ok(!s.includes(`e${MARK_START}merge`), "no match inside a word");
+    assert.equal(quickSnippet("no match here", ["zebra"]), "no match here");
   });
 
   test("toFtsQuery never passes FTS syntax through", () => {
