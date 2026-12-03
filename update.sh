@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Install and launch the newest Notes (macOS, Linux, Raspberry Pi):
-#   ./update.sh          pull, build, install, launch
+# Install or update Notes (macOS, Linux, Raspberry Pi): the one way in, first time or any time.
+#   ./update.sh          pull, build, install over any older copy, launch
 # See scripts/update.mjs for what it does and its options.
 
 # Everything is in a function, read in full before it runs: "git pull" may

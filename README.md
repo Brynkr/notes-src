@@ -31,7 +31,7 @@ Create an **empty private repository** on GitHub, e.g. `notes` (<https://github.
 
 ### From the source folder (stays up to date)
 
-Clone this repository, then run one command. It pulls the latest version, builds it, installs it and opens it:
+Clone this repository, then run one command. It's the same command for a first install and for every update: it pulls the latest version, builds it, installs it over whatever version is installed, and opens it:
 
 ```powershell
 .\update.cmd
@@ -43,13 +43,18 @@ Clone this repository, then run one command. It pulls the latest version, builds
 ./update.sh                      # first time on a home server: ./update.sh --server
 ```
 
-The first install puts **Update Notes** on your desktop. Double-click it whenever there's a new version (after a `git pull`, or to pull and install in one go). `npm run update` does the same. It needs Git and Node.js 22.13+.
+The first install puts **Update Notes** on your desktop. Double-click it whenever there's a new version (after a `git pull`, or to pull and install in one go). It needs Git and Node.js 22.13+.
 
-It only fast-forwards: if files in the source folder have been edited, or there's no connection, it says so and installs what's already there. Options: `--no-pull`, `--no-install`; anything else is passed to the installer (e.g. `-NoStartup`).
+There's only one way to install from the source folder, so it can't go wrong by picking the wrong one: `npm run update`, `installer/install.sh`, `installer\install.ps1` and `installer\Install Notes (Windows).cmd` all do exactly what `update.sh` / `update.cmd` do (they never install an old build left in `dist/`). And so an old copy can't replace a newer one:
+
+- It installs **main**, from the main source folder. Run from another branch or a worktree, it stops and says where to run it (`--this-branch` installs that branch anyway).
+- No installer replaces an installed copy that's newer than the one it's installing (an old release package, say). It says what's installed and stops; `--force` (Windows: `-Force`) installs the older one anyway.
+
+It only fast-forwards: if files in the source folder have been edited, or there's no connection, it says so and installs what's already there. Options: `--no-pull`, `--no-install`, `--this-branch`, `--force`; anything else is passed to the installer (e.g. `-NoStartup`).
 
 ### From a release package
 
-Build the package (`npm install && npm run package` → `release/notes-app-<version>.zip`) and extract it on the machine you're installing on.
+Build the package (`npm install && npm run package` → `release/notes-app-<version>.zip`) and extract it on the machine you're installing on. A release package installs its own version, so it can't fetch a newer one; it won't replace a newer installed copy (see above).
 
 ### Windows
 
@@ -197,7 +202,7 @@ node dist/server.js --repo /tmp/test-notes --no-sync --open
 npm run typecheck
 npm test                   # unit + sync scenarios with real git in temp repos
 npm run test:ui            # end-to-end in headless Chrome; screenshots in tests/ui/screenshots
-npm run update             # pull, build, install and launch this checkout
+npm run update             # pull, build, install and launch main (the one way to install from source)
 npm run package            # release/*.zip and *.tar.gz with the installers
 npm run exe                # release/Notes.exe (on Windows) or release/notes: portable single executable
 npm run release            # bump the version, package + exe + test:exe, then commit and tag (run on Windows for Notes.exe)

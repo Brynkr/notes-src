@@ -1,5 +1,5 @@
 @echo off
-rem Install and launch the newest Notes: double-click, or run .\update.cmd
+rem Install or update Notes (the one way in, first time or any time): double-click, or run .\update.cmd
 rem Pulls, builds, installs for this Windows user and opens Notes.
 rem See scripts\update.mjs for what it does and its options.
 rem The block is read in full before it runs: "git pull" may replace this file.

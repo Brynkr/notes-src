@@ -8,20 +8,33 @@
 #   ./install.sh --server --tailscale
 #                              ...and publishes it over HTTPS on your tailnet so
 #                              you can reach it away from home
+#   --force                    install even if the installed copy is newer
 #
+# Run from the source folder, this is ./update.sh: get, build and install the latest.
 # Your notes and settings are never touched by installing or uninstalling.
 
 set -euo pipefail
 
+# From a source checkout there's one way in: the updater pulls and builds first, then
+# runs this again (NOTES_UPDATING set) to install. Installing dist/ as it stands
+# could put an old build in place.
+_up="$(cd "$(dirname "$0")/.." && pwd)"
+if [ -z "${NOTES_UPDATING:-}" ] && [ -f "$_up/scripts/update.mjs" ] && [ -f "$_up/update.sh" ]; then
+  printf '\nThis is the source folder, so this gets, builds and installs the latest Notes (the same as update.sh).\n'
+  exec bash "$_up/update.sh" "$@"
+fi
+
 MODE=desktop
 TAILSCALE=0
 ASSUME_YES=0
+FORCE=0
 for arg in "$@"; do
   case "$arg" in
     --server) MODE=server ;;
     --tailscale) TAILSCALE=1 ;;
     -y|--yes) ASSUME_YES=1 ;;
-    -h|--help) sed -n '2,13p' "$0"; exit 0 ;;
+    --force) FORCE=1 ;;
+    -h|--help) sed -n '2,15p' "$0"; exit 0 ;;
     *) echo "Unknown option: $arg" >&2; exit 2 ;;
   esac
 done
@@ -118,6 +131,33 @@ if ! command -v git >/dev/null 2>&1; then
   die "git is needed. Install it (e.g. sudo apt install git) and run this again."
 fi
 say "git:     $(command -v git)"
+
+# --- Never replace a newer copy with an older one ---------------------------------------
+
+# Each build says what it is in build.json: version, then commits since that release.
+# (Copies from before build.json existed have none, and are replaced.)
+if [ "$FORCE" = 0 ] && [ -f "$PREFIX/build.json" ] && [ -f "$SRC/build.json" ]; then
+  # Prints "older <installed> <this>" when this build is older than the installed one.
+  OLDER="$("$NODE" -e '
+    const fs = require("fs");
+    const read = (f) => { try { return JSON.parse(fs.readFileSync(f, "utf8")); } catch { return null; } };
+    const [have, next] = [read(process.argv[1]), read(process.argv[2])];
+    if (!have || !next) process.exit(0);
+    const key = (b) => [...String(b.version).split(".").map(Number), Number(b.ahead) || 0];
+    const label = (b) => `${b.version}${b.ahead ? "+" + b.ahead : ""}${b.commit && b.commit !== "unknown" ? " " + b.commit : ""}`;
+    const [a, b] = [key(have), key(next)];
+    for (let i = 0; i < Math.max(a.length, b.length); i++) {
+      const d = (b[i] || 0) - (a[i] || 0);
+      if (d > 0) process.exit(0);
+      if (d < 0) { console.log(`older\t${label(have)}\t${label(next)}`); process.exit(0); }
+    }' "$PREFIX/build.json" "$SRC/build.json" 2>/dev/null || true)"
+  if [ -n "$OLDER" ]; then
+    IFS=$'\t' read -r _ HAVE NEXT <<<"$OLDER"
+    die "Notes $HAVE is installed, which is newer than this one ($NEXT), so nothing was changed.
+  To get the latest, run update.sh in your Notes source folder (or use the newest release).
+  To install this older one anyway, run this again with --force."
+  fi
+fi
 
 # --- Copy the app (stopping a running copy first; it syncs before exiting) ---------
 
@@ -328,6 +368,9 @@ EOF
     systemctl --user daemon-reload
     systemctl --user enable --now notes-app.service >/dev/null 2>&1 || systemctl --user restart notes-app.service
     systemctl --user restart notes-app.service
+    # An older install (from a session without systemd) may have left a login entry that
+    # would start a second copy next to the service.
+    rm -f "${XDG_CONFIG_HOME:-$HOME/.config}/autostart/notes-app.desktop"
     say "Notes runs as a systemd user service (journalctl --user -u notes-app)."
     if [ "$MODE" = server ] && ! loginctl show-user "$USER" -p Linger 2>/dev/null | grep -q yes; then
       say "Keeping it running after you log out, and starting at boot (needs sudo once):"

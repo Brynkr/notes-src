@@ -8,9 +8,13 @@ import { buildWindow } from "./build-window.mjs";
 import { buildInfo } from "./buildinfo.mjs";
 
 const watch = process.argv.includes("--watch");
-const define = { __BUILD__: JSON.stringify(buildInfo()) };
+const info = buildInfo();
+const define = { __BUILD__: JSON.stringify(info) };
 fs.rmSync("dist", { recursive: true, force: true });
 fs.mkdirSync("dist/web", { recursive: true });
+// Which build this is, for the installers: they won't replace a newer installed copy with an older one.
+const { version } = JSON.parse(fs.readFileSync("package.json", "utf8"));
+fs.writeFileSync("dist/build.json", JSON.stringify({ version, ...info }) + "\n");
 fs.cpSync("web/static", "dist/web", { recursive: true });
 // xterm.js's stylesheet, loaded with the terminal panel.
 fs.copyFileSync("node_modules/@xterm/xterm/css/xterm.css", "dist/web/xterm.css");

@@ -1,7 +1,10 @@
 # Notes installer for Windows (per user, no admin rights needed).
 #
 #   Double-click "Install Notes (Windows).cmd", or run:
-#   powershell -ExecutionPolicy Bypass -File installer\install.ps1 [-NoStartup] [-NoLaunch] [-Yes]
+#   powershell -ExecutionPolicy Bypass -File installer\install.ps1 [-NoStartup] [-NoLaunch] [-Yes] [-Force]
+#
+# Run from the source folder, this is update.cmd: get, build and install the latest.
+# -Force installs even if the installed copy is newer.
 #
 # Installs to %LOCALAPPDATA%\Programs\notes-app, adds a Start menu entry,
 # starts the notes server at login (unless -NoStartup), and registers an
@@ -10,7 +13,8 @@
 param(
   [switch]$NoStartup,
   [switch]$NoLaunch,
-  [switch]$Yes
+  [switch]$Yes,
+  [switch]$Force
 )
 
 $ErrorActionPreference = 'Stop'
@@ -62,7 +66,8 @@ function Winget-Install($id, $what) {
 Write-Host ''
 Write-Host 'Installing Notes' -ForegroundColor Cyan
 
-if (-not (Test-Path (Join-Path $Source 'server.js'))) {
+# (From the source folder, unbuilt is fine: it's handed to the updater below, which builds.)
+if (-not (Test-Path (Join-Path $Source 'server.js')) -and -not ($FromSource -and -not $env:NOTES_UPDATING)) {
   if ($FromSource) { throw "This is the source folder and the app isn't built yet. Run .\update.cmd in $(Split-Path -Parent $Here) instead: it builds, then installs." }
   throw "Can't find the app files next to the installer ($Source). Extract the whole zip first."
 }
@@ -75,6 +80,43 @@ if (-not (Get-Command git -ErrorAction SilentlyContinue)) { throw 'git is still 
 $Node = (Get-Command node).Source
 Say "Node.js: $Node ($(& $Node --version))"
 Say "git:     $((Get-Command git).Source)"
+
+# From a source checkout there's one way in: the updater pulls and builds first, then
+# runs this again (NOTES_UPDATING set) to install. Installing dist\ as it stands could
+# put an old build in place.
+$Up = Split-Path -Parent $Here
+if (-not $env:NOTES_UPDATING -and (Test-Path (Join-Path $Up 'scripts\update.mjs'))) {
+  Say 'This is the source folder, so this gets, builds and installs the latest Notes (the same as update.cmd).'
+  $pass = @()
+  if ($NoStartup) { $pass += '-NoStartup' }
+  if ($NoLaunch) { $pass += '-NoLaunch' }
+  if ($Force) { $pass += '--force' }
+  & $Node (Join-Path $Up 'scripts\update.mjs') @pass
+  exit $LASTEXITCODE
+}
+
+# Never replace a newer copy with an older one. Each build says what it is in
+# build.json: version, then commits since that release. (Copies from before
+# build.json existed have none, and are replaced.)
+$HaveFile = Join-Path $Dest 'build.json'
+$NextFile = Join-Path $Source 'build.json'
+if (-not $Force -and (Test-Path $HaveFile) -and (Test-Path $NextFile)) {
+  try {
+    $have = Get-Content -Raw $HaveFile | ConvertFrom-Json
+    $next = Get-Content -Raw $NextFile | ConvertFrom-Json
+    function Build-Key($b) { @(([string]$b.version).Split('.') | ForEach-Object { [int]$_ }) + @([int]$b.ahead) }
+    function Build-Label($b) { $l = [string]$b.version; if ([int]$b.ahead) { $l += "+$($b.ahead)" }; if ($b.commit -and $b.commit -ne 'unknown') { $l += " $($b.commit)" }; $l }
+    $a = Build-Key $have; $b = Build-Key $next; $older = $false
+    for ($i = 0; $i -lt [Math]::Max($a.Count, $b.Count); $i++) {
+      $d = [int]$b[$i] - [int]$a[$i]
+      if ($d -gt 0) { break }
+      if ($d -lt 0) { $older = $true; break }
+    }
+  } catch { $older = $false }
+  if ($older) {
+    throw "Notes $(Build-Label $have) is installed, which is newer than this one ($(Build-Label $next)), so nothing was changed. To get the latest, run update.cmd in your Notes source folder (or use the newest release). To install this older one anyway, run this again with -Force."
+  }
+}
 
 # 2. Stop a running copy (it syncs first), then copy the app
 if (Test-Path (Join-Path $Dest 'server.js')) {

@@ -1,4 +1,5 @@
-// Install and launch the newest Notes from this source folder:
+// Install and launch the newest Notes from this source folder. This is the one way
+// in: the installers, run from the source folder, hand over to it.
 //
 //   Windows:        double-click "Update Notes" on the desktop, or  .\update.cmd
 //   macOS / Linux:  double-click "Update Notes", or  ./update.sh
@@ -9,8 +10,13 @@
 // 3. build
 // 4. run this OS's installer, which stops the old copy, installs and launches
 //
+// It installs main, from the main checkout. From another branch or a worktree it
+// stops and says where to run it, so a side branch can't replace the installed copy.
+//
 // --no-pull      build what's here
 // --no-install   stop after building
+// --this-branch  install this branch or worktree anyway
+// --force        install even if the installed copy is newer (the installer refuses otherwise)
 // Anything else goes to the installer (e.g. --server, -NoStartup, -NoLaunch).
 
 import { spawnSync } from "node:child_process";
@@ -25,8 +31,11 @@ const root = path.dirname(path.dirname(script));
 const args = process.argv.slice(2);
 const noPull = args.includes("--no-pull");
 const noInstall = args.includes("--no-install");
-const passOn = args.filter((a) => a !== "--no-pull" && a !== "--no-install");
+const thisBranch = args.includes("--this-branch");
 const windows = process.platform === "win32";
+const passOn = args
+  .filter((a) => !["--no-pull", "--no-install", "--this-branch"].includes(a))
+  .map((a) => (windows && a === "--force" ? "-Force" : a));
 
 const say = (msg) => console.log(`  ${msg}`);
 const step = (msg) => console.log(`\n${msg}`);
@@ -52,6 +61,23 @@ function run(file, a, what, options = {}) {
 const git = (...a) => spawnSync("git", a, { cwd: root, env, encoding: "utf8" });
 
 // --- 1. newest source ----------------------------------------------------------
+
+// Only main, from the main checkout, unless asked: an old branch or worktree would
+// otherwise quietly replace a newer installed copy.
+if (!thisBranch && !noInstall && git("rev-parse", "--show-toplevel").status === 0) {
+  const branch = git("rev-parse", "--abbrev-ref", "HEAD").stdout.trim();
+  const gitDir = path.resolve(root, git("rev-parse", "--git-dir").stdout.trim());
+  const commonDir = path.resolve(root, git("rev-parse", "--git-common-dir").stdout.trim());
+  const mainCheckout = path.dirname(commonDir);
+  const updater = path.join(mainCheckout, windows ? "update.cmd" : "update.sh");
+  if (gitDir !== commonDir)
+    fail(`This is a worktree (on ${branch}), not the main source folder. Notes installs from main:
+  ${updater}
+Or add --this-branch to install this one anyway.`);
+  if (branch !== "main")
+    fail(`This folder is on "${branch}", not main. Notes installs main: switch back (git switch main), then run this again.
+Or add --this-branch to install "${branch}" anyway.`);
+}
 
 let notUpdated = "";
 if (!noPull) {

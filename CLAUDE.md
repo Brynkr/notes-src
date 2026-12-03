@@ -14,7 +14,7 @@ npm test             # node:test, runs .ts directly; real git against temp repos
 npm run test:ui      # builds, then headless Chrome end-to-end: smoke, features, offline, appearance, ide, extras, perf (set CHROME=... if not found)
 npm run test:perf    # performance budgets only: start-up, opening, typing, scrolling, search, server (PROFILE=1 / TRACE=1 / SERVER_PROF=1 for profiles)
 npm run package      # release/*.zip + *.tar.gz with installers
-npm run update       # git pull, build, run this OS's installer, launch (also update.cmd / update.sh; replaces the installed copy)
+npm run update       # THE way to install/update from source (update.cmd / update.sh; installers run from source hand over to it): git pull, build, install main, launch
 npm run test:window  # Windows only: opens the app window and drives it (port 4798, temp settings)
 npm run exe          # portable single executable: release/Notes.exe on Windows, release/notes elsewhere
 npm run test:exe     # smoke-test that executable (launch, setup, note, sync, stop)
