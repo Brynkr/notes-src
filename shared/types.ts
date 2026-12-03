@@ -142,6 +142,8 @@ export interface AppInfo {
   terminal: boolean;
   /** The music player can be used (desktop only, like the terminal). */
   music: boolean;
+  /** The music keys can work system-wide, in other programs too (Windows, with notes-hotkeys.exe built). */
+  globalKeys?: boolean;
   /** Jama Connect address for linking Jama IDs; "" when not set. */
   jamaUrl: string;
   /** Hover previews can be shown: the address, an API client ID and its secret are all set. */
@@ -225,7 +227,9 @@ export type ServerEvent =
   /** Settings changed the notes folder or sync setup: reload the page. */
   | { type: "reconfigured" }
   /** The music library changed (scan progress or finished, another folder): GET /api/music again. */
-  | { type: "music-changed"; version: number };
+  | { type: "music-changed"; version: number }
+  /** A system-wide music key was pressed (sent only to the window that gets them; see POST /api/music/keys). */
+  | { type: "music-key"; command: string };
 
 export const MARK_START = "\u0001";
 export const MARK_END = "\u0002";

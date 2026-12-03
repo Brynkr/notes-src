@@ -1,5 +1,5 @@
 // Builds the Windows app window into dist/window/: Notes.exe, the three
-// WebView2 files it needs and notes-pty.exe (the terminal's helper). Uses the C# compiler that is part of Windows, and
+// WebView2 files it needs, notes-pty.exe (the terminal's helper) and notes-hotkeys.exe (the music keys' system-wide helper). Uses the C# compiler that is part of Windows, and
 // Microsoft's WebView2 SDK package (pinned and checksummed), taken from the
 // NuGet cache if it's there, otherwise downloaded once into node_modules/.cache.
 import { execFileSync } from "node:child_process";
@@ -78,6 +78,12 @@ export async function buildWindow(out = path.join("dist", "window")) {
     execFileSync(
       csc,
       ["/nologo", "/target:exe", "/platform:x64", "/optimize+", `/out:${path.join(out, "notes-pty.exe")}`, "/r:System.dll", path.join("desktop", "windows", "NotesPty.cs"), info],
+      { stdio: "inherit" },
+    );
+    // The music player's system-wide keys (no window; a winexe so no console flashes up).
+    execFileSync(
+      csc,
+      ["/nologo", "/target:winexe", "/platform:x64", "/optimize+", `/out:${path.join(out, "notes-hotkeys.exe")}`, "/r:System.dll", path.join("desktop", "windows", "NotesHotkeys.cs"), info],
       { stdio: "inherit" },
     );
   } finally {

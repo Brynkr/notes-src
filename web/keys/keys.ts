@@ -199,6 +199,15 @@ let suspended = false;
 /** Stop dispatching (while Settings records a new shortcut). */
 export function suspendKeys(on: boolean): void {
   suspended = on;
+  for (const f of suspendListeners) f(on);
+}
+const suspendListeners = new Set<(on: boolean) => void>();
+/** Told when Settings starts or stops recording a shortcut (system-wide keys step aside meanwhile). */
+export function onSuspend(f: (on: boolean) => void): void {
+  suspendListeners.add(f);
+}
+export function keysSuspended(): boolean {
+  return suspended;
 }
 
 export function installKeys(ctx: KeyContext): void {

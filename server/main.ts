@@ -30,6 +30,7 @@ import { NotesRuntime } from "./runtime.ts";
 import { OutsideFolders } from "./folders.ts";
 import { Terminals } from "./terminal.ts";
 import { MusicLibrary } from "./music.ts";
+import { GlobalKeys } from "./hotkeys.ts";
 import { JAMA_SECRET_KEY, JamaClient } from "./jama.ts";
 import { MemorySecrets, systemSecrets } from "./secrets.ts";
 import { isSea, seaAsset } from "./sea.ts";
@@ -184,6 +185,7 @@ async function serve(cli: Cli, initialFileCfg: Partial<Config>): Promise<void> {
       local: !exposed(),
       terminal: !exposed(),
       music: !exposed(),
+      globalKeys: !exposed() && globalKeys.available,
       jamaUrl: cfg.jamaUrl ?? "",
       // Still being read from the credential store (undefined) counts as set: a missing one shows in the card.
       jamaPreview: Boolean(cfg.jamaUrl && cfg.jamaClientId && cfg.jamaSecretUrl === cfg.jamaUrl && jamaSecret !== null),
@@ -387,11 +389,22 @@ async function serve(cli: Cli, initialFileCfg: Partial<Config>): Promise<void> {
 
   // The music player's library (desktop only too). Tags are cached in the data folder.
   const music = new MusicLibrary({ cacheFile: path.join(dataDir(), "music-library.json"), onChange: (version) => app.broadcast({ type: "music-changed", version }) });
+  // Its keys system-wide (Windows): the helper is built beside the window exe, like the terminal's.
+  // NOTES_HOTKEYS_HELPER (tests): "off", or a .mjs stand-in run with this Node, so a test
+  // run never takes F8 and friends from the rest of the PC.
+  const hotkeysEnv = process.env.NOTES_HOTKEYS_HELPER;
+  const hotkeysHelper = hotkeysEnv === "off" ? null : hotkeysEnv ? hotkeysEnv : process.platform === "win32" ? path.join(SEA ? dataDir() : APP_DIR, "window", "notes-hotkeys.exe") : null;
+  const globalKeys = new GlobalKeys({
+    helper: hotkeysHelper && fs.existsSync(hotkeysHelper) ? hotkeysHelper : null,
+    send: (client, command) => app.sendTo(client, { type: "music-key", command }),
+    spawnHelper: hotkeysHelper?.endsWith(".mjs") ? (file) => spawn(process.execPath, [file], { stdio: ["pipe", "pipe", "ignore"], windowsHide: true }) : undefined,
+  });
 
   const app = createApp({
     controlToken,
     terminals: () => (exposed() ? null : terminals),
     music: () => (exposed() ? null : music),
+    globalKeys: () => (exposed() ? null : globalKeys),
     jama: () => jama,
     jamaUrl: () => cfg.jamaUrl ?? "",
     starting: () => starting,
@@ -450,6 +463,7 @@ async function serve(cli: Cli, initialFileCfg: Partial<Config>): Promise<void> {
     app.closeClients();
     outside.stopAll();
     terminals.stopAll();
+    globalKeys.stop();
     await switching;
     await runtime?.stop(10_000);
     fs.rmSync(tokenFile, { force: true });

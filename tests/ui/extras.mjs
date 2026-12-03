@@ -24,6 +24,10 @@ const env = {
   NOTES_APP_DATA_DIR: path.join(root, "d"),
   // Secrets in memory, not this PC's credential store.
   NOTES_APP_SECRETS: "memory",
+  // System-wide music keys through a stand-in: the run never takes F8 and friends from the PC.
+  NOTES_HOTKEYS_HELPER: path.resolve("tests/ui/fake-hotkeys.mjs"),
+  FAKE_HOTKEYS_LOG: path.join(root, "hotkeys.log"),
+  FAKE_HOTKEYS_FIRE: path.join(root, "hotkeys.fire"),
 };
 const fakeJama = await startFakeJama();
 fs.writeFileSync(env.GIT_CONFIG_GLOBAL, "[user]\n\tname = T\n\temail = t@example.com\n[init]\n\tdefaultBranch = main\n");
@@ -593,6 +597,24 @@ try {
     await page.keyboard.press("F9");
     await page.keyboard.up("Control");
     await waitFor(async () => (await vol()) === v0, "Ctrl+F9: louder");
+
+    // System-wide keys (on by default): the page gave the server its keys; a press made
+    // in another program reaches the player; the Appearance tickbox turns them off and on.
+    const hotkeysLog = () => (fs.existsSync(env.FAKE_HOTKEYS_LOG) ? fs.readFileSync(env.FAKE_HOTKEYS_LOG, "utf8").trim().split(/\r?\n/) : []);
+    await waitFor(() => hotkeysLog().includes("keys 1:0:119,2:0:120,3:0:118,4:2:118:r,5:2:120:r"), "F8, F9, F7, Ctrl+F7, Ctrl+F9 taken system-wide");
+    const before = await playing();
+    fs.writeFileSync(env.FAKE_HOTKEYS_FIRE, "1"); // F8, pressed elsewhere
+    await waitFor(async () => (await playing()) !== before, "a system-wide F8 plays or pauses");
+    await page.click(".appearance-btn");
+    const globalBox = await page.waitForSelector("xpath/.//label[contains(., 'Music keys work in other programs too')]/input");
+    assert.equal(await globalBox.evaluate((e) => e.checked), true, "on by default");
+    await (await page.$("xpath/.//label[contains(., 'Music keys work in other programs too')]")).scrollIntoView();
+    await shot("45-music-global-keys");
+    await globalBox.click();
+    await waitFor(() => hotkeysLog().at(-1) === "stopped", "off: the keys are let go");
+    await (await page.waitForSelector("xpath/.//label[contains(., 'Music keys work in other programs too')]/input")).click();
+    await waitFor(() => hotkeysLog().at(-1)?.startsWith("keys 1:0:119"), "on again");
+    await page.keyboard.press("Escape");
 
     // A volume slider in the sidebar and status bar layouts too.
     for (const bar of ["sidebar", "statusbar"]) {

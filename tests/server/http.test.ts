@@ -15,6 +15,7 @@ import { SearchIndex } from "../../server/search.ts";
 import type { SyncStatusDto } from "../../shared/types.ts";
 import { Terminals } from "../../server/terminal.ts";
 import { MusicLibrary } from "../../server/music.ts";
+import type { GlobalKeys } from "../../server/hotkeys.ts";
 import { PNG, wav } from "../musicfiles.ts";
 import { tempDir } from "../helpers.ts";
 import { JamaClient } from "../../server/jama.ts";
@@ -23,7 +24,7 @@ import { CLIENT_ID, CLIENT_SECRET, startFakeJama } from "../fakejama.mjs";
 
 const status: SyncStatusDto = { state: "synced", lastSyncMs: 0, lastAttemptMs: 0, message: null, conflicts: [], ahead: 0, skipped: [] };
 
-async function start(passwordHash?: string, opts: { allowedHosts?: string[]; noRuntime?: boolean; onShutdown?: () => void; outside?: OutsideFolders | null; starting?: () => boolean; terminals?: Terminals | null; music?: MusicLibrary | null; jama?: JamaClient; jamaUrl?: string } = {}) {
+async function start(passwordHash?: string, opts: { allowedHosts?: string[]; noRuntime?: boolean; onShutdown?: () => void; outside?: OutsideFolders | null; starting?: () => boolean; terminals?: Terminals | null; music?: MusicLibrary | null; jama?: JamaClient; jamaUrl?: string; globalKeys?: GlobalKeys | null } = {}) {
   const dir = await tempDir("notes-http-");
   const store = new NoteStore({ root: dir, worktreeLock: new Queue(), machineName: "t" });
   const saved: string[][] = [];
@@ -64,6 +65,7 @@ async function start(passwordHash?: string, opts: { allowedHosts?: string[]; noR
     outside: () => opts.outside ?? null,
     terminals: () => opts.terminals ?? null,
     music: () => opts.music ?? null,
+    globalKeys: () => opts.globalKeys ?? null,
     jama: () => opts.jama ?? null,
     jamaUrl: () => opts.jamaUrl ?? "",
     starting: opts.starting,
@@ -74,6 +76,7 @@ async function start(passwordHash?: string, opts: { allowedHosts?: string[]; noR
     dir,
     base,
     saved,
+    app,
     close: () => new Promise<void>((r) => app.server.close(() => r())),
   };
 }
@@ -611,6 +614,74 @@ describe("HTTP API: music", () => {
     } finally {
       await s.close();
       fs.rmSync(s.dir, { recursive: true, force: true });
+    }
+  });
+
+  test("system-wide keys: a window claims them (music commands only); a key press goes to that window alone; closing it releases them", async () => {
+    const claims: unknown[][] = [];
+    const released: string[] = [];
+    const gk = {
+      available: true,
+      claim: async (...args: unknown[]) => {
+        claims.push(args);
+        return { active: true, taken: ["musicNext"], unsupported: [] };
+      },
+      release: (c: string) => void released.push(c),
+    } as unknown as GlobalKeys;
+    const cache = path.join(os.tmpdir(), `notes-music-keys-${process.pid}.json`);
+    const s = await start(undefined, { music: new MusicLibrary({ cacheFile: cache }), globalKeys: gk });
+    const H = { "Content-Type": "application/json", "X-Notes-App": "1" };
+    const post = (body: unknown) => fetch(`${s.base}/api/music/keys`, { method: "POST", headers: H, body: JSON.stringify(body) });
+    // Two windows listening; only one will get the key.
+    const listen = (client: string) => {
+      const got: string[] = [];
+      const req = http.get({ host: "127.0.0.1", port: new URL(s.base).port, path: `/api/events?client=${client}` }, (res) => {
+        res.setEncoding("utf8").on("data", (c: string) => {
+          for (const line of c.split("\n")) if (line.startsWith("data: ")) got.push(JSON.parse(line.slice(6)).type);
+        });
+      });
+      return { got, req };
+    };
+    const a = listen("window-aaaa");
+    const b = listen("window-bbbb");
+    try {
+      assert.equal((await post({ keys: {} })).status, 400, "needs a window id");
+      const r = await (await post({ client: "window-aaaa", keys: { musicPlay: "F8", musicNext: "F9", zoomIn: "F2" }, playing: true, used: true })).json();
+      assert.deepEqual(r, { available: true, active: true, taken: ["musicNext"], unsupported: [] });
+      assert.deepEqual(claims[0], ["window-aaaa", { musicPlay: "F8", musicNext: "F9" }, true, true], "other commands are dropped");
+      await new Promise((r) => setTimeout(r, 100));
+      assert.equal(s.app.sendTo("window-aaaa", { type: "music-key", command: "musicPlay" }), true);
+      assert.equal(s.app.sendTo("window-nobody", { type: "music-key", command: "musicPlay" }), false);
+      await new Promise((r) => setTimeout(r, 100));
+      assert.ok(a.got.includes("music-key"));
+      assert.ok(!b.got.includes("music-key"), "the other window doesn't get it");
+      a.req.destroy();
+      await new Promise((r) => setTimeout(r, 200));
+      assert.deepEqual(released, ["window-aaaa"]);
+    } finally {
+      a.req.destroy();
+      b.req.destroy();
+      await s.close();
+      fs.rmSync(s.dir, { recursive: true, force: true });
+      fs.rmSync(cache, { force: true });
+    }
+  });
+
+  test("system-wide keys: not available without the helper; refused over the network", async () => {
+    const H = { "Content-Type": "application/json", "X-Notes-App": "1" };
+    const cache = path.join(os.tmpdir(), `notes-music-keys2-${process.pid}.json`);
+    const s = await start(undefined, { music: new MusicLibrary({ cacheFile: cache }) });
+    const n = await start(undefined, { music: null });
+    try {
+      const r = await (await fetch(`${s.base}/api/music/keys`, { method: "POST", headers: H, body: JSON.stringify({ client: "window-aaaa", keys: { musicPlay: "F8" } }) })).json();
+      assert.equal(r.available, false);
+      assert.equal((await fetch(`${n.base}/api/music/keys`, { method: "POST", headers: H, body: JSON.stringify({ client: "window-aaaa", keys: {} }) })).status, 403);
+    } finally {
+      await s.close();
+      await n.close();
+      fs.rmSync(s.dir, { recursive: true, force: true });
+      fs.rmSync(n.dir, { recursive: true, force: true });
+      fs.rmSync(cache, { force: true });
     }
   });
 

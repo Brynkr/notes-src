@@ -73,6 +73,9 @@ export const api = {
   closeTerminal: (id: string) => call<{ ok: true }>("DELETE", `/api/terminal?id=${q(id)}`),
   music: () => call<MusicLibraryDto>("GET", "/api/music"),
   musicRescan: () => call<MusicLibraryDto>("POST", "/api/music/rescan"),
+  /** This window's music keys, system-wide (empty = none); see POST /api/music/keys. */
+  musicKeys: (client: string, keys: Record<string, string>, playing: boolean, used: boolean) =>
+    call<{ available: boolean; active: boolean; taken: string[]; unsupported: string[] }>("POST", "/api/music/keys", { client, keys, playing, used }),
   jamaItem: (id: string) => call<JamaItemDto>("GET", `/api/jama/item?id=${q(id)}`),
   jamaTest: (body: { url?: string; clientId?: string; secret?: string }) => call<{ message: string }>("POST", "/api/jama/test", body),
   info: () => call<AppInfo>("GET", "/api/info"),
@@ -137,9 +140,12 @@ export const api = {
   setup: (req: SetupRequest) => call<{ message: string }>("POST", "/api/setup", req),
 };
 
+/** This page's id for the server (events meant for one window: the system-wide music keys). */
+export const WINDOW_ID = typeof crypto.randomUUID === "function" ? crypto.randomUUID() : `w${Date.now().toString(36)}${Math.random().toString(36).slice(2, 10)}`;
+
 /** Subscribe to server events. EventSource reconnects by itself. */
 export function subscribe(onEvent: (ev: ServerEvent) => void, onConnection: (connected: boolean) => void): () => void {
-  const es = new EventSource("/api/events");
+  const es = new EventSource(`/api/events?client=${WINDOW_ID}`);
   es.onopen = () => onConnection(true);
   es.onerror = () => onConnection(false);
   es.onmessage = (m) => {

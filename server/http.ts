@@ -44,6 +44,7 @@ import type { SearchIndex } from "./search.ts";
 import { SettingsError } from "./settings.ts";
 import { terminalCwd, type Terminals } from "./terminal.ts";
 import { audioType, type MusicLibrary } from "./music.ts";
+import { MUSIC_KEY_COMMANDS, type GlobalKeys } from "./hotkeys.ts";
 import { JamaError, type JamaClient } from "./jama.ts";
 import { validateJamaUrl } from "./settings.ts";
 import { acceptWebSocket } from "./ws.ts";
@@ -83,6 +84,8 @@ export interface AppContext {
   terminals?(): Terminals | null;
   /** The music library, or null when other machines can reach this server. */
   music?(): MusicLibrary | null;
+  /** System-wide music keys (Windows desktop only); null elsewhere. */
+  globalKeys?(): GlobalKeys | null;
   /** Jama lookups for hover previews. */
   jama?(): JamaClient | null;
   /** The saved Jama address (so a test against another address can't be sent the saved secret). */
@@ -136,6 +139,16 @@ export function createApp(ctx: AppContext) {
   function broadcast(ev: ServerEvent): void {
     const data = `data: ${JSON.stringify(ev)}\n\n`;
     for (const res of clients) res.write(data);
+  }
+
+  /** Event streams by the window id a page sends (?client=), for events meant for one window. */
+  const byClient = new Map<string, http.ServerResponse>();
+  /** An event for one window; false if it isn't connected. */
+  function sendTo(client: string, ev: ServerEvent): boolean {
+    const res = byClient.get(client);
+    if (!res || res.writableEnded || res.destroyed) return false;
+    res.write(`data: ${JSON.stringify(ev)}\n\n`);
+    return true;
   }
 
   // --- slow down password guessing ------------------------------------------
@@ -485,6 +498,21 @@ export function createApp(ctx: AppContext) {
         res.writeHead(200, { "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-cache", ETag: etag });
         res.end(body);
         return;
+      }
+      case "POST /api/music/keys": {
+        // A window's music keys, made system-wide (Windows). Empty keys = this window wants none.
+        music();
+        const body = await readJson<{ client?: unknown; keys?: unknown; playing?: unknown; used?: unknown }>(req);
+        if (typeof body.client !== "string" || !/^[\w-]{8,64}$/.test(body.client)) throw new HttpError(400, "client is required");
+        const keys: Record<string, string> = {};
+        if (body.keys && typeof body.keys === "object") {
+          for (const [command, stroke] of Object.entries(body.keys as Record<string, unknown>)) {
+            if ((MUSIC_KEY_COMMANDS as readonly string[]).includes(command) && typeof stroke === "string" && stroke.length < 40) keys[command] = stroke;
+          }
+        }
+        const gk = ctx.globalKeys?.();
+        if (!gk?.available) return send(res, 200, { available: false, active: false, taken: [], unsupported: [] });
+        return send(res, 200, { available: true, ...(await gk.claim(body.client, keys, body.playing === true, body.used === true)) });
       }
       case "POST /api/music/rescan": {
         const m = music();
@@ -867,10 +895,18 @@ export function createApp(ctx: AppContext) {
         const r = ctx.runtime();
         if (r) res.write(`data: ${JSON.stringify({ type: "status", status: r.status() } satisfies ServerEvent)}\n\n`);
         clients.add(res);
+        // A page names its window (a random id per page load) so a music key can go to just one window.
+        const client = url.searchParams.get("client");
+        const named = client && /^[\w-]{8,64}$/.test(client) ? client : null;
+        if (named) byClient.set(named, res);
         const ping = setInterval(() => res.write(": ping\n\n"), 25_000);
         req.on("close", () => {
           clearInterval(ping);
           clients.delete(res);
+          if (named && byClient.get(named) === res) {
+            byClient.delete(named);
+            ctx.globalKeys?.()?.release(named);
+          }
         });
         return;
       }
@@ -1013,6 +1049,7 @@ export function createApp(ctx: AppContext) {
   return {
     server,
     broadcast,
+    sendTo,
     closeClients() {
       for (const res of clients) res.end();
       clients.clear();

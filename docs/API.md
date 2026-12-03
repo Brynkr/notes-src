@@ -33,7 +33,7 @@ Raspberry Pi (web UI + API) ──────git───┘
 
 | Method and path | Body / query | Returns |
 | --- | --- | --- |
-| `GET /api/info` | | `{ machineName, repoPath, notesDir, remote, branch, version, build, local, jamaUrl, jamaPreview, terminal, music }` (`jamaUrl` is the Jama address from Settings, `""` when not set; `jamaPreview` says an API client is set up for hover previews; `terminal` and `music` say whether those desktop-only features can be used) |
+| `GET /api/info` | | `{ machineName, repoPath, notesDir, remote, branch, version, build, local, jamaUrl, jamaPreview, terminal, music, globalKeys }` (`jamaUrl` is the Jama address from Settings, `""` when not set; `jamaPreview` says an API client is set up for hover previews; `terminal` and `music` say whether those desktop-only features can be used; `globalKeys` whether the music keys can be made system-wide here: Windows, with `notes-hotkeys.exe` built) |
 | `GET /api/status` | | sync status (see below) |
 | `GET /api/notes[?mode=home\|work]` | | `NoteMeta[]`, newest first; optionally only one mode |
 | `GET /api/note?path=P` | | `{ path, text, hash }` (`path` is where the note is now; see Home and Work) |
@@ -83,6 +83,7 @@ Raspberry Pi (web UI + API) ──────git───┘
 | `GET /api/jama/item?id=ID` | | `{ id, jamaId, documentKey, globalId, name, type, project, description, modified, url }`: a Jama item for a hover preview, looked up through Jama's REST API (see below); `404` if Jama has no such item, `409` if no API client is set up, `502` if Jama refuses or can't be reached |
 | `POST /api/jama/test` | `{ url?, clientId?, secret? }` | `{ message }`: checks the address and API client (unsaved values override the saved ones) |
 | `GET /api/music` | | `{ folders, folder, version, scanning, error, tracks: [{ id, root, path, title, artist, album, albumArtist, track, disc, year, genre, duration, cover, folder }] }`: the music player's library (desktop only, see below). `ETag` is `"music-<version>"`; `If-None-Match` with it gets `304` |
+| `POST /api/music/keys` | `{ client, keys: { musicPlay: "F8", … }, playing, used }` | `{ available, active, taken, unsupported }`: this window wants these music keys system-wide (desktop only, Windows; see below). `keys` empty = none |
 | `POST /api/music/rescan` | | read the music folders again; answers at once with the library as it is (`scanning: true`) |
 | `GET`/`HEAD /api/music/file?id=X` | | the audio file, with `Range` support (`206`/`416`) so players can seek |
 | `GET /api/music/cover?id=X` | | the track's picture: embedded, else `cover`/`folder`/`front` `.jpg`/`.png`/`.webp` beside it; `404` if none |
@@ -132,8 +133,13 @@ Line endings: send `\n`. If the file on disk uses CRLF, the server writes CRLF.
 - `{ "type": "order-changed" }`: pins or sidebar order changed (here or by a sync); re-fetch `/api/order`
 - `{ "type": "reconfigured" }`: settings switched folder or sync setup; start over
 - `{ "type": "music-changed", "version": 1764767000123 }`: the music library changed (scan progress, a rescan, other folders); re-fetch `/api/music` unless you already have that `version`
+- `{ "type": "music-key", "command": "musicPlay" }`: a system-wide music key was pressed. Sent only to the window that has the keys (`GET /api/events?client=<id>`, the same id as in `POST /api/music/keys`)
 
 Offline-first clients don't need events. Polling `/api/notes` when you sync is enough.
+
+### System-wide music keys (Windows desktop)
+
+A page names itself with a random id (`GET /api/events?client=<id>`). Each window with the music player sends `POST /api/music/keys` with its own bindings for `musicPlay`, `musicNext`, `musicPrev`, `musicVolumeDown` and `musicVolumeUp` (strokes like `F8`, `Ctrl-F7`), whether it is `playing`, and `used: true` when it was just focused. The server registers one window's keys with Windows through `notes-hotkeys.exe` and sends each press to that window as a `music-key` event. The window chosen is one that is playing; else the one that played last (so pausing and pressing again resumes it); else, before any has played, the latest used. A window whose event stream ends gives up its claim, and with none left the keys are released. `taken` lists commands whose key another program already has (they still work inside Notes); `unsupported` lists ones that can't be system-wide: chords, and letters, digits or arrows without Ctrl, Alt or Win (they would stop typing elsewhere). F-keys and media keys can go alone.
 
 ### Terminal (desktop only)
 

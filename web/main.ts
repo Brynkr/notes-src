@@ -8,14 +8,14 @@ import { ModeStore } from "./state/mode.ts";
 import { IdeStore } from "./state/ide.ts";
 import type { Explorer } from "./ui/explorer.ts";
 import type { DiffDialog } from "./ui/diffview.ts";
-import { api, ApiError, subscribe } from "./api.ts";
+import { api, ApiError, subscribe, WINDOW_ID } from "./api.ts";
 import { BufferStore } from "./state/buffers.ts";
 import { Workspace } from "./state/workspace.ts";
 import { h, icons, isMac, toast } from "./ui/dom.ts";
 import { PaneGrid } from "./ui/panes.ts";
 import { editorForTarget, type EditorPrefs } from "./editor/cm.ts";
 import { editorCommands } from "./editor/commands.ts";
-import { installKeys, registerCommands, type KeyCommand } from "./keys/keys.ts";
+import { allCommands, formatSequence, installKeys, keysFor, keysSuspended, onKeysChanged, onSuspend, registerCommands, type KeyCommand } from "./keys/keys.ts";
 import { startPerfMonitor } from "./perfmon.ts";
 
 startPerfMonitor();
@@ -658,6 +658,8 @@ function loadMusic(): Promise<import("./ui/music.ts").MusicAddon> {
     });
     new MutationObserver(() => musicBtn.setAttribute("aria-pressed", String(!addon.view.el.hidden))).observe(addon.view.el, { attributes: true, attributeFilter: ["hidden"] });
     musicAddon = addon;
+    addon.player.onChange((kind) => kind === "state" && syncGlobalKeys());
+    syncGlobalKeys();
     return addon;
   });
   return musicLoading;
@@ -673,9 +675,56 @@ function applyMusic(): void {
     musicAddon.dispose();
     musicAddon = null;
     musicLoading = null;
+    syncGlobalKeys();
   }
 }
 statusbar.el.prepend(musicBtn, musicSlots.statusbar);
+
+// System-wide music keys (Windows, Appearance → "Music keys work in other programs
+// too"). Each window with the player tells the server its keys and whether it's
+// playing; the server gives the presses to one window (server/hotkeys.ts).
+let globalKeysAvailable = false;
+/** By the names the server knows them by; here they're "app.musicPlay" and so on. */
+const MUSIC_KEYS = ["musicPlay", "musicNext", "musicPrev", "musicVolumeDown", "musicVolumeUp"];
+let globalKeysSent = "";
+let globalKeysTimer: ReturnType<typeof setTimeout> | null = null;
+let takenSaid = "";
+/** `claim`: ask again even if nothing changed (this window was used last, or the server restarted). */
+function syncGlobalKeys(claim = false): void {
+  if (!globalKeysAvailable) return;
+  if (globalKeysTimer) clearTimeout(globalKeysTimer);
+  const wasClaim = claim;
+  globalKeysTimer = setTimeout(() => {
+    globalKeysTimer = null;
+    const want = musicAddon !== null && musicOn() && appearance.value.musicGlobalKeys && !keysSuspended();
+    const keys: Record<string, string> = {};
+    if (want) {
+      for (const id of MUSIC_KEYS) {
+        const k = keysFor(`app.${id}`).find((s) => !s.includes(" ")); // chords can't be system-wide
+        if (k) keys[id] = k;
+      }
+    }
+    const playing = musicAddon?.player.playing ?? false;
+    const payload = JSON.stringify([keys, playing]);
+    if (payload === globalKeysSent && !wasClaim) return;
+    globalKeysSent = payload;
+    api.musicKeys(WINDOW_ID, keys, playing, wasClaim).then(
+      (r) => {
+        const taken = r.active ? r.taken : [];
+        const said = taken.join();
+        if (taken.length && said !== takenSaid) {
+          const names = taken.map((c) => formatSequence(keys[c] ?? "")).join(", ");
+          toast(`${names} ${taken.length > 1 ? "are" : "is"} already used by another program, so ${taken.length > 1 ? "they only work" : "it only works"} while Notes is in front.`, "warn", [], 8000);
+        }
+        takenSaid = said;
+      },
+      () => (globalKeysSent = ""), // try again next time
+    );
+  }, 50);
+}
+onKeysChanged(() => syncGlobalKeys());
+onSuspend(() => syncGlobalKeys()); // recording a shortcut in Settings: let F8 and friends through
+window.addEventListener("focus", () => syncGlobalKeys(true)); // the window used last gets the keys (unless another is playing)
 let volumeHintTimer: ReturnType<typeof setTimeout> | null = null;
 /** The volume keys: up or down, shown for a moment in the status bar. */
 function musicVolume(by: number): boolean {
@@ -703,6 +752,7 @@ appearance.onChange((a, changed) => {
     grid.notesChanged();
   }
   terminalPanel?.retheme();
+  if (changed.includes("musicGlobalKeys")) syncGlobalKeys();
   if (changed.includes("music")) applyMusic();
   else if (musicAddon && changed.some((k) => k.startsWith("music"))) musicAddon.applyPrefs(a);
   if (changed.some((k) => k === "lineNumbers" || k === "activeLine" || k === "spellcheck" || k === "closeBrackets" || k === "minimap" || k === "performance")) {
@@ -937,6 +987,10 @@ const connectEvents = () => subscribe(
       case "music-changed":
         musicAddon?.libraryChanged(ev.version);
         break;
+      case "music-key":
+        // A system-wide music key, pressed in any program.
+        if (musicAddon && MUSIC_KEYS.includes(ev.command)) allCommands().find((c) => c.id === `app.${ev.command}`)?.run();
+        break;
       case "reconfigured":
         // Another folder or sync setup: save what's open, then start fresh.
         void buffers.flushAll().finally(() => location.reload());
@@ -945,6 +999,7 @@ const connectEvents = () => subscribe(
   },
   (connected) => {
     statusbar.setConnected(connected);
+    if (connected) syncGlobalKeys(true); // a restarted server has forgotten the claim
     if (connected && !wasConnected) {
       // Catch up on anything missed while disconnected.
       void refreshNotes();
@@ -1056,7 +1111,8 @@ async function boot(): Promise<void> {
   terminalAvailable = info.terminal === true;
   terminalBtn.hidden = !terminalAvailable;
   musicAvailable = info.music === true;
-  setMusicAvailable(musicAvailable);
+  globalKeysAvailable = musicAvailable && info.globalKeys === true;
+  setMusicAvailable(musicAvailable, globalKeysAvailable);
   applyMusic();
   // Open last time: bring it back once the notes are showing.
   if (terminalAvailable && terminalWasOpen()) setTimeout(() => void loadTerminal().then((p) => p.show(false)), 300);

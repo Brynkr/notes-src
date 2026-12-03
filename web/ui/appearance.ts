@@ -104,9 +104,12 @@ type Choice<T extends string> = { value: T; label: string };
 
 /** The music player can be used here (desktop only; set from /api/info at start-up). */
 let musicAvailable = false;
-export function setMusicAvailable(on: boolean): void {
+export function setMusicAvailable(on: boolean, globalKeys = false): void {
   musicAvailable = on;
+  globalKeysAvailable = on && globalKeys;
 }
+/** Its keys can be made system-wide here (Windows). */
+let globalKeysAvailable = false;
 
 export class AppearancePanel {
   readonly el: HTMLElement;
@@ -372,6 +375,12 @@ export class AppearancePanel {
                     { value: "grid", label: "Covers" },
                     { value: "list", label: "List" },
                   ], (v) => this.store.set({ musicLayout: v })),
+                  ...(globalKeysAvailable
+                    ? [
+                        this.switchRow("Music keys work in other programs too", a.musicGlobalKeys, (v) => this.store.set({ musicGlobalKeys: v })),
+                        h("p", { class: "ap-hint" }, "F8, F9, F7 and Ctrl+F7/F9 (or your own, in Settings → Keyboard) control the music wherever you are. Other programs then can't use those keys."),
+                      ]
+                    : []),
                 ]
               : []),
           )

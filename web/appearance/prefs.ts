@@ -127,6 +127,8 @@ export interface Appearance {
   musicSort: (typeof MUSIC_SORTS)[number];
   /** Albums as a grid of covers or as a list. */
   musicLayout: "grid" | "list";
+  /** The music keys work in other programs too (Windows: system-wide hotkeys). */
+  musicGlobalKeys: boolean;
 }
 
 /** "Plain look" in Appearance: everything that makes the app look generated, turned down at once. */
@@ -197,6 +199,7 @@ export const DEFAULTS: Appearance = {
   musicView: "albums",
   musicSort: "artist",
   musicLayout: "grid",
+  musicGlobalKeys: true,
 };
 
 export const ZOOM_MIN = 0.7;
@@ -268,6 +271,7 @@ export function validate(raw: unknown): Appearance {
     musicView: oneOf(r.musicView, MUSIC_VIEWS, d.musicView),
     musicSort: oneOf(r.musicSort, MUSIC_SORTS, d.musicSort),
     musicLayout: oneOf(r.musicLayout, ["grid", "list"] as const, d.musicLayout),
+    musicGlobalKeys: typeof r.musicGlobalKeys === "boolean" ? r.musicGlobalKeys : d.musicGlobalKeys,
   };
 }
 

@@ -48,6 +48,7 @@ const env = {
   GIT_CONFIG_NOSYSTEM: "1",
   NOTES_APP_CONFIG_DIR: path.join(root, "c"),
   NOTES_APP_DATA_DIR: path.join(root, "d"),
+  NOTES_HOTKEYS_HELPER: "off", // never take the music keys from the rest of the PC
 };
 fs.writeFileSync(env.GIT_CONFIG_GLOBAL, "[user]\n\tname = T\n\temail = t@example.com\n[init]\n\tdefaultBranch = main\n");
 const repo = path.join(root, "notes");
