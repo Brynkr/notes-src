@@ -33,6 +33,7 @@ NOTES_APP_CONFIG_DIR=/tmp/c NOTES_APP_DATA_DIR=/tmp/d node dist/server.js   # fr
 - The server has no runtime npm dependencies. Keep it that way unless there's a strong reason (say why).
 - Source files import with `.ts` extensions and use only erasable TypeScript syntax (no enums or parameter properties), so Node can run tests directly.
 - The owner's other clients (phone browser via the Pi, KindleHub later) depend on `docs/API.md`. Keep it in sync with `server/http.ts`.
+- When the owner says Notes crashed or misbehaved, read the event log first: `~/.local/share/notes-app/logs/notes.log` (Windows `%LOCALAPPDATA%\notes-app\logs\notes.log`; written by `server/log.ts`, the Linux window and the page via `POST /api/log`), then `journalctl --user -u notes-app`. New events worth knowing after the fact go through `log()` in `server/log.ts`.
 - Anything tied to a notes folder belongs in `NotesRuntime` (server/runtime.ts), so Settings can swap it at runtime.
 - Keep Node 22 compatibility: the owner's Raspberry Pi 2 is armv7, which has no Node 24 build.
 - Colours come from `web/appearance/themes.ts` (checked for contrast by `tests/shared/themes.test.ts`); use the CSS variables, never hard-coded colours. Structural lines use `--divider` (the Borders option), radii use `--r-sm/md/lg` (Corners).

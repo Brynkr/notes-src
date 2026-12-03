@@ -308,6 +308,8 @@ try {
 } finally {
   await browser.close();
   server.kill("SIGTERM");
+  // Let it finish shutting down (final sync, last log line) before removing its folders.
+  if (server.exitCode === null && server.signalCode === null) await new Promise((r) => server.once("exit", r));
   await sleep(300);
   fs.rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 }); // Windows: the browser may still hold files for a moment
 }

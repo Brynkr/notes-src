@@ -446,6 +446,8 @@ try {
   await browser.close();
   if (process.env.SERVER_PROF) { await fetch(`http://localhost:${PORT}/api/shutdown`, { method: "POST", headers: { "X-Notes-App": "1", "X-Notes-Control": fs.readFileSync(path.join(env.NOTES_APP_DATA_DIR, `control-${PORT}.token`), "utf8").trim() } }).catch(() => undefined); await sleep(3000); }
   server.kill();
+  // Let it finish shutting down (it writes its last log line) before removing its folders.
+  if (server.exitCode === null && server.signalCode === null) await new Promise((r) => server.once("exit", r));
   await sleep(300);
   fs.rmSync(root, { recursive: true, force: true, maxRetries: 5 });
 }

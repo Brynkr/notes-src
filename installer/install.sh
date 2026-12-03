@@ -360,6 +360,8 @@ Wants=network-online.target
 ExecStart=$NODE $PREFIX/server.js
 Restart=on-failure
 RestartSec=5
+# 3: another copy of Notes already has the port (started from the menu, say). Retrying can't help.
+RestartPreventExitStatus=3
 TimeoutStopSec=20
 
 [Install]

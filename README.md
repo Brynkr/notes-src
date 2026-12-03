@@ -180,6 +180,12 @@ Where things live:
 
 The search index is disposable and rebuilds itself if deleted. Window layout is remembered per browser.
 
+### If Notes crashes or closes by itself
+
+Every run writes a few timestamped lines to the **event log**, `logs/notes.log` in the search index folder above (Linux: `~/.local/share/notes-app/logs/notes.log`): when the server started (version, how it was started), why it stopped, crashes with their stack trace, its exit status, and from the Linux window, its own start and exit, crashes, and the page's renderer dying. Errors in the web page are logged there too. A `start` line with no `exit` line after it means the process was killed from outside (out of memory, a power cut). *Diagnostics* (in the menu) shows the latest lines, and *Copy as text* includes them. The log is kept to about 2 MB (the previous one is `notes.log.1`).
+
+The server's own output is also kept: on Linux in the journal (`journalctl --user -u notes-app`), on macOS in `~/Library/Logs/notes-app.log`, and when started by `notes-app launch` in `notes-app.log` in the same folder.
+
 ### Command line
 
 The installers add a `notes-app` command (Windows: `node "%LOCALAPPDATA%\Programs\notes-app\server.js"`):

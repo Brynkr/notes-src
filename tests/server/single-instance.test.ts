@@ -47,7 +47,8 @@ test("a second copy on the same port fails without touching the notes or the sto
 
     const b = start(env, args);
     const code = await Promise.race([b.exited, new Promise<null>((r) => setTimeout(() => r(null), 15_000))]);
-    assert.notEqual(code, 0, `second copy should fail; output:\n${b.out()}`);
+    // 3, not 1: the systemd unit doesn't retry it (RestartPreventExitStatus=3).
+    assert.equal(code, 3, `second copy should fail with status 3; output:\n${b.out()}`);
     assert.match(b.out(), /already in use by another copy of Notes\. Nothing was changed/);
     assert.equal(fs.existsSync(path.join(repo, "late.md")), true, "the root note wasn't moved");
     assert.equal(fs.existsSync(path.join(repo, "Home", "late.md")), false);
@@ -58,8 +59,44 @@ test("a second copy on the same port fails without touching the notes or the sto
     await stop.exited;
     assert.match(stop.out(), /Stopping the notes server/);
     assert.equal(await Promise.race([a.exited, new Promise<string>((r) => setTimeout(() => r("still running"), 15_000))]), 0);
+
+    // The event log tells the story: two starts, the second one turned away, a clean stop.
+    const log = fs.readFileSync(path.join(root, "d", "logs", "notes.log"), "utf8");
+    const lines = log.trimEnd().split("\n");
+    for (const line of lines) if (!line.startsWith("    ")) assert.match(line, /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}[+-]\d\d:\d\d \[server\] /, line);
+    assert.equal(lines.filter((l) => / \[server\] start: Notes .*, pid \d+, Node v/.test(l)).length, 2, log);
+    assert.match(log, /\[server\] didn't start: port \d+ is already in use by another copy of Notes/);
+    assert.match(log, /\[server\] exit 3 after/);
+    assert.match(log, /\[server\] stopping: asked to stop/);
+    assert.match(log, /\[server\] exit 0 after \d+ s \(memory \d+ MB\)/);
   } finally {
     if (a.child.exitCode === null) a.child.kill();
+    fs.rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+  }
+});
+
+// A crash (here: an exception thrown from a timer, by a preloaded module) is written
+// down with its stack before the process ends with status 1, as Node would.
+test("a crash goes into the event log with its stack", async () => {
+  const root = await tempDir("notes-crash-");
+  const env = { ...process.env, NOTES_APP_CONFIG_DIR: path.join(root, "c"), NOTES_APP_DATA_DIR: path.join(root, "d") };
+  const boom = `data:text/javascript,setTimeout(function crashForTheTest(){ throw new Error("test crash 123") }, 2500)`;
+  const child = spawn(process.execPath, [...nodeArgs, "--import", boom, MAIN, "--repo", path.join(root, "notes"), "--no-sync", "--port", String(PORT + 2)], {
+    env,
+    stdio: ["ignore", "pipe", "pipe"],
+  });
+  let out = "";
+  child.stdout!.on("data", (d) => (out += d));
+  child.stderr!.on("data", (d) => (out += d));
+  try {
+    const code = await Promise.race([new Promise<number | null>((r) => child.on("exit", (c) => r(c))), new Promise<string>((r) => setTimeout(() => r("still running"), 20_000))]);
+    assert.equal(code, 1, out);
+    const log = fs.readFileSync(path.join(root, "d", "logs", "notes.log"), "utf8");
+    assert.match(log, /\[server\] start: /);
+    assert.match(log, /\[server\] CRASH \(uncaught exception\): Error: test crash 123\n {4}.*crashForTheTest/, log);
+    assert.match(log, /\[server\] exit 1 after/);
+  } finally {
+    if (child.exitCode === null) child.kill();
     fs.rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
   }
 });

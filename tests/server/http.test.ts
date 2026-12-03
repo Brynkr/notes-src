@@ -24,7 +24,7 @@ import { CLIENT_ID, CLIENT_SECRET, startFakeJama } from "../fakejama.mjs";
 
 const status: SyncStatusDto = { state: "synced", lastSyncMs: 0, lastAttemptMs: 0, message: null, conflicts: [], ahead: 0, skipped: [] };
 
-async function start(passwordHash?: string, opts: { allowedHosts?: string[]; noRuntime?: boolean; onShutdown?: () => void; outside?: OutsideFolders | null; starting?: () => boolean; terminals?: Terminals | null; music?: MusicLibrary | null; jama?: JamaClient; jamaUrl?: string; globalKeys?: GlobalKeys | null } = {}) {
+async function start(passwordHash?: string, opts: { allowedHosts?: string[]; noRuntime?: boolean; onShutdown?: () => void; outside?: OutsideFolders | null; starting?: () => boolean; terminals?: Terminals | null; music?: MusicLibrary | null; jama?: JamaClient; jamaUrl?: string; globalKeys?: GlobalKeys | null; pageError?: (line: string) => void } = {}) {
   const dir = await tempDir("notes-http-");
   const store = new NoteStore({ root: dir, worktreeLock: new Queue(), machineName: "t" });
   const saved: string[][] = [];
@@ -62,6 +62,7 @@ async function start(passwordHash?: string, opts: { allowedHosts?: string[]; noR
     webDir: dir,
     controlToken: "secret-token",
     shutdown: opts.onShutdown,
+    pageError: opts.pageError,
     outside: () => opts.outside ?? null,
     terminals: () => opts.terminals ?? null,
     music: () => opts.music ?? null,
@@ -848,4 +849,28 @@ describe("HTTP API: while starting", () => {
       fs.rmSync(s.dir, { recursive: true, force: true });
     }
   });
+});
+
+test("POST /api/log: page errors reach the event log, trimmed and rate-limited; diagnostics shows the log", async () => {
+  const lines: string[] = [];
+  const s = await start(undefined, { pageError: (l) => lines.push(l) });
+  const H = { "Content-Type": "application/json", "X-Notes-App": "1" };
+  try {
+    const post = (body: unknown) => fetch(`${s.base}/api/log`, { method: "POST", headers: H, body: JSON.stringify(body) }).then((r) => r.json());
+    assert.deepEqual(await post({ kind: "error", message: "x is undefined", stack: "at f (app.js:1:2)", where: "app.js:1:2" }), { ok: true, logged: true });
+    assert.equal(lines[0], "error: x is undefined (app.js:1:2)\nat f (app.js:1:2)");
+    // Not strings, or far too long: made safe.
+    await post({ kind: { a: 1 }, message: "m".repeat(5000), stack: 5 });
+    assert.equal(lines[1], `error: ${"m".repeat(1000)}`);
+    // Like every mutation, it needs the app's header (a page on another site can't write to the log).
+    assert.equal((await fetch(`${s.base}/api/log`, { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" })).status, 403);
+    // A page in an error loop is cut off at 20 a minute.
+    for (let i = 0; i < 30; i++) await post({ message: `loop ${i}` });
+    assert.equal(lines.length, 20);
+    const d = await (await fetch(`${s.base}/api/diagnostics`)).json();
+    assert.ok("log" in d && Array.isArray(d.log.recent));
+  } finally {
+    await s.close();
+    fs.rmSync(s.dir, { recursive: true, force: true });
+  }
 });

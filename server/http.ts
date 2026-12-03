@@ -11,6 +11,7 @@
 //   server), every request needs HTTP Basic auth.
 
 import { timings } from "./diagnostics.ts";
+import { logFile, PageErrorLimiter, tail } from "./log.ts";
 import { createHash, timingSafeEqual } from "node:crypto";
 import fs from "node:fs";
 import http from "node:http";
@@ -104,6 +105,8 @@ export interface AppContext {
   webDir: string;
   /** Graceful stop, requested from this machine (installer, `notes-app stop`). */
   shutdown?: () => void;
+  /** An error from the web page (POST /api/log), as one line for the event log. */
+  pageError?: (line: string) => void;
   /** Read a web UI file (relative path) from somewhere other than webDir, e.g. inside the executable. */
   readStatic?: (rel: string) => Buffer | null;
   /** Secret in a file only this user can read; lets local tools stop the server without the password. */
@@ -136,6 +139,7 @@ export function createApp(ctx: AppContext) {
   const verified = new Map<string, string>(); // header digest -> password hash it was checked against
   const gzipCache = new Map<string, { etag: string; gz: Buffer }>();
   const loopback = isLoopback(ctx.host);
+  const pageErrors = new PageErrorLimiter();
 
   function broadcast(ev: ServerEvent): void {
     const data = `data: ${JSON.stringify(ev)}\n\n`;
@@ -411,7 +415,19 @@ export function createApp(ctx: AppContext) {
           },
           folder: r?.diagnostics?.() ?? null,
           timings: timings.summary(),
+          log: { file: logFile(), recent: tail(40) },
         });
+      }
+      case "POST /api/log": {
+        // Errors in the web page, so a broken window leaves a trace (server/log.ts).
+        const body = await readJson<{ kind?: unknown; message?: unknown; stack?: unknown; where?: unknown }>(req);
+        if (!pageErrors.allow()) return send(res, 200, { ok: true, logged: false });
+        const str = (v: unknown, max: number) => (typeof v === "string" ? v : "").slice(0, max);
+        const kind = str(body.kind, 40) || "error";
+        const where = str(body.where, 300);
+        const stack = str(body.stack, 4000);
+        ctx.pageError?.(`${kind}: ${str(body.message, 1000)}${where ? ` (${where})` : ""}${stack ? `\n${stack}` : ""}`);
+        return send(res, 200, { ok: true, logged: true });
       }
       case "GET /api/status":
         return send(res, 200, rt().status());

@@ -3,6 +3,7 @@
 // last hash we wrote or read). A slow periodic rescan backs up fs.watch,
 // which can miss events on some filesystems.
 
+import { log } from "./log.ts";
 import { EventEmitter } from "node:events";
 import fs from "node:fs";
 import path from "node:path";
@@ -48,15 +49,17 @@ export class NoteWatcher extends EventEmitter<WatcherEvents> {
         }
         this.schedule();
       });
-      this.fsWatcher.on("error", () => {
+      this.fsWatcher.on("error", (err) => {
+        logWatchProblem(this.store.root, err);
         this.store.watched = false; // fall back to rescanning on list()
         this.fullRescan = true;
         this.schedule();
       });
       // Live watching works: listing can trust what the store already knows.
       this.store.watched = true;
-    } catch {
-      // Recursive watching unsupported here: rely on the periodic rescan.
+    } catch (err) {
+      // Recursive watching unsupported here (or no watches left): rely on the periodic rescan.
+      logWatchProblem(this.store.root, err);
     }
     if (this.rescanMs > 0) {
       this.interval = setInterval(() => this.poke(), this.rescanMs);
@@ -105,4 +108,15 @@ export class NoteWatcher extends EventEmitter<WatcherEvents> {
       // Transient (file mid-rename etc.). The next event or rescan will catch up.
     }
   }
+}
+
+/** Worth knowing when looking into "Notes didn't notice my edit": it falls back to rescanning. */
+function logWatchProblem(root: string, err: unknown): void {
+  const code = (err as NodeJS.ErrnoException)?.code;
+  const hint =
+    code === "ENOSPC"
+      ? " The system has run out of file watches (other programs, often editors, use them). Raise the limit:" +
+        " echo fs.inotify.max_user_watches=524288 | sudo tee /etc/sysctl.d/60-notes-inotify.conf && sudo sysctl --system"
+      : "";
+  log("server", `can't watch ${root} for changes (${code ?? (err as Error)?.message ?? err}); rescanning every minute instead.${hint}`);
 }

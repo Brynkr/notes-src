@@ -10,6 +10,8 @@ interface ServerDiagnostics {
   server: { version: string; build: string; node: string; platform: string; uptimeSeconds: number; rssMB: number; heapUsedMB: number };
   folder: { notes: number; files: number; indexBytes: number; syncState: string } | null;
   timings: { name: string; count: number; lastMs: number; avgMs: number; maxMs: number }[];
+  /** The event log (starts, stops, crashes, page errors); missing from older servers. */
+  log?: { file: string | null; recent: string[] };
 }
 
 export interface ClientFacts {
@@ -77,6 +79,7 @@ export class DiagnosticsDialog {
 
   private async refresh(): Promise<void> {
     const rows: [string, [string, string][]][] = [];
+    let eventLog: { file: string | null; recent: string[] } | undefined;
     const nav = performance.getEntriesByType("navigation")[0] as PerformanceNavigationTiming | undefined;
     const ready = performance.getEntriesByName("notes:list-shown")[0];
     rows.push([
@@ -138,12 +141,20 @@ export class DiagnosticsDialog {
         ],
       ]);
       rows.push(["Server timings (last 50 of each: average / worst)", d.timings.slice(0, 12).map((t): [string, string] => [t.name, `${ms(t.avgMs)} / ${ms(t.maxMs)} · ${t.count}×`])]);
+      eventLog = d.log;
     } catch (err) {
       rows.push(["Server", [["Not reachable", (err as Error).message]]]);
     }
     this.lastText = rows.map(([title, kv]) => `${title}\n${kv.map(([k, v]) => `  ${k}: ${v}`).join("\n")}`).join("\n\n");
-    this.body.replaceChildren(
-      ...rows.map(([title, kv]) => h("section", {}, h("h3", {}, title), h("dl", { class: "diag-list" }, ...kv.flatMap(([k, v]) => [h("dt", {}, k), h("dd", {}, v)])))),
-    );
+    const sections = rows.map(([title, kv]) => h("section", {}, h("h3", {}, title), h("dl", { class: "diag-list" }, ...kv.flatMap(([k, v]) => [h("dt", {}, k), h("dd", {}, v)]))));
+    if (eventLog) {
+      // Starts, stops, crashes and page errors: what to look at after Notes went away.
+      const recent = eventLog.recent.length ? eventLog.recent.join("\n") : "(empty)";
+      this.lastText += `\n\nEvent log (${eventLog.file ?? "not open"})\n${recent}`;
+      sections.push(
+        h("section", {}, h("h3", {}, "Event log (latest lines)"), h("div", { class: "diag-path" }, eventLog.file ?? "not open"), h("pre", { class: "diag-log" }, recent)),
+      );
+    }
+    this.body.replaceChildren(...sections);
   }
 }

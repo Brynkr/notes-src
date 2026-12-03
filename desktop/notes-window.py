@@ -12,6 +12,8 @@ import json
 import os
 import signal
 import sys
+import time
+import traceback
 from urllib.parse import urlsplit
 
 try:
@@ -34,6 +36,34 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 DATA = os.path.join(GLib.get_user_data_dir(), NAME, "webview")
 CACHE = os.path.join(GLib.get_user_cache_dir(), NAME)
 STATE = os.path.join(DATA, "window.json")
+# The server's event log (server/log.ts): the window's start, exit and crashes go there too.
+LOG = os.path.join(os.environ.get("NOTES_APP_DATA_DIR") or os.path.join(GLib.get_user_data_dir(), NAME), "logs", "notes.log")
+LOG_MAX = 2_000_000
+
+
+def log(message):
+    """One timestamped line in the event log; best effort, like the server's."""
+    try:
+        os.makedirs(os.path.dirname(LOG), exist_ok=True)
+        try:
+            if os.path.getsize(LOG) > LOG_MAX:
+                os.replace(LOG, LOG + ".1")
+        except OSError:
+            pass
+        now = time.time()
+        stamp = time.strftime("%Y-%m-%dT%H:%M:%S", time.localtime(now)) + f".{int(now % 1 * 1000):03d}"
+        offset = time.strftime("%z", time.localtime(now))  # +1300
+        stamp += f"{offset[:3]}:{offset[3:]}"
+        text = str(message).replace("\n", "\n    ")
+        with open(LOG, "a", encoding="utf-8") as f:
+            f.write(f"{stamp} [window] {text}\n")
+    except OSError:
+        pass
+
+
+def log_crash(kind, value, tb):
+    log("CRASH: " + "".join(traceback.format_exception(kind, value, tb)).rstrip())
+    sys.__excepthook__(kind, value, tb)
 
 
 def origin(url):
@@ -80,7 +110,7 @@ class NotesWindow(Gtk.Application):
         self.view.connect("decide-policy", self.on_decide_policy)
         self.view.connect("create", self.on_create)
         self.view.connect("close", self.on_page_closed)
-        self.view.connect("web-process-terminated", lambda view, _reason: view.reload())
+        self.view.connect("web-process-terminated", self.on_web_process_terminated)
 
         state = read_state()
         self.window = Gtk.ApplicationWindow(application=self, title="Notes")
@@ -193,8 +223,15 @@ class NotesWindow(Gtk.Application):
         return False
 
     def on_terminate(self):
+        log("asked to close (SIGTERM, e.g. an update)")
         self.window.close()
         return True
+
+    def on_web_process_terminated(self, view, reason):
+        # The page's renderer died (crash, or too much memory): note why, then bring it back.
+        name = getattr(reason, "value_nick", None) or str(reason)
+        log(f"the page's web process ended ({name}); reloading it")
+        view.reload()
 
 
 def read_state():
@@ -223,7 +260,11 @@ def main(args):
     GLib.set_prgname(NAME)
     GLib.set_application_name("Notes")
     Gdk.set_program_class(NAME)
-    return NotesWindow(args[0]).run([])
+    sys.excepthook = log_crash
+    log(f"start: pid {os.getpid()}, {args[0]}, WebKitGTK {WebKit2.get_major_version()}.{WebKit2.get_minor_version()}.{WebKit2.get_micro_version()}")
+    status = NotesWindow(args[0]).run([])
+    log(f"exit {status}")
+    return status
 
 
 if __name__ == "__main__":

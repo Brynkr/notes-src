@@ -25,6 +25,7 @@ import {
   type Config,
 } from "./config.ts";
 import { openAppWindow, unpackWindow } from "./appwindow.ts";
+import { log, logFile, openLog } from "./log.ts";
 import { createApp, type SettingsHandlers } from "./http.ts";
 import { NotesRuntime } from "./runtime.ts";
 import { OutsideFolders } from "./folders.ts";
@@ -119,6 +120,7 @@ async function main(): Promise<void> {
 // ---------------------------------------------------------------------------
 
 async function serve(cli: Cli, initialFileCfg: Partial<Config>): Promise<void> {
+  startLog();
   let fileCfg = initialFileCfg;
   if (cli.save) {
     fileCfg = { ...fileCfg, ...cli.overrides };
@@ -421,6 +423,7 @@ async function serve(cli: Cli, initialFileCfg: Partial<Config>): Promise<void> {
     readStatic: SEA ? (rel) => seaAsset(`web/${rel}`) : undefined,
     // A repeated request is harmless (a repeated Ctrl+C means "leave now").
     shutdown: () => void (stopping || stop()),
+    pageError: (line) => log("page", line),
   });
 
   console.log(`notes-app ${VERSION}`);
@@ -434,11 +437,17 @@ async function serve(cli: Cli, initialFileCfg: Partial<Config>): Promise<void> {
   } catch (err) {
     if ((err as NodeJS.ErrnoException).code !== "EADDRINUSE") throw err;
     const notes = await probe(cfg.port);
-    throw new Error(
-      `port ${cfg.port} is already in use${notes ? " by another copy of Notes" : ""}. Nothing was changed.\n` +
-        (notes ? `Open that one with "notes-app launch", or stop it first with "notes-app stop".` : `Close whatever is using it, or choose another port with --port.`),
+    throw Object.assign(
+      new Error(
+        `port ${cfg.port} is already in use${notes ? " by another copy of Notes" : ""}. Nothing was changed.\n` +
+          (notes ? `Open that one with "notes-app launch", or stop it first with "notes-app stop".` : `Close whatever is using it, or choose another port with --port.`),
+      ),
+      // Not a failure to retry: the systemd unit has RestartPreventExitStatus for it,
+      // so a copy started some other way doesn't make the service restart forever.
+      { exitCode: notes ? EXIT_ALREADY_RUNNING : 1 },
     );
   }
+  log("server", `listening on ${cfg.host}:${cfg.port}`);
   fs.mkdirSync(path.dirname(tokenFile), { recursive: true });
   fs.writeFileSync(tokenFile, controlToken, { mode: 0o600 });
   await startRuntime();
@@ -452,9 +461,11 @@ async function serve(cli: Cli, initialFileCfg: Partial<Config>): Promise<void> {
   for (const h of cfg.allowedHosts) console.log(`  also:   https://${h}/  (via tailscale serve)`);
   if (cli.open && isLoopback(cfg.host)) showWindow(url);
 
-  process.on("SIGINT", stop);
-  process.on("SIGTERM", stop);
-  async function stop(): Promise<void> {
+  process.on("SIGINT", () => void stop("SIGINT"));
+  process.on("SIGTERM", () => void stop("SIGTERM"));
+  process.on("SIGHUP", () => void stop("SIGHUP")); // the terminal or session it ran in went away
+  async function stop(why = "asked to stop (notes-app stop, or an update)"): Promise<void> {
+    log("server", `stopping: ${why}${stopping ? " (again: leaving now)" : ""}`);
     if (stopping) process.exit(1); // second Ctrl+C: leave now
     stopping = true;
     console.log(cfg.sync && runtime ? "Shutting down: final sync (up to 10 s)…" : "Shutting down.");
@@ -549,25 +560,40 @@ async function launch(cli: Cli, fileCfg: Partial<Config>): Promise<void> {
   if (state === "stopping") throw new Error("Notes is still shutting down. Try again in a moment.");
   if (!state) {
     fs.mkdirSync(dataDir(), { recursive: true });
-    const logFile = path.join(dataDir(), "notes-app.log");
+    const launchLog = path.join(dataDir(), "notes-app.log");
     // Keep the log from growing forever.
     try {
-      if (fs.statSync(logFile).size > 2_000_000) fs.renameSync(logFile, logFile + ".old");
+      if (fs.statSync(launchLog).size > 2_000_000) fs.renameSync(launchLog, launchLog + ".old");
     } catch {
       /* no log yet */
     }
-    const log = fs.openSync(logFile, "a");
     const args = process.argv.slice(2).filter((a) => a !== "launch" && a !== "--no-window");
-    // The exe runs itself with "serve"; a plain install runs node with this script.
-    const childArgs = SEA ? ["serve", ...args] : [fileURLToPath(import.meta.url), ...args];
-    const child = spawn(process.execPath, childArgs, { detached: true, stdio: ["ignore", log, log], windowsHide: true });
-    child.unref();
     let up = false;
+    // Installed with a systemd user service (Linux): start that, rather than a second,
+    // unsupervised copy that would leave the service failing to get the port.
+    if (!args.length && startService()) {
+      for (let i = 0; i < 50 && !up; i++) {
+        await new Promise((r) => setTimeout(r, 200));
+        up = (await probe(cfg.port)) !== false;
+      }
+    }
+    if (!up) {
+      const out = fs.openSync(launchLog, "a");
+      // The exe runs itself with "serve"; a plain install runs node with this script.
+      const childArgs = SEA ? ["serve", ...args] : [fileURLToPath(import.meta.url), ...args];
+      const child = spawn(process.execPath, childArgs, {
+        detached: true,
+        stdio: ["ignore", out, out],
+        windowsHide: true,
+        env: { ...process.env, NOTES_STARTED_BY: "notes-app launch (the app menu, the window or a shortcut)" },
+      });
+      child.unref();
+    }
     for (let i = 0; i < 50 && !up; i++) {
       await new Promise((r) => setTimeout(r, 200));
       up = (await probe(cfg.port)) !== false;
     }
-    if (!up) throw new Error(`The notes server didn't start. See ${logFile}`);
+    if (!up) throw new Error(`The notes server didn't start. See ${launchLog} and ${path.join(dataDir(), "logs", "notes.log")}`);
   }
   const url = `http://localhost:${cfg.port}/`;
   // The app windows read this line to learn where the server is.
@@ -620,11 +646,13 @@ function promptHidden(questions: string[]): Promise<(string | undefined)[]> {
   });
 }
 
-main().catch((err: Error) => {
+main().catch((err: Error & { exitCode?: number }) => {
   console.error(`notes-app: ${err.message}`);
+  log("server", `didn't start: ${err.message}`);
+  process.exitCode = err.exitCode ?? 1;
   // The Windows exe has no console window, so show the problem in a message box.
   if (SEA && process.platform === "win32") showErrorBox(err.message);
-  process.exit(1);
+  process.exit(process.exitCode);
 });
 
 function showErrorBox(message: string): void {
@@ -643,5 +671,49 @@ function showErrorBox(message: string): void {
     );
   } catch {
     /* nothing else we can do */
+  }
+}
+
+/** Exit status when another copy of Notes already has the port (see the systemd unit). */
+const EXIT_ALREADY_RUNNING = 3;
+
+/** The event log (server/log.ts): who started this copy, and how it ended. */
+function startLog(): void {
+  openLog(dataDir());
+  const by = process.env.INVOCATION_ID
+    ? "systemd"
+    : process.env.NOTES_STARTED_BY
+      ? process.env.NOTES_STARTED_BY
+      : process.stdin.isTTY
+        ? "a terminal"
+        : `another program (parent pid ${process.ppid})`;
+  log("server", `start: Notes ${BUILD}, pid ${process.pid}, Node ${process.version}, ${process.platform} ${process.arch}, started by ${by}`);
+  // A crash: write it down with its stack, then end as Node would have (status 1).
+  const crash = (what: string) => (err: unknown) => {
+    const text = err instanceof Error ? (err.stack ?? err.message) : String(err);
+    log("server", `CRASH (${what}): ${text}`);
+    console.error(text);
+    process.exit(1);
+  };
+  process.on("uncaughtException", crash("uncaught exception"));
+  process.on("unhandledRejection", crash("unhandled promise rejection"));
+  process.on("exit", (code) => {
+    const m = process.memoryUsage();
+    log("server", `exit ${code} after ${Math.round(process.uptime())} s (memory ${Math.round(m.rss / 1048576)} MB)`);
+  });
+}
+
+/**
+ * Start the notes-app systemd user service, if it's installed and runs this very
+ * server.js. True if systemd took the request; the caller then waits for the port.
+ */
+function startService(): boolean {
+  if (process.platform !== "linux" || SEA) return false;
+  try {
+    const show = spawnSync("systemctl", ["--user", "show", "-p", "ExecStart", "--value", "notes-app.service"], { encoding: "utf8", timeout: 5000 });
+    if (show.status !== 0 || !show.stdout.includes(fileURLToPath(import.meta.url))) return false;
+    return spawnSync("systemctl", ["--user", "start", "notes-app.service"], { stdio: "ignore", timeout: 15_000 }).status === 0;
+  } catch {
+    return false;
   }
 }

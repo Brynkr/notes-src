@@ -17,7 +17,9 @@ import { editorForTarget, refreshGitMarks, type EditorPrefs } from "./editor/cm.
 import { editorCommands } from "./editor/commands.ts";
 import { allCommands, formatSequence, installKeys, keysFor, keysSuspended, onKeysChanged, onSuspend, registerCommands, type KeyCommand } from "./keys/keys.ts";
 import { startPerfMonitor } from "./perfmon.ts";
+import { installErrorLog } from "./errorlog.ts";
 
+installErrorLog();
 startPerfMonitor();
 import { setJamaPreview, setJamaUrl } from "./editor/jama.ts";
 import { Sidebar } from "./ui/sidebar.ts";
