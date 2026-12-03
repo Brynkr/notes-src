@@ -310,6 +310,48 @@ describe("sync scenarios (HANDOVER 13)", () => {
     assert.equal(B.read("a.md"), "# A\n\nwritten while throttled\n");
   });
 
+  test("8e. rate limited: an automatic sync queued before the 429 is dropped; one asked for directly still runs", async () => {
+    const { A } = await pair();
+    let hits = 0;
+    let sched: SyncScheduler | null = null;
+    const server = http.createServer((_req, res) => {
+      hits++;
+      // While the first sync waits on the remote, an automatic sync is asked for (it queues).
+      if (hits === 1) sched?.focus();
+      res.writeHead(429, { "Content-Type": "text/plain", "Retry-After": "60" });
+      res.end("Too Many Requests\n");
+    });
+    await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
+    const port = (server.address() as AddressInfo).port;
+    sh(A.dir, "remote", "set-url", "origin", `http://127.0.0.1:${port}/notes.git`);
+    A.write("a.md", "# A\n\nwritten while throttled\n");
+    sched = new SyncScheduler(A.engine, { intervalMs: 0, idleMs: 60_000, focusMinGapMs: 0, offlineRetryMs: 60_000, rateLimitMs: 60_000 });
+    sched.start();
+    try {
+      await waitForStatus(A.engine, (s) => s.state === "offline", "offline");
+      assert.equal(A.engine.lastErrorKind, "rate-limited");
+      const afterFirst = hits;
+      assert.ok(A.engine.holdUntil > Date.now(), "held");
+      // Joins (or follows) the queued one, so once it settles the queued sync has had its turn.
+      const st = await A.engine.request({ auto: true });
+      assert.equal(st.state, "offline");
+      assert.equal(hits, afterFirst, "the queued automatic sync didn't reach the remote");
+      // An automatic and a direct request coalesce; the direct one means it runs.
+      const p1 = A.engine.request({ auto: true });
+      const p2 = A.engine.request();
+      assert.equal(p1, p2);
+      await p2;
+      assert.ok(hits > afterFirst, "a direct request goes through the hold");
+      // "Sync now" isn't held either.
+      const before = hits;
+      await sched.now();
+      assert.ok(hits > before, "Sync now goes through the hold");
+    } finally {
+      await sched.shutdown(5_000);
+      server.close();
+    }
+  });
+
   test("9. sync requested while another runs: operations are serialised", async () => {
     let active = 0;
     let maxActive = 0;

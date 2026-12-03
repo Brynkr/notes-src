@@ -81,9 +81,17 @@ export class SyncEngine extends EventEmitter {
   status: SyncStatus = { state: "syncing", lastSyncMs: null, lastAttemptMs: null, message: null, conflicts: [], ahead: 0, skipped: [] };
   /** Kind of the last failure (null after a success), so the scheduler can tell throttling from a dropped connection. */
   lastErrorKind: GitErrorKind | null = null;
+  /**
+   * While the remote is throttling us, automatic syncs wait until this time
+   * (set by SyncScheduler). Checked when a queued sync is about to run, so one
+   * queued before the 429 came back doesn't hit the remote straight after it.
+   */
+  holdUntil = 0;
 
   private chain: Promise<unknown> = Promise.resolve();
   private queued: Promise<SyncStatus> | null = null;
+  /** True if anyone waiting on `queued` asked for it directly (not an automatic sync). */
+  private queuedForced = false;
 
   constructor(opts: SyncOptions) {
     super();
@@ -99,11 +107,19 @@ export class SyncEngine extends EventEmitter {
   /**
    * Ask for a sync. Requests made while a sync is running cause exactly one
    * more run after it; requests made while one is already waiting join it.
+   * `auto` requests (save, timer, focus) are dropped if, when their turn
+   * comes, the remote is throttling us (`holdUntil`) and nobody else joined.
    */
-  request(): Promise<SyncStatus> {
-    if (this.queued) return this.queued;
+  request(opts: { auto?: boolean } = {}): Promise<SyncStatus> {
+    if (this.queued) {
+      if (!opts.auto) this.queuedForced = true;
+      return this.queued;
+    }
+    this.queuedForced = !opts.auto;
     const p = this.chain.then(() => {
       this.queued = null;
+      const forced = this.queuedForced;
+      if (!forced && Date.now() < this.holdUntil) return this.status;
       return this.syncOnce();
     });
     this.queued = p;
@@ -490,8 +506,6 @@ export class SyncScheduler {
   private lastFocusSync = 0;
   /** Failed attempts in a row while offline or throttled; drives the backoff. */
   private failures = 0;
-  /** While throttled, automatic syncs (save, timer, focus) wait until this time. "Sync now" doesn't. */
-  private holdUntil = 0;
   readonly engine: SyncEngine;
   readonly idleMs: number;
   readonly intervalMs: number;
@@ -522,10 +536,15 @@ export class SyncScheduler {
     }
   }
 
-  /** An automatic sync, skipped while the remote has asked us to slow down. */
+  /**
+   * An automatic sync, skipped while the remote has asked us to slow down
+   * (`engine.holdUntil`; "Sync now" isn't held). The engine checks the hold
+   * again when the sync's turn comes, in case it was queued behind one that
+   * got a 429.
+   */
   private auto(): void {
-    if (Date.now() < this.holdUntil) return;
-    void this.engine.request();
+    if (Date.now() < this.engine.holdUntil) return;
+    void this.engine.request({ auto: true });
   }
 
   /** A note was saved: sync once the editor has been idle for a while. */
@@ -563,13 +582,13 @@ export class SyncScheduler {
     if (this.stopped || s.state === "syncing") return;
     if (s.state !== "offline") {
       this.failures = 0;
-      this.holdUntil = 0;
+      this.engine.holdUntil = 0;
       return;
     }
     this.failures++;
     const rateLimited = this.engine.lastErrorKind === "rate-limited";
     const delay = this.retryDelay(this.failures, rateLimited);
-    this.holdUntil = rateLimited ? Date.now() + delay : 0;
+    this.engine.holdUntil = rateLimited ? Date.now() + delay : 0;
     if (this.offlineTimer) clearTimeout(this.offlineTimer);
     this.offlineTimer = setTimeout(() => {
       this.offlineTimer = null;
