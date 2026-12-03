@@ -83,6 +83,12 @@ const clickSafe = async (selector) => {
     }
   }
 };
+/** The folder picker is open and its first listing is in (the picker is reused: the box is cleared on opening). */
+const pickerReady = () =>
+  page.waitForFunction(() => {
+    const box = document.querySelector(".dialog-backdrop:not([hidden]) .picker-dialog .picker-bar .text-input");
+    return box && box.value !== "" && document.querySelector(".picker-dialog .picker-row");
+  });
 const treeNames = () => page.$$eval(".tree .tree-row .tree-name", (els) => els.map((e) => e.textContent));
 /** Colour of the first editor token with this exact text, and of plain editor text. */
 const tokenColor = (text) =>
@@ -353,7 +359,7 @@ try {
     fs.writeFileSync(path.join(proj, "src", "app.py"), "def main():\n    pass\n");
     // A plain browser tab has no OS chooser: Notes' own folder browser opens.
     await page.click(".outside-add");
-    await page.waitForSelector(".picker-dialog .picker-row");
+    await pickerReady();
     await page.screenshot({ path: path.join(SHOTS, "picker-home.png") });
     // Type the parent folder, then click into the project and add it.
     await page.$eval(".picker-bar .text-input", (e, v) => {
@@ -408,9 +414,7 @@ try {
 
     await clickSafe('.explorer-tabs [data-tab="files"]');
     await clickSafe(".outside-add");
-    await page.waitForSelector(".picker-dialog .picker-bar .text-input");
-    // Wait for the first listing: arriving after the path is typed, it would replace it (seen under load).
-    await page.waitForFunction(() => document.querySelector(".picker-bar .text-input")?.value !== "");
+    await pickerReady();
     await page.$eval(".picker-bar .text-input", (e, v) => {
       e.value = v;
     }, gadget);

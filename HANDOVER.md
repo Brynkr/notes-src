@@ -637,3 +637,8 @@ otes-exe-test-*` copies.
 - *Start-up JS:* Settings, History and Trash load the first time they open (like Diagnostics and Keyboard): 585 → 566 KB.
 - *Budgets:* new "main thread after a save elsewhere" 40 ms; the test also checks that no list fetch happens and the saved note goes to the top. The music search now looks for a song that exists at any `PERF_TRACKS`.
 - *Tests:* `tests/server/notes.test.ts` "start-up cache" (cache used, changed file re-read, deleted file gone, other folder or build ignored); `http.test.ts` (gzip only for other machines that accept it and only for big replies; a save's event carries the entry, a conflict copy's doesn't).
+
+**3 Dec 2026: flaky IDE UI test fixed; two real races behind it.** Requested by the owner. `tests/ui/ide.mjs` failed about 2 runs in 3 on unchanged code, at its folder steps.
+- *Folder picker:* the picker is reused, and its path box kept the last folder. The test's "first listing arrived" check passed at once; the path it then typed was replaced by the late start listing. A user typing while the first listing loads lost their path the same way. Now `pick()` clears the box, list and places, and a listing that arrives after the user changed the box leaves the box alone (`FolderPicker.go`).
+- *Outside folders in the tree:* every list refresh in IDE mode re-reads them (`Explorer.refreshOutside`), unordered. A save in an outside folder starts one; if its reply came after "Remove from the list"'s own refresh, the removed folder was drawn back. Now only the latest refresh applies.
+- *Test:* `pickerReady()` waits for the visible picker and its first listing. 6 runs in a row passed (one under extra load).

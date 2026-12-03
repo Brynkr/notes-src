@@ -84,6 +84,7 @@ export class Explorer {
   private files: NoteMeta[] = [];
   private folders: string[] = [];
   private outside: OutsideFolder[] = [];
+  private outsideSeq = 0;
   private readonly outsideData = new Map<string, OutsideData>();
   /** Open folders, by tree key: "m:<path in mode>" or "o:<id>" / "o:<id>:<path>". */
   private readonly expanded = new Set<string>();
@@ -185,15 +186,23 @@ export class Explorer {
   /** Re-read the outside folders and the contents of the open ones. */
   async refreshOutside(): Promise<void> {
     if (!this.deps.local()) {
+      this.outsideSeq++;
       this.outside = [];
       return this.renderTree();
     }
+    // Every list refresh calls this; an older reply arriving late (say, from before a
+    // folder was removed) must not draw over a newer one.
+    const seq = ++this.outsideSeq;
+    let list: OutsideFolder[];
     try {
-      this.outside = await api.outside();
+      list = await api.outside();
     } catch {
-      this.outside = [];
+      list = [];
     }
-    await Promise.all(this.outside.filter((o) => this.expanded.has(`o:${o.id}`)).map((o) => this.loadOutside(o.id)));
+    if (seq !== this.outsideSeq) return;
+    await Promise.all(list.filter((o) => this.expanded.has(`o:${o.id}`)).map((o) => this.loadOutside(o.id)));
+    if (seq !== this.outsideSeq) return;
+    this.outside = list;
     this.renderTree();
   }
 

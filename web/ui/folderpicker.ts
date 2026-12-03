@@ -71,6 +71,12 @@ export class FolderPicker {
 
   /** Show the chooser; resolves with the chosen folder, or null. */
   pick(start?: string): Promise<string | null> {
+    // Opened again: nothing from last time shows while the first listing loads.
+    this.current = null;
+    this.pathInput.value = "";
+    this.list.replaceChildren();
+    this.placesEl.replaceChildren();
+    this.error.hidden = true;
     this.el.hidden = false;
     void this.go(start ?? "");
     return new Promise((resolve) => (this.resolve = resolve));
@@ -95,12 +101,14 @@ export class FolderPicker {
 
   private async go(path: string): Promise<boolean> {
     const seq = ++this.seq;
+    const box = this.pathInput.value;
     try {
       const res = await api.browse<BrowseResult>(path);
       if (seq !== this.seq) return false; // a newer click won
       this.current = res;
       this.error.hidden = true;
-      this.render();
+      // A path typed while this was loading stays in the box (Enter or "Add" goes there).
+      this.render(this.pathInput.value === box);
       return true;
     } catch (err) {
       if (seq !== this.seq) return false;
@@ -110,9 +118,9 @@ export class FolderPicker {
     }
   }
 
-  private render(): void {
+  private render(setBox: boolean): void {
     const c = this.current!;
-    this.pathInput.value = c.path;
+    if (setBox) this.pathInput.value = c.path;
     this.placesEl.replaceChildren(...c.places.map((p) => h("button", { type: "button", class: "chip", onclick: () => void this.go(p.path) }, p.name)));
     const sep = c.path.includes("\\") ? "\\" : "/";
     const join = (name: string) => (c.path.endsWith(sep) ? c.path + name : c.path + sep + name);
