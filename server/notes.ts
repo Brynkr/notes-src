@@ -14,6 +14,7 @@ import { extractTitle, parseTags, splitFrontMatter } from "../shared/markdown.ts
 import { conflictCopyName, isConflictCopy } from "./sync.ts";
 import { MODE_FOLDER, modeFolderOf, type Mode } from "../shared/modes.ts";
 import { formatOrder, normalizeOrder, ORDER_FILE, parseOrder, type NoteOrder } from "../shared/order.ts";
+import { BUILD } from "../shared/version.ts";
 import { baseName, IMAGE_TYPES, isImagePath, isNotePath, isTextFile, MAX_IMAGE_BYTES, SKIP_DIRS } from "../shared/files.ts";
 
 export { extractTitle, parseTags, splitFrontMatter };
@@ -108,7 +109,17 @@ export interface NoteStoreOptions {
   now?: () => Date;
   /** Send reads/saves of a moved root note to Home/ (the notes folder only; not outside folders). */
   followMoves?: boolean;
+  /**
+   * Where to keep what the first scan learns (hash, title, tags per file, by size and
+   * modified time), so the next start reads only files that changed. None: no cache.
+   */
+  cacheFile?: string;
 }
+
+/** Bumped by every build: a new version may read titles or tags differently. */
+/** Files a scan reads at once. */
+const SCAN_PARALLEL = 16;
+const CACHE_TAG = `notes-cache 1 ${BUILD}`;
 
 interface Known {
   hash: string;
@@ -149,7 +160,42 @@ export class NoteStore extends EventEmitter<NoteStoreEvents> {
     this.machineName = opts.machineName;
     this.now = opts.now ?? (() => new Date());
     this.followMoves = opts.followMoves ?? true;
+    this.cacheFile = opts.cacheFile ?? null;
   }
+
+  private readonly cacheFile: string | null;
+  /** What the last run knew, until the first full scan has used it. */
+  private cached: Map<string, Known> | null = null;
+
+  private async readCache(): Promise<Map<string, Known>> {
+    if (!this.cacheFile) return new Map();
+    try {
+      const c = JSON.parse(await fs.readFile(this.cacheFile, "utf8")) as { tag?: string; root?: string; known?: [string, Known][] };
+      if (c.tag === CACHE_TAG && c.root === this.root && Array.isArray(c.known)) return new Map(c.known);
+    } catch {
+      /* none yet, or unreadable: read the files */
+    }
+    return new Map();
+  }
+
+  /** Write what is known now (also when the app stops, so edits since the start count next time). */
+  saveCache(): Promise<void> {
+    const file = this.cacheFile;
+    if (!file) return Promise.resolve();
+    // One at a time, so an older write never lands after a newer one.
+    this.cacheWrite = this.cacheWrite.then(async () => {
+      try {
+        await fs.mkdir(path.dirname(file), { recursive: true });
+        const tmp = `${file}.${randomBytes(4).toString("hex")}.tmp`;
+        await fs.writeFile(tmp, JSON.stringify({ tag: CACHE_TAG, root: this.root, known: [...this.known] }));
+        await fs.rename(tmp, file);
+      } catch {
+        /* only a cache */
+      }
+    });
+    return this.cacheWrite;
+  }
+  private cacheWrite: Promise<void> = Promise.resolve();
 
   resolve(rel: string): string {
     return resolveNotePath(this.root, rel);
@@ -201,44 +247,63 @@ export class NoteStore extends EventEmitter<NoteStoreEvents> {
     const deleted: string[] = [];
     const paths = only ?? (await this.walk());
     const seen = new Set<string>();
-    for (const rel of paths) {
+    // The first full scan: files unchanged since the last run come from the cache, unread.
+    const first = !only && this.known.size === 0 && this.cacheFile !== null && this.cached === null;
+    const cached = first ? (this.cached = await this.readCache()) : null;
+    let read = 0;
+    const one = async (rel: string): Promise<void> => {
       let abs: string;
       try {
         abs = this.resolve(rel);
       } catch {
-        continue;
+        return;
       }
       let st;
       try {
         st = await fs.stat(abs);
       } catch {
         if (this.known.delete(rel)) deleted.push(rel);
-        continue;
+        return;
       }
-      if (!st.isFile()) continue;
+      if (!st.isFile()) return;
       if (!isNotePath(rel) && st.size > MAX_NOTE_BYTES) {
         // A code file grew past the limit: stop tracking it (never opened or written).
         if (this.known.delete(rel)) deleted.push(rel);
-        continue;
+        return;
       }
       seen.add(rel);
       const prev = this.known.get(rel);
-      if (prev && prev.mtimeMs === st.mtimeMs && prev.size === st.size) continue;
+      if (prev && prev.mtimeMs === st.mtimeMs && prev.size === st.size) return;
+      const hit = cached?.get(rel);
+      if (hit && hit.mtimeMs === st.mtimeMs && hit.size === st.size) {
+        this.known.set(rel, hit);
+        changed.push(rel);
+        return;
+      }
+      read++;
       if (!isNotePath(rel)) {
         // Code and text files: no need to read them to list them (title = filename).
         // Size + mtime stand in for the hash until the file is opened or saved.
         const hash = `m:${st.size}:${Math.round(st.mtimeMs)}`;
         this.known.set(rel, { hash, mtimeMs: st.mtimeMs, size: st.size, meta: metaFor(rel, "", st.mtimeMs, hash) });
         if (!prev || prev.hash !== hash) changed.push(rel);
-        continue;
+        return;
       }
       const buf = await fs.readFile(abs).catch(() => null);
-      if (!buf) continue;
+      if (!buf) return;
       const hash = sha256(buf);
       const meta = metaFor(rel, buf.toString("utf8"), st.mtimeMs, hash);
       this.known.set(rel, { hash, mtimeMs: st.mtimeMs, size: st.size, meta });
       if (!prev || prev.hash !== hash) changed.push(rel);
-    }
+    };
+    // Several files at once: the disk (an SD card on the Pi) answers faster than one by one.
+    let next = 0;
+    const worker = async () => {
+      while (next < paths.length) await one(paths[next++]);
+    };
+    await Promise.all(Array.from({ length: Math.min(SCAN_PARALLEL, paths.length) }, worker));
+    changed.sort();
+    deleted.sort();
     if (!only) {
       for (const rel of [...this.known.keys()]) {
         if (!seen.has(rel)) {
@@ -246,6 +311,10 @@ export class NoteStore extends EventEmitter<NoteStoreEvents> {
           deleted.push(rel);
         }
       }
+    }
+    if (cached) {
+      this.cached = new Map(); // used up
+      if (read || cached.size !== this.known.size) void this.saveCache();
     }
     if (changed.length) this.emit("changed", changed);
     if (deleted.length) this.emit("deleted", deleted);

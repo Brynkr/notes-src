@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import http from "node:http";
+import zlib from "node:zlib";
 import type { AddressInfo } from "node:net";
 import { after, before, describe, test } from "node:test";
 import { hashPassword } from "../../server/config.ts";
@@ -174,6 +175,95 @@ describe("HTTP API", () => {
 
   test("foreign Host header is rejected on loopback (DNS rebinding)", async () => {
     assert.equal(await getWithHost(s.base, "evil.example:80"), 421);
+  });
+});
+
+describe("HTTP API: replies other machines get, and save events", () => {
+  let s: Awaited<ReturnType<typeof start>>;
+  before(async () => {
+    s = await start();
+  });
+  after(async () => {
+    await s.close();
+    fs.rmSync(s.dir, { recursive: true, force: true });
+  });
+  const H = { "Content-Type": "application/json", "X-Notes-App": "1" };
+
+  /** GET with raw bytes back (fetch would undo the gzip itself). */
+  const raw = (base: string, p: string, headers: Record<string, string>) =>
+    new Promise<{ encoding: string | undefined; vary: string | undefined; body: Buffer }>((resolve, reject) => {
+      http
+        .get({ host: "127.0.0.1", port: new URL(base).port, path: p, headers }, (res) => {
+          const chunks: Buffer[] = [];
+          res.on("data", (c: Buffer) => chunks.push(c));
+          res.on("end", () => resolve({ encoding: res.headers["content-encoding"], vary: res.headers.vary, body: Buffer.concat(chunks) }));
+        })
+        .on("error", reject);
+    });
+
+  test("big JSON is gzipped for other machines (through tailscale serve), never for this computer", async () => {
+    for (let i = 0; i < 120; i++) {
+      await fetch(`${s.base}/api/notes`, { method: "POST", headers: H, body: JSON.stringify({ title: `A note with a fairly long title, number ${i}` }) });
+    }
+    const local = await raw(s.base, "/api/notes", { "Accept-Encoding": "gzip" });
+    assert.equal(local.encoding, undefined, "this computer: plain");
+    const list = JSON.parse(local.body.toString("utf8"));
+    assert.equal(list.length, 120);
+    assert.ok(local.body.length > 16 * 1024, "big enough to be worth it");
+    const remote = await raw(s.base, "/api/notes", { "Accept-Encoding": "gzip, deflate", "X-Forwarded-For": "100.64.0.7" });
+    assert.equal(remote.encoding, "gzip");
+    assert.equal(remote.vary, "Accept-Encoding");
+    assert.ok(remote.body.length < local.body.length / 3);
+    assert.deepEqual(JSON.parse(zlib.gunzipSync(remote.body).toString("utf8")), list);
+    const noGzip = await raw(s.base, "/api/notes", { "X-Forwarded-For": "100.64.0.7" });
+    assert.equal(noGzip.encoding, undefined, "only when the client accepts it");
+    const small = await raw(s.base, "/api/info", { "Accept-Encoding": "gzip", "X-Forwarded-For": "100.64.0.7" });
+    assert.equal(small.encoding, undefined, "small replies stay plain");
+  });
+
+  test("a save tells other windows the note's new list entry; a conflict copy just says the list changed", async () => {
+    const events: { type: string; changed?: { path: string; hash: string; title: string }[] }[] = [];
+    const req = http.get({ host: "127.0.0.1", port: new URL(s.base).port, path: "/api/events" }, (res) => {
+      let buf = "";
+      res.setEncoding("utf8");
+      res.on("data", (c: string) => {
+        buf += c;
+        for (let i = buf.indexOf("\n\n"); i >= 0; i = buf.indexOf("\n\n")) {
+          const block = buf.slice(0, i);
+          buf = buf.slice(i + 2);
+          const data = block.split("\n").find((l) => l.startsWith("data: "));
+          if (data) events.push(JSON.parse(data.slice(6)));
+        }
+      });
+    });
+    try {
+      const waitFor = async (ok: () => boolean) => {
+        for (let t = 0; !ok(); t++) {
+          if (t > 200) throw new Error("no event");
+          await new Promise((r) => setTimeout(r, 10));
+        }
+      };
+      await waitFor(() => events.some((e) => e.type === "status"));
+      const created = await (await fetch(`${s.base}/api/notes`, { method: "POST", headers: H, body: JSON.stringify({ title: "Evented" }) })).json();
+      await waitFor(() => events.some((e) => e.type === "notes-changed")); // the create's own
+      events.length = 0;
+      const saved = await (await fetch(`${s.base}/api/note`, { method: "PUT", headers: H, body: JSON.stringify({ path: created.path, text: "# Renamed\n\nbody\n", baseHash: created.hash }) })).json();
+      await waitFor(() => events.some((e) => e.type === "notes-changed"));
+      const ev = events.find((e) => e.type === "notes-changed")!;
+      assert.equal(ev.changed?.length, 1);
+      assert.equal(ev.changed[0].path, created.path);
+      assert.equal(ev.changed[0].hash, saved.hash);
+      assert.equal(ev.changed[0].title, "Renamed");
+
+      // Saved over a stale hash: the disk version goes to a conflict copy, a new note, so no patch.
+      events.length = 0;
+      const clash = await (await fetch(`${s.base}/api/note`, { method: "PUT", headers: H, body: JSON.stringify({ path: created.path, text: "# Other\n", baseHash: created.hash }) })).json();
+      assert.ok(clash.conflictCopy);
+      await waitFor(() => events.some((e) => e.type === "notes-changed"));
+      assert.equal(events.find((e) => e.type === "notes-changed")!.changed, undefined);
+    } finally {
+      req.destroy();
+    }
   });
 });
 

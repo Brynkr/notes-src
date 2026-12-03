@@ -23,8 +23,6 @@ import { setJamaPreview, setJamaUrl } from "./editor/jama.ts";
 import { Sidebar } from "./ui/sidebar.ts";
 import { ConflictBanner, originalOf, StatusBar } from "./ui/statusbar.ts";
 import { QuickSwitcher } from "./ui/switcher.ts";
-import { TrashDialog } from "./ui/trash.ts";
-import { HistoryDialog } from "./ui/history.ts";
 import { AppearanceStore } from "./appearance/prefs.ts";
 import { explainGitProblem } from "../shared/gitproblems.ts";
 import { setMusicAvailable, TopBar } from "./ui/appearance.ts";
@@ -33,7 +31,6 @@ import { setSmoothScrolling } from "./ui/scrolling.ts";
 // Apply the saved look before anything renders (setup screen included).
 const appearance = new AppearanceStore();
 appearance.apply();
-import { renderSetup, SettingsDialog } from "./ui/settings.ts";
 
 const workspace = new Workspace();
 const buffers = new BufferStore();
@@ -204,6 +201,34 @@ function compareConflict(copy: string): void {
   }
 }
 
+/**
+ * A save (here or elsewhere) changed these notes only: update them in the list we
+ * have instead of fetching all of it again (2,000 notes are about 400 KB, per save,
+ * per window). False when a full fetch is needed anyway.
+ */
+function patchNotes(changed: NoteMeta[]): boolean {
+  // IDE mode also lists code files and folders; a fetch already coming would undo the patch.
+  if (ide.value || refreshing || refreshTimer || !orderLoaded) return false;
+  const at = new Map(notes.map((n, i) => [n.path, i]));
+  const next = notes.slice();
+  let touched = false;
+  for (const m of changed) {
+    if (!isNotePath(m.path)) continue;
+    const i = at.get(m.path);
+    if (i === undefined) next.push(m);
+    else if (next[i].hash !== m.hash || next[i].title !== m.title || next[i].modifiedMs !== m.modifiedMs) next[i] = m;
+    else continue;
+    touched = true;
+  }
+  if (!touched) return true;
+  notes = next.sort((a, b) => b.modifiedMs - a.modifiedMs);
+  rebuildLinkKeys();
+  sidebar.setNotes(modeNotes());
+  grid.notesChanged();
+  sidebar.setActivePath(workspace.active.notePath);
+  return true;
+}
+
 let refreshTimer: ReturnType<typeof setTimeout> | null = null;
 let refreshing: Promise<void> | null = null;
 function refreshNotesSoon(): void {
@@ -318,7 +343,7 @@ async function chooseOutsideFolder(m: typeof import("./ide.ts")): Promise<void> 
 let serverIsLocal = false;
 
 const sidebar = new Sidebar({
-  showTrash: () => void trashDialog.show(),
+  showTrash: () => void showTrash(),
   today: openDailyNote,
   open: openNote,
   create: createNote,
@@ -432,7 +457,7 @@ const grid = new PaneGrid({
     workspace.open(path, paneId);
     requestAnimationFrame(() => grid.focusActive());
   },
-  showHistory: (target) => void historyDialog.show(target),
+  showHistory: (target) => void showHistory(target),
   reveal: (folder) => {
     setSidebarOpen(true);
     explorer?.reveal(folder);
@@ -455,13 +480,30 @@ const switcher = new QuickSwitcher({
   cancel: () => grid.focusActive(),
 });
 
-const historyDialog = new HistoryDialog({ onClosed: () => grid.focusActive() });
+// History, Trash and Settings load the first time they open: none is needed at start-up.
+let historyDialog: import("./ui/history.ts").HistoryDialog | null = null;
+async function showHistory(target: import("./ui/history.ts").HistoryTarget): Promise<void> {
+  if (!historyDialog) {
+    const { HistoryDialog } = await import("./ui/history.ts");
+    historyDialog ??= new HistoryDialog({ onClosed: () => grid.focusActive() });
+    root.append(historyDialog.el);
+  }
+  await historyDialog.show(target);
+}
 
-const trashDialog = new TrashDialog({
-  onRestored: (path) => void refreshNotes().then(() => openNote(path, false)),
-  onClosed: () => grid.focusActive(),
-  mode: () => mode.value,
-});
+let trashDialog: import("./ui/trash.ts").TrashDialog | null = null;
+async function showTrash(): Promise<void> {
+  if (!trashDialog) {
+    const { TrashDialog } = await import("./ui/trash.ts");
+    trashDialog ??= new TrashDialog({
+      onRestored: (path) => void refreshNotes().then(() => openNote(path, false)),
+      onClosed: () => grid.focusActive(),
+      mode: () => mode.value,
+    });
+    root.append(trashDialog.el);
+  }
+  await trashDialog.show();
+}
 
 /** Jama hover previews: set up on the server (address, client ID, secret) and wanted on this device. */
 let jamaReady = false;
@@ -469,7 +511,16 @@ function applyJamaPreview(): void {
   setJamaPreview(jamaReady && appearance.value.jamaPreview ? api.jamaItem : null);
 }
 
-const settingsDialog = new SettingsDialog({
+let settingsDialog: import("./ui/settings.ts").SettingsDialog | null = null;
+async function showSettings(): Promise<void> {
+  if (!settingsDialog) {
+    const { SettingsDialog } = await import("./ui/settings.ts");
+    settingsDialog ??= makeSettings(SettingsDialog);
+    root.append(settingsDialog.el);
+  }
+  await settingsDialog.show();
+}
+const makeSettings = (SettingsDialog: typeof import("./ui/settings.ts").SettingsDialog) => new SettingsDialog({
   onClosed: () => {
     grid.focusActive();
     // The Jama address may have changed: re-link without a reload.
@@ -505,7 +556,7 @@ async function openDiagnostics(): Promise<void> {
         largestOpenChars: Math.max(0, ...buffers.all().map((b) => b.doc.length)),
         performanceMode: appearance.value.performance,
       }),
-      onClosed: () => (settingsDialog.isOpen ? undefined : grid.focusActive()),
+      onClosed: () => (settingsDialog?.isOpen ? undefined : grid.focusActive()),
     });
     root.append(diagnosticsDialog.el);
   }
@@ -517,7 +568,7 @@ let keyboardDialog: import("./ui/keyboard.ts").KeyboardDialog | null = null;
 async function openKeyboard(): Promise<void> {
   if (!keyboardDialog) {
     const { KeyboardDialog } = await import("./ui/keyboard.ts");
-    keyboardDialog = new KeyboardDialog({ onClosed: () => (settingsDialog.isOpen ? undefined : grid.focusActive()) });
+    keyboardDialog = new KeyboardDialog({ onClosed: () => (settingsDialog?.isOpen ? undefined : grid.focusActive()) });
     root.append(keyboardDialog.el);
   }
   keyboardDialog.show();
@@ -637,7 +688,7 @@ function musicVolume(by: number): boolean {
 
 statusbar.el.append(
   terminalBtn,
-  h("button", { class: "icon-btn", title: `Settings (${isMac ? "⌘" : "Ctrl"}+,)`, "aria-label": "Settings", html: icons.gear, onclick: () => void settingsDialog.show() }),
+  h("button", { class: "icon-btn", title: `Settings (${isMac ? "⌘" : "Ctrl"}+,)`, "aria-label": "Settings", html: icons.gear, onclick: () => void showSettings() }),
 );
 
 const resizer = h("div", { class: "resizer", role: "separator", "aria-orientation": "vertical", title: "Drag to resize" });
@@ -662,7 +713,7 @@ appearance.onChange((a, changed) => {
 });
 const main = h("main", { class: "main" }, topbar.el, banner.el, grid.el, terminalHost, musicSlots.bottom, statusbar.el);
 sidebar.el.querySelector(".sidebar-foot")?.before(musicSlots.sidebar);
-const root = h("div", { class: "app" }, sidebar.el, resizer, scrim, main, switcher.el, settingsDialog.el, trashDialog.el, historyDialog.el);
+const root = h("div", { class: "app" }, sidebar.el, resizer, scrim, main, switcher.el);
 
 function showNewNote(): void {
   setSidebarOpen(true);
@@ -818,7 +869,7 @@ registerCommands([
     grid.focusActive();
   }),
   app("save", "Save now", ["Mod-s"], () => saveAll()), // also stops the browser's "Save page" dialog
-  { ...app("settings", "Settings", ["Mod-,"], () => void settingsDialog.show()), inTerminal: true },
+  { ...app("settings", "Settings", ["Mod-,"], () => void showSettings()), inTerminal: true },
   app("keyboardShortcuts", "Keyboard shortcuts", ["Mod-k Mod-s"], () => void openKeyboard()),
   app("performanceMode", "Performance mode on or off", [], () => {
     appearance.set({ performance: !appearance.value.performance });
@@ -876,7 +927,7 @@ const connectEvents = () => subscribe(
         buffers.remoteDeleted(ev.path);
         break;
       case "notes-changed":
-        refreshNotesSoon();
+        if (!ev.changed || !patchNotes(ev.changed)) refreshNotesSoon();
         if (ide.value && explorer?.showingChanges) refreshChangesSoon();
         warmSoon();
         break;
@@ -974,6 +1025,7 @@ async function boot(): Promise<void> {
   if (!info.configured) {
     const ssh = await api.settings().then((s) => s.sshPublicKey, () => null);
     placeholder.classList.remove("booting");
+    const { renderSetup } = await import("./ui/settings.ts");
     renderSetup(placeholder, info, ssh);
     return;
   }
@@ -1063,22 +1115,30 @@ async function warmOfflineCache(): Promise<void> {
     if (!(await api.info().then(() => true, () => false))) return;
     await api.list().catch(() => undefined);
     const next: Record<string, string> = {};
-    for (const n of notes.slice(0, 1000)) {
-      if (warm[n.path] !== n.hash) {
-        if (!notes.some((m) => m.path === n.path)) continue; // deleted meanwhile
-        // Fetching through the service worker stores it in the offline cache.
-        const err = await api.read(n.path).then(() => null, (e: unknown) => e as ApiError);
-        if (err && err.status === 404) continue;
-        if (err) return; // offline or server gone: try again next time
-        await new Promise((r) => setTimeout(r, 20)); // stay out of the way
+    const keep = () => {
+      try {
+        localStorage.setItem(WARM_KEY, JSON.stringify(next));
+      } catch {
+        /* storage full */
       }
+    };
+    const want = notes.slice(0, 1000);
+    const wanted = new Set(want.map((n) => n.path));
+    // What's already cached stays counted, so a pass cut short (reload, offline) carries on next time.
+    for (const [p, hash] of Object.entries(warm)) if (wanted.has(p)) next[p] = hash;
+    let fetched = 0;
+    for (const n of want) {
+      if (warm[n.path] === n.hash) continue;
+      if (!notes.some((m) => m.path === n.path)) continue; // deleted meanwhile
+      // Fetching through the service worker stores it in the offline cache.
+      const err = await api.read(n.path).then(() => null, (e: unknown) => e as ApiError);
+      if (err && err.status === 404) continue;
+      if (err) return keep(); // offline or server gone: carry on next time
       next[n.path] = n.hash;
+      if (++fetched % 50 === 0) keep();
+      await new Promise((r) => setTimeout(r, 20)); // stay out of the way
     }
-    try {
-      localStorage.setItem(WARM_KEY, JSON.stringify(next));
-    } catch {
-      /* storage full */
-    }
+    keep();
   } finally {
     warming = false;
   }

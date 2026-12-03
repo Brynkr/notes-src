@@ -7,7 +7,7 @@ import { EventEmitter } from "node:events";
 import { createHash } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
-import type { ChangeEntry, CommitEntry, HistoryEntry, ServerEvent, SyncStatusDto } from "../shared/types.ts";
+import type { ChangeEntry, CommitEntry, HistoryEntry, NoteMeta, ServerEvent, SyncStatusDto } from "../shared/types.ts";
 import { dataDir, type Config } from "./config.ts";
 import { Git, Queue } from "./git.ts";
 import { NoteStore } from "./notes.ts";
@@ -78,8 +78,9 @@ export class NotesRuntime extends EventEmitter<RuntimeEvents> {
     this.notesRoot = path.resolve(cfg.repoPath, cfg.notesDir);
     this.git = new Git(repoRoot);
     const worktreeLock = new Queue();
-    this.store = new NoteStore({ root: this.notesRoot, worktreeLock, machineName: cfg.machineName });
-    const indexFile = (this.indexFile = path.join(dataDir(), "index", createHash("sha256").update(this.notesRoot).digest("hex").slice(0, 16) + ".sqlite"));
+    const cacheKey = createHash("sha256").update(this.notesRoot).digest("hex").slice(0, 16);
+    this.store = new NoteStore({ root: this.notesRoot, worktreeLock, machineName: cfg.machineName, cacheFile: path.join(dataDir(), "index", `${cacheKey}.notes.json`) });
+    const indexFile = (this.indexFile = path.join(dataDir(), "index", `${cacheKey}.sqlite`));
     this.search = new SearchIndex(indexFile);
     this.engine = new SyncEngine({ git: this.git, remote: cfg.remote, branch: cfg.branch, machineName: cfg.machineName, worktreeLock });
     this.scheduler = new SyncScheduler(this.engine, { idleMs: cfg.syncIdleSeconds * 1000, intervalMs: cfg.syncIntervalSeconds * 1000 });
@@ -140,7 +141,9 @@ export class NotesRuntime extends EventEmitter<RuntimeEvents> {
         const k = this.store.known.get(p);
         if (k) this.emitEvent({ type: "note-changed", path: p, hash: k.hash });
       }
-      this.emitEvent({ type: "notes-changed" });
+      // Edited or new files (pulled by a sync, or changed by another program): their entries only.
+      const metas = paths.map((p) => this.store.known.get(p)?.meta);
+      this.emitEvent(metas.every((m) => m) ? { type: "notes-changed", changed: metas as NoteMeta[] } : { type: "notes-changed" });
       this.emitEvent({ type: "status", status: this.status() });
     });
     this.watcher.on("deleted", (paths) => {
@@ -359,6 +362,7 @@ export class NotesRuntime extends EventEmitter<RuntimeEvents> {
     if (this.cfg.sync) await this.scheduler.shutdown(finalSyncMs);
     this.flushIndex();
     this.search.close();
+    await this.store.saveCache(); // edits since the start: unread next time too
     this.removeAllListeners();
   }
 }

@@ -52,6 +52,8 @@ export class Sidebar {
   private searchSeq = 0;
   /** What the list last drew; refreshes that change nothing visible skip the rebuild. */
   private drawn = "";
+  /** The plain list's rows by path, with what each shows: a redraw reuses the ones that haven't changed. */
+  private rows = new Map<string, { shows: string; el: HTMLElement }>();
   private readonly deps: SidebarDeps;
 
   constructor(deps: SidebarDeps) {
@@ -197,9 +199,22 @@ export class Sidebar {
 
   setActivePath(path: string | null): void {
     this.activePath = path;
-    for (const el of this.list.querySelectorAll<HTMLElement>("[data-path]")) {
-      el.classList.toggle("active", el.dataset.path === path);
-      el.setAttribute("aria-selected", String(el.dataset.path === path));
+    this.markActive();
+  }
+
+  /** Only the rows that were or are now active change (the list may have thousands). */
+  private markActive(): void {
+    const path = this.activePath;
+    for (const el of [...this.list.getElementsByClassName("active")]) {
+      if ((el as HTMLElement).dataset.path === path) continue;
+      el.classList.remove("active");
+      el.setAttribute("aria-selected", "false");
+    }
+    if (path === null) return;
+    const el = this.hits === null ? this.rows.get(path)?.el : this.list.querySelector<HTMLElement>(`[data-path="${CSS.escape(path)}"]`);
+    if (el && !el.classList.contains("active")) {
+      el.classList.add("active");
+      el.setAttribute("aria-selected", "true");
     }
   }
 
@@ -239,7 +254,7 @@ export class Sidebar {
 
   private onSearchInput(): void {
     if (this.searchTimer) clearTimeout(this.searchTimer);
-    this.searchTimer = setTimeout(() => this.runSearch(), 120);
+    this.searchTimer = setTimeout(() => this.runSearch(), 60);
   }
 
   private async runSearch(): Promise<void> {
@@ -342,11 +357,16 @@ export class Sidebar {
   }
 
   render(): void {
-    const drawn = JSON.stringify([this.hits, this.cursor, this.activePath, this.order, this.notes.map((n) => [n.path, n.title, n.conflict, Math.floor(n.modifiedMs / 60000)])]);
-    if (drawn === this.drawn && this.list.childElementCount) return;
+    const drawn = JSON.stringify([this.hits, this.cursor, this.order, this.notes.map((n) => [n.path, n.title, n.conflict, Math.floor(n.modifiedMs / 60000)])]);
+    if (drawn === this.drawn && this.list.childElementCount) return this.markActive();
     this.drawn = drawn;
-    this.list.replaceChildren();
+    this.draw();
+    this.markActive();
+  }
+
+  private draw(): void {
     if (this.hits !== null) {
+      this.list.replaceChildren();
       if (!this.hits.length) {
         this.list.append(h("p", { class: "list-empty" }, "No matches."));
         return;
@@ -360,21 +380,54 @@ export class Sidebar {
       return;
     }
     if (!this.notes.length) {
-      this.list.append(h("p", { class: "list-empty" }, "No notes yet. Press + to write your first one."));
+      this.list.replaceChildren(h("p", { class: "list-empty" }, "No notes yet. Press + to write your first one."));
       return;
     }
     const { pinned, rest } = applyOrder(this.notes, this.order, (n) => pathInMode(n.path));
+    const old = this.rows;
+    const rows = new Map<string, { shows: string; el: HTMLElement }>();
     const row = (n: NoteMeta) => {
       const shown = pathInMode(n.path);
       const folder = shown.includes("/") ? shown.slice(0, shown.lastIndexOf("/")) + " · " : "";
-      return this.item(n.path, n.title, folder + relativeTime(n.modifiedMs), n.conflict, true);
+      const sub = folder + relativeTime(n.modifiedMs);
+      const shows = `${n.title}\n${sub}\n${n.conflict}\n${this.isPinned(n.path)}`;
+      const had = old.get(n.path);
+      const r = had?.shows === shows ? had : { shows, el: this.item(n.path, n.title, sub, n.conflict, true) };
+      rows.set(n.path, r);
+      return r.el;
     };
-    if (pinned.length) {
-      this.list.append(h("div", { class: "list-label" }, "Pinned"), ...pinned.map(row), h("div", { class: "list-label" }, "Notes", this.sortButton()));
-    } else if (this.order.order.length) {
-      this.list.append(h("div", { class: "list-label" }, "Notes", this.sortButton()));
+    const els: HTMLElement[] = [];
+    if (pinned.length) els.push(h("div", { class: "list-label" }, "Pinned"), ...pinned.map(row));
+    if (pinned.length || this.order.order.length) els.push(h("div", { class: "list-label" }, "Notes", this.sortButton()));
+    for (const n of rest) els.push(row(n));
+    this.rows = rows; // rows no longer listed are let go
+    this.place(els);
+  }
+
+  /**
+   * Make the list's children `els`, moving only what's out of place: after a save
+   * the note goes to the top, one move instead of re-inserting thousands of rows.
+   */
+  private place(els: HTMLElement[]): void {
+    const keep = new Set<Element>(els);
+    let child = this.list.firstElementChild;
+    const drop = () => {
+      while (child && !keep.has(child)) {
+        const next: Element | null = child.nextElementSibling;
+        child.remove();
+        child = next;
+      }
+    };
+    for (const el of els) {
+      drop();
+      if (child === el) child = el.nextElementSibling;
+      else this.list.insertBefore(el, child);
     }
-    this.list.append(...rest.map(row));
+    while (child) {
+      const next: Element | null = child.nextElementSibling;
+      child.remove();
+      child = next;
+    }
   }
 }
 

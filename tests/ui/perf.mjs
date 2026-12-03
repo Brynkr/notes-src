@@ -31,6 +31,7 @@ const BUDGET = {
   search: 600,
   serverList: 60,
   serverSave: 60,
+  saveElsewhere: 40, // this window's main thread after a save elsewhere: 22-25 ms (29-35 ms plus a 420 KB list fetch before the list was patched)
   musicScan: 8_000, // first read of MUSIC_TRACKS files (was 9.8 s before the parallel scan)
   musicRescan: 2_500, // nothing changed: from the cache
   musicOpenSongs: 400, // was 2.4 s before rows were made as they scroll near
@@ -281,6 +282,47 @@ try {
   record("server: list notes (average)", avg("GET /api/notes"), BUDGET.serverList);
   record("server: save a note (average)", avg("PUT /api/note"), BUDGET.serverSave);
 
+  // A save from somewhere else (another window, the phone): what it costs this window's
+  // main thread, beyond what the same time costs when idle. Median of 5.
+  await page.evaluate(() => {
+    const i = document.querySelector(".search-input"); // back to the plain list
+    i.value = "";
+    i.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+  await sleep(300);
+  const base = `http://localhost:${PORT}`;
+  const headers = { "Content-Type": "application/json", "X-Notes-App": "1" };
+  const other = small[6];
+  const quiet = async () => {
+    const t = await taskMs();
+    await sleep(1000);
+    return (await taskMs()) - t;
+  };
+  const listFetches = () => page.evaluate(() => performance.getEntriesByType("resource").filter((r) => new URL(r.name).pathname === "/api/notes").length);
+  const fetchedBefore = await listFetches();
+  const saveCosts = [];
+  if (process.env.PROFILE) { await cdp.send("Profiler.enable"); await cdp.send("Profiler.start"); }
+  for (let i = 0; i < 5; i++) {
+    const note = await (await fetch(`${base}/api/note?path=${encodeURIComponent(other)}`)).json();
+    const idle = await quiet();
+    const before = await taskMs();
+    const res = await fetch(`${base}/api/note`, { method: "PUT", headers, body: JSON.stringify({ path: other, text: `${note.text}\nsaved elsewhere ${i}`, baseHash: note.hash }) });
+    assert.equal(res.status, 200);
+    await sleep(1000);
+    saveCosts.push(Math.max(0, (await taskMs()) - before - idle));
+  }
+  if (process.env.PROFILE) {
+    const { profile } = await cdp.send("Profiler.stop");
+    const out = path.join(SHOTS, "perf-save-elsewhere.cpuprofile");
+    fs.writeFileSync(out, JSON.stringify(profile));
+    console.log(`  CPU profile: ${out}`);
+  }
+  // The event carries the saved note: the list is patched, not fetched again, and shows it first.
+  assert.equal(await listFetches(), fetchedBefore, "no list refetch after a save elsewhere");
+  assert.equal(await page.$eval(".note-item", (e) => e.dataset.path), other, "saved note first");
+  saveCosts.sort((a, b) => a - b);
+  record("main thread after a save elsewhere", saveCosts[2], BUDGET.saveElsewhere);
+
   // Music: the server reads a big library, then the library view opens on it.
   const musicIdle = () => waitFor(() => page.evaluate(() => fetch("/api/music").then((r) => r.json()).then((l) => !l.scanning && l.tracks.length)), "music scan", 120_000);
   let t0 = Date.now();
@@ -309,9 +351,10 @@ try {
   await page.click('.music-tabs [data-view="songs"]');
   await page.waitForSelector(".music-track");
   await sleep(300);
+  const song = Math.floor(MUSIC_TRACKS * 0.4321); // a song that exists at any PERF_TRACKS
   record("music: search songs", await timeInPage(
-    `const i = document.querySelector('.music-search'); i.value = 'song 4321'; i.dispatchEvent(new Event('input', { bubbles: true }))`,
-    `const r = document.querySelector('.music-track .mt-title'); return r && r.textContent.startsWith('Song 4321 ')`,
+    `const i = document.querySelector('.music-search'); i.value = 'song ${song}'; i.dispatchEvent(new Event('input', { bubbles: true }))`,
+    `const r = document.querySelector('.music-track .mt-title'); return r && r.textContent.startsWith('Song ${song} ')`,
   ), BUDGET.musicSearch);
   const nodes = await page.evaluate(() => document.querySelectorAll(".music-view *").length);
   console.log(`  (music view: ${nodes} elements after the search)`);

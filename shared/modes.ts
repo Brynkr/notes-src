@@ -18,9 +18,13 @@ export function isMode(x: unknown): x is Mode {
 
 /** The mode folder a path is in, or null if it's outside both. */
 export function modeFolderOf(path: string): Mode | null {
-  const first = path.split("/")[0].toLowerCase();
-  if (!path.includes("/")) return null;
-  for (const m of MODES) if (first === MODE_FOLDER[m].toLowerCase()) return m;
+  // Called for every note on each list redraw: no splitting or lower-casing the whole path.
+  const slash = path.indexOf("/");
+  if (slash < 0) return null;
+  for (const m of MODES) {
+    const f = MODE_FOLDER[m];
+    if (slash === f.length && path.slice(0, slash).toLowerCase() === f.toLowerCase()) return m;
+  }
   return null;
 }
 

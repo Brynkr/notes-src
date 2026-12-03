@@ -204,9 +204,34 @@ export function createApp(ctx: AppContext) {
     }
   }
 
+  /** JSON answers bigger than this go gzipped to other machines. */
+  const GZIP_MIN = 16 * 1024;
+  /** Sent from this computer itself (not through `tailscale serve`, which forwards from loopback too). */
+  function fromThisComputer(req: http.IncomingMessage): boolean {
+    return ["127.0.0.1", "::1", "::ffff:127.0.0.1"].includes(req.socket.remoteAddress ?? "") && !req.headers["x-forwarded-for"];
+  }
+
   function send(res: http.ServerResponse, status: number, body: unknown): void {
+    const json = JSON.stringify(body);
+    const req = res.req as http.IncomingMessage | undefined;
+    // Big answers to another machine (the phone through the Pi) go gzipped: the note
+    // list for 2,000 notes is about 400 KB, about 60 KB gzipped. On this computer the
+    // network costs nothing, so compressing would only add time.
+    if (json.length > GZIP_MIN && req && !fromThisComputer(req) && /\bgzip\b/.test(String(req.headers["accept-encoding"] ?? ""))) {
+      zlib.gzip(json, { level: 4 }, (err, gz) => {
+        if (res.writableEnded || res.destroyed) return;
+        if (err) {
+          res.writeHead(status, { "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store" });
+          res.end(json);
+          return;
+        }
+        res.writeHead(status, { "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store", "Content-Encoding": "gzip", Vary: "Accept-Encoding" });
+        res.end(gz);
+      });
+      return;
+    }
     res.writeHead(status, { "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store" });
-    res.end(JSON.stringify(body));
+    res.end(json);
   }
 
   function rt(): RuntimeLike {
@@ -723,7 +748,9 @@ export function createApp(ctx: AppContext) {
         const saved = result.path ?? body.path;
         r.saved(result.conflictCopy ? [saved, result.conflictCopy] : [saved]);
         broadcast({ type: "note-changed", path: saved, hash: result.hash });
-        broadcast({ type: "notes-changed" });
+        // A plain save changes one entry: send it, so pages needn't fetch the whole list again.
+        const meta = !result.conflictCopy && saved === body.path ? r.store.known.get(saved)?.meta : undefined;
+        broadcast(meta ? { type: "notes-changed", changed: [meta] } : { type: "notes-changed" });
         return send(res, 200, result);
       }
       case "POST /api/notes": {

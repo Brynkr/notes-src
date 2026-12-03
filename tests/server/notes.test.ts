@@ -438,3 +438,44 @@ describe("listing with a live watcher", () => {
     assert.equal(saved.conflictCopy, undefined);
   });
 });
+
+describe("start-up cache", () => {
+  test("a restart reads only files that changed; removed ones go; a cache from another build or folder is ignored", async () => {
+    const root = await tempDir("notes-cache-");
+    const cacheFile = path.join(root, "..", path.basename(root) + ".notes.json");
+    try {
+      fs.mkdirSync(path.join(root, "Home"));
+      for (const n of ["a", "b", "c"]) fs.writeFileSync(path.join(root, "Home", `${n}.md`), `# Note ${n}\n`);
+      const open = async () => {
+        const s = new NoteStore({ root, worktreeLock: new Queue(), machineName: "t", cacheFile });
+        const r = await s.scan();
+        return { s, r };
+      };
+      const first = await open();
+      assert.deepEqual(first.r.changed, ["Home/a.md", "Home/b.md", "Home/c.md"]);
+      await first.s.saveCache();
+      // Prove the next start uses the cache: a title only the cache has.
+      const c = JSON.parse(fs.readFileSync(cacheFile, "utf8"));
+      for (const [p, k] of c.known) if (p === "Home/a.md") k.meta.title = "From the cache";
+      fs.writeFileSync(cacheFile, JSON.stringify(c));
+      // Meanwhile b changes (size differs) and c is deleted.
+      fs.writeFileSync(path.join(root, "Home", "b.md"), "# Note b, edited\n");
+      fs.rmSync(path.join(root, "Home", "c.md"));
+      const second = await open();
+      await second.s.saveCache(); // and the write its scan started
+      const titles = Object.fromEntries((await second.s.list()).map((m) => [m.path, m.title]));
+      assert.deepEqual(titles, { "Home/a.md": "From the cache", "Home/b.md": "Note b, edited" });
+      assert.equal(second.s.known.get("Home/b.md")?.hash, sha256(Buffer.from("# Note b, edited\n")));
+      // Another folder's (or another build's) cache: not used.
+      fs.writeFileSync(cacheFile, JSON.stringify({ ...c, root: path.join(root, "elsewhere") }));
+      const third = await open();
+      assert.equal((await third.s.list()).find((m) => m.path === "Home/a.md")?.title, "Note a");
+      fs.writeFileSync(cacheFile, JSON.stringify({ ...c, tag: "notes-cache 0 old" }));
+      const fourth = await open();
+      assert.equal((await fourth.s.list()).find((m) => m.path === "Home/a.md")?.title, "Note a");
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+      fs.rmSync(cacheFile, { force: true });
+    }
+  });
+});
