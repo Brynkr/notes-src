@@ -78,8 +78,21 @@ export class QuickSwitcher {
     this.update();
     this.input.focus();
     void this.deps.prepare?.().then((changed) => {
-      if (changed && this.isOpen) this.update();
+      if (changed) this.listChanged();
     });
+  }
+
+  /**
+   * The notes or files changed (a save, a sync, another program). While open, search
+   * again so a file that just appeared can be found without retyping; the selected
+   * row stays selected if it's still there.
+   */
+  listChanged(): void {
+    if (this.el.hidden) return;
+    const selected = this.rows[this.cursor]?.path;
+    this.update();
+    const i = selected ? this.rows.findIndex((r) => r.path === selected) : -1;
+    if (i > 0) this.setCursor(i);
   }
 
   close(cancelled: boolean): void {

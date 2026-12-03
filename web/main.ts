@@ -229,6 +229,7 @@ function patchNotes(changed: NoteMeta[]): boolean {
     }
     const outside = changed.filter((m) => m.path.startsWith("@"));
     if (outside.length) explorer?.patchOutside(outside);
+    if (mine.length || outside.length) switcher.listChanged();
   }
   const at = new Map(notes.map((n, i) => [n.path, i]));
   const next = notes.slice();
@@ -245,6 +246,7 @@ function patchNotes(changed: NoteMeta[]): boolean {
   notes = next.sort((a, b) => b.modifiedMs - a.modifiedMs);
   rebuildLinkKeys();
   sidebar.setNotes(modeNotes());
+  if (!ide.value) switcher.listChanged();
   grid.notesChanged();
   sidebar.setActivePath(workspace.active.notePath);
   return true;
@@ -277,6 +279,7 @@ async function refreshNotes(): Promise<void> {
         void refreshOrder();
       }
       sidebar.setNotes(modeNotes());
+      switcher.listChanged();
       if (first) performance.mark("notes:list-shown"); // after the list is drawn
       grid.notesChanged();
       sidebar.setActivePath(workspace.active.notePath);
