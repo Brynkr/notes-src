@@ -5,7 +5,7 @@ import http from "node:http";
 import type { AddressInfo } from "node:net";
 import { afterEach, beforeEach, describe, test } from "node:test";
 import { classifyGitError } from "../../server/git.ts";
-import { isConflictCopy, SyncScheduler } from "../../server/sync.ts";
+import { isConflictCopy, type SyncEngine, SyncScheduler, type SyncStatus } from "../../server/sync.ts";
 
 async function waitUntil(ok: () => boolean, what: string, ms = 15_000): Promise<void> {
   const t0 = Date.now();
@@ -13,6 +13,30 @@ async function waitUntil(ok: () => boolean, what: string, ms = 15_000): Promise<
     if (Date.now() - t0 > ms) throw new Error(`timed out waiting for ${what}`);
     await new Promise((r) => setTimeout(r, 50));
   }
+}
+
+/**
+ * Wait until the engine reports a status matching `ok`, watching its status
+ * events rather than polling. When syncs run back to back (a request queued
+ * while one runs, e.g. a short test interval and git's slow process start-up
+ * on Windows), "synced" is followed by "syncing" in the same tick, so polling
+ * may never see it.
+ */
+function waitForStatus(engine: SyncEngine, ok: (s: SyncStatus) => boolean, what: string, ms = 15_000): Promise<void> {
+  if (ok(engine.status)) return Promise.resolve();
+  return new Promise((resolve, reject) => {
+    const onStatus = (s: SyncStatus) => {
+      if (!ok(s)) return;
+      clearTimeout(timer);
+      engine.off("status", onStatus);
+      resolve();
+    };
+    const timer = setTimeout(() => {
+      engine.off("status", onStatus);
+      reject(new Error(`timed out waiting for ${what} (last status: ${engine.status.state}, ahead ${engine.status.ahead})`));
+    }, ms);
+    engine.on("status", onStatus);
+  });
 }
 import { hasConflictMarkers, makeWorld, sh, type World } from "../helpers.ts";
 
@@ -234,7 +258,7 @@ describe("sync scenarios (HANDOVER 13)", () => {
       await waitUntil(() => A.engine.status.state === "offline", "offline");
       assert.equal(A.engine.status.ahead, 1, "committed locally");
       sh(A.dir, "remote", "set-url", "origin", world.remote); // connection back
-      await waitUntil(() => A.engine.status.state === "synced" && A.engine.status.ahead === 0, "pushed by a retry", 20_000);
+      await waitForStatus(A.engine, (s) => s.state === "synced" && s.ahead === 0, "pushed by a retry", 20_000);
     } finally {
       await sched.shutdown(5_000);
     }
@@ -265,6 +289,8 @@ describe("sync scenarios (HANDOVER 13)", () => {
     const sched = new SyncScheduler(A.engine, { intervalMs: 100, idleMs: 50, focusMinGapMs: 0, offlineRetryMs: 100, rateLimitMs: 1_500 });
     sched.start();
     try {
+      // Polled on purpose: this needs an offline that has settled (no queued sync
+      // about to start and hit the server), not just one that was emitted.
       await waitUntil(() => A.engine.status.state === "offline", "offline");
       assert.equal(A.engine.lastErrorKind, "rate-limited");
       assert.match(A.engine.status.message ?? "", /limiting requests/);
@@ -275,7 +301,7 @@ describe("sync scenarios (HANDOVER 13)", () => {
       await new Promise((r) => setTimeout(r, 700));
       assert.equal(hits, before, "no requests while held");
       sh(A.dir, "remote", "set-url", "origin", world.remote); // limit lifted
-      await waitUntil(() => A.engine.status.state === "synced" && A.engine.status.ahead === 0, "pushed after the hold", 20_000);
+      await waitForStatus(A.engine, (s) => s.state === "synced" && s.ahead === 0, "pushed after the hold", 20_000);
     } finally {
       await sched.shutdown(5_000);
       server.close();
