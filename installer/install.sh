@@ -127,11 +127,15 @@ if command -v pkill >/dev/null 2>&1; then
   pkill -TERM -f "$WINDOW" >/dev/null 2>&1 && sleep 2 || true
 fi
 if [ -f "$PREFIX/server.js" ]; then
-  "$NODE" "$PREFIX/server.js" stop >/dev/null 2>&1 || true
+  # The installed copy can be damaged: after a crash or power cut straight after an install, ext4
+  # can leave every file empty, and an empty server.js "succeeds" at everything. So ask with the
+  # new build (same config, same port), and only use the installed one to stop if it has content.
+  if [ -s "$PREFIX/server.js" ]; then STOPPER="$PREFIX/server.js"; else STOPPER="$SRC/server.js"; fi
+  "$NODE" "$STOPPER" stop >/dev/null 2>&1 || true
   # Wait until it has really exited (final sync, up to ~10 s); don't install over a copy that won't stop.
   # Older versions free the port before they finish, so look for the process too.
   still_running() {
-    "$NODE" "$PREFIX/server.js" running >/dev/null 2>&1 && return 0
+    "$NODE" "$SRC/server.js" running >/dev/null 2>&1 && return 0
     command -v pgrep >/dev/null 2>&1 && pgrep -f "$PREFIX/server.js" >/dev/null 2>&1
   }
   for _ in $(seq 1 40); do
@@ -150,6 +154,8 @@ cp -R "$SRC/." "$PREFIX/"
 printf '%s\n' "$MODE" > "$PREFIX/install-mode"
 cp "$ASSETS/icon-512.png" "$PREFIX/icon.png"
 cp "$HERE/uninstall.sh" "$PREFIX/uninstall.sh" 2>/dev/null || cp "$HERE/installer/uninstall.sh" "$PREFIX/uninstall.sh" 2>/dev/null || true
+# Get it onto the disk now, so a crash soon after can't leave empty files behind (ext4 delays writes).
+sync 2>/dev/null || true
 say "Installed to $PREFIX"
 
 mkdir -p "$BIN_DIR"
