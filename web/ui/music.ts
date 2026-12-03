@@ -94,11 +94,22 @@ export function sortAlbums(albums: Album[], by: Appearance["musicSort"]): Album[
   return out;
 }
 
-function matches(t: MusicTrackDto, q: string): boolean {
-  if (!q) return true;
-  const hay = `${t.title} ${t.artist} ${t.album} ${t.albumArtist} ${t.genre} ${t.path}`.toLowerCase();
-  return q.split(/\s+/).every((w) => hay.includes(w));
-}
+/** What search looks through, for one track. */
+const haystack = (t: MusicTrackDto) => `${t.title} ${t.artist} ${t.album} ${t.albumArtist} ${t.genre} ${t.path}`.toLowerCase();
+
+/** Long lists show this many rows at first, then this many more each time the end scrolls near. */
+const FIRST_ROWS = 150;
+const MORE_ROWS = 400;
+
+const EMPTY_LIBRARY: MusicLibraryDto = { folders: [], folder: "", version: 0, scanning: false, error: null, tracks: [] };
+
+/** A music folder's last part, to tell several apart ("D:\Music" → "Music"). */
+const baseName = (folder: string) => folder.replace(/[\\/]+$/, "").split(/[\\/]/).pop() || folder;
+/** The same folder? (Windows paths ignore case.) */
+const samePath = (a: string, b: string) => {
+  const n = (s: string) => s.replace(/[\\/]+$/, "");
+  return /^[a-z]:|\\/i.test(a) ? n(a).toLowerCase() === n(b).toLowerCase() : n(a) === n(b);
+};
 
 // --- the player ------------------------------------------------------------------------------
 
@@ -315,6 +326,13 @@ export class Player {
     if (v > 0) this.audio.muted = false;
   }
 
+  /** Volume up or down by `by` (0.05 = 5%), from 0 when muted; the new volume in percent. */
+  nudgeVolume(by: number): number {
+    const from = this.audio.muted ? 0 : this.audio.volume;
+    this.setVolume(Math.round((from + by) * 100) / 100);
+    return Math.round((this.audio.muted ? 0 : this.audio.volume) * 100);
+  }
+
   toggleMute(): void {
     this.audio.muted = !this.audio.muted;
   }
@@ -518,6 +536,8 @@ export class NowPlaying {
     this.openCurrent = openCurrent;
     this.el = h("div", { class: "now-playing", role: "region", "aria-label": "Music player" });
     player.onChange((kind) => {
+      // Nobody can see the window: the position catches up when it shows again.
+      if (kind === "time" && document.hidden) return;
       // Performance mode: the position moves once a second, not four times.
       if (kind === "time" && document.documentElement.dataset.perf === "on") {
         const now = performance.now();
@@ -526,6 +546,17 @@ export class NowPlaying {
       }
       this.update();
     });
+    document.addEventListener("visibilitychange", this.onVisible);
+  }
+
+  private readonly onVisible = () => {
+    if (!document.hidden) this.update();
+  };
+
+  /** Taken away (the add-on was switched off). */
+  dispose(): void {
+    document.removeEventListener("visibilitychange", this.onVisible);
+    this.refs = null;
   }
 
   setVariant(v: Appearance["musicBar"]): void {
@@ -573,27 +604,29 @@ export class NowPlaying {
     } else {
       progress = h("span", { class: "np-progress" }, h("span", { class: "np-progress-fill" }));
     }
-    if (v === "bottom") {
-      mute = this.btn("mute", "Mute", ICONS.volume, () => p.toggleMute());
-      volume = h("input", { type: "range", class: "np-volume", min: "0", max: "100", step: "1", "aria-label": "Volume" }) as HTMLInputElement;
-      volume.addEventListener("input", () => p.setVolume(Number(volume!.value) / 100));
-      // The mouse wheel over the volume (or mute) button turns it up or down.
-      const wheel = (e: WheelEvent) => {
-        e.preventDefault();
-        p.setVolume((p.audio.muted ? 0 : p.audio.volume) + (e.deltaY < 0 ? 0.05 : -0.05));
-      };
-      volume.addEventListener("wheel", wheel, { passive: false });
-      mute.addEventListener("wheel", wheel, { passive: false });
-    }
+    // Volume in every layout: a mute button and a slider (the mouse wheel over either turns it up or down).
+    mute = this.btn("mute", "Mute", ICONS.volume, () => p.toggleMute());
+    volume = h("input", { type: "range", class: "np-volume", min: "0", max: "100", step: "1", "aria-label": "Volume", title: "Volume" }) as HTMLInputElement;
+    volume.addEventListener("input", () => p.setVolume(Number(volume!.value) / 100));
+    const wheel = (e: WheelEvent) => {
+      e.preventDefault();
+      p.nudgeVolume(e.deltaY < 0 ? 0.05 : -0.05);
+    };
+    volume.addEventListener("wheel", wheel, { passive: false });
+    mute.addEventListener("wheel", wheel, { passive: false });
     const lib = this.btn("library", "Music library", ICONS.library, () => this.openLibrary());
     const close = this.btn("close", "Close the player (stops the music)", ICONS.close, () => p.dismiss());
     const controls = h("div", { class: "np-controls" }, ...(shuffle ? [shuffle] : []), prev, play, next, ...(repeat ? [repeat] : []));
     if (v === "statusbar") {
-      this.el.replaceChildren(controls, info, progress!, close);
+      this.el.replaceChildren(controls, info, progress!, mute, volume, close);
     } else if (v === "sidebar") {
-      this.el.replaceChildren(h("div", { class: "np-row" }, info, lib, close), h("div", { class: "np-row np-seek-row" }, time!, seek!, total!), controls);
+      this.el.replaceChildren(
+        h("div", { class: "np-row" }, info, lib, close),
+        h("div", { class: "np-row np-seek-row" }, time!, seek!, total!),
+        h("div", { class: "np-row np-controls-row" }, controls, h("div", { class: "np-volume-box" }, mute, volume)),
+      );
     } else {
-      this.el.replaceChildren(info, h("div", { class: "np-middle" }, controls, h("div", { class: "np-seek-row" }, time!, seek!, total!)), h("div", { class: "np-right" }, mute!, volume!, lib, close));
+      this.el.replaceChildren(info, h("div", { class: "np-middle" }, controls, h("div", { class: "np-seek-row" }, time!, seek!, total!)), h("div", { class: "np-right" }, mute, volume, lib, close));
     }
     this.refs = { cover: coverEl, coverId: null, title, artist, play, seek, progress, time, total, shuffle, repeat, mute, volume };
     this.shown = {};
@@ -642,8 +675,9 @@ export class NowPlaying {
       set("total", v, () => (r.total!.textContent = v));
     }
     if (r.progress) {
-      const v = `${dur ? Math.round((pos / dur) * 1000) / 10 : 0}%`;
-      set("progress", v, () => ((r.progress!.firstElementChild as HTMLElement).style.width = v));
+      // A transform, not a width: no layout, just compositing.
+      const v = `scaleX(${dur ? Math.round((pos / dur) * 1000) / 1000 : 0})`;
+      set("progress", v, () => ((r.progress!.firstElementChild as HTMLElement).style.transform = v));
     }
     if (r.shuffle) set("shuffle", p.shuffle, () => r.shuffle!.setAttribute("aria-pressed", String(p.shuffle)));
     if (r.repeat) {
@@ -654,7 +688,13 @@ export class NowPlaying {
       });
     }
     const silent = p.audio.muted || p.audio.volume === 0;
-    if (r.mute) set("muted", silent, () => (r.mute!.innerHTML = silent ? ICONS.muted : ICONS.volume));
+    if (r.mute) {
+      set("muted", `${silent} ${p.audio.muted}`, () => {
+        r.mute!.innerHTML = silent ? ICONS.muted : ICONS.volume;
+        r.mute!.title = p.audio.muted ? "Unmute" : "Mute";
+        r.mute!.setAttribute("aria-label", r.mute!.title);
+      });
+    }
     if (r.volume && document.activeElement !== r.volume) {
       const v = String(Math.round((p.audio.muted ? 0 : p.audio.volume) * 100));
       set("volume", v, () => (r.volume!.value = v));
@@ -669,7 +709,7 @@ export class NowPlaying {
 // --- the library view --------------------------------------------------------------------------
 
 type View = Appearance["musicView"] | "queue";
-type Detail = { kind: "album"; key: string } | { kind: "artist"; name: string } | { kind: "folder"; path: string } | null;
+type Detail = { kind: "album"; key: string } | { kind: "artist"; name: string } | { kind: "folder"; root: number; path: string } | null;
 
 export class LibraryView {
   readonly el: HTMLElement;
@@ -680,7 +720,7 @@ export class LibraryView {
   private readonly status: HTMLElement;
   private readonly sortSelect: HTMLSelectElement;
   private readonly layoutBtn: HTMLButtonElement;
-  private lib: MusicLibraryDto = { folder: "", scanning: false, error: null, tracks: [] };
+  private lib: MusicLibraryDto = EMPTY_LIBRARY;
   private prefs: Appearance;
   private readonly setPrefs: (p: Partial<Appearance>) => void;
   private view: View;
@@ -688,8 +728,14 @@ export class LibraryView {
   private query = "";
   private searchTimer: ReturnType<typeof setTimeout> | null = null;
   private loaded = false;
-  private chooser: import("./folderpicker.ts").FolderPicker | null = null;
+  private loading: Promise<void> | null = null;
+  private readonly choosers = new Map<"change" | "add", import("./folderpicker.ts").FolderPicker>();
   private readonly onClosed: () => void;
+  /** Grouping, sorting and search results for this library, made once (a big library has tens of thousands of songs). */
+  private memo: { tracks: MusicTrackDto[]; hay: string[] | null; made: Map<string, unknown> } = { tracks: [], hay: null, made: new Map() };
+  /** Lists still being filled as they scroll: stopped on the next render. */
+  private observers: IntersectionObserver[] = [];
+  private fillers: ((bottom: number) => void)[] = [];
 
   constructor(player: Player, prefs: Appearance, setPrefs: (p: Partial<Appearance>) => void, onClosed: () => void) {
     this.player = player;
@@ -703,7 +749,7 @@ export class LibraryView {
       this.searchTimer = setTimeout(() => {
         this.query = this.search.value.trim().toLowerCase();
         this.render();
-      }, 120);
+      }, 60); // searching is quick now (search text made once, first rows only)
     });
     const tabs = h("div", { class: "segmented music-tabs", role: "tablist", "aria-label": "Library" });
     for (const [v, label] of [["albums", "Albums"], ["artists", "Artists"], ["songs", "Songs"], ["folders", "Folders"], ["queue", "Queue"]] as [View, string][]) {
@@ -791,16 +837,58 @@ export class LibraryView {
     if (changed && this.isOpen) this.render();
   }
 
-  /** Fetch the library again (start, rescans, another folder). */
-  async refresh(): Promise<void> {
-    try {
-      this.lib = await api.music();
-      this.loaded = true;
-    } catch (err) {
-      this.lib = { folder: "", scanning: false, error: (err as Error).message, tracks: [] };
+  /** Fetch the library again (start, rescans, other folders); not when `version` is the one already here. */
+  refresh(version?: number): Promise<void> {
+    if (version !== undefined && this.loaded && version === this.lib.version) return Promise.resolve();
+    if (this.loading) {
+      // One is on its way, but it may have left before this change: fetch again after it.
+      this.again = true;
+      return this.loading;
     }
-    this.player.setLibrary(this.lib.tracks);
-    if (this.isOpen) this.render();
+    this.loading = (async () => {
+      try {
+        const lib = await api.music();
+        const same = this.loaded && lib.version === this.lib.version;
+        this.lib = lib;
+        this.loaded = true;
+        if (same) return;
+      } catch (err) {
+        this.lib = { ...EMPTY_LIBRARY, error: (err as Error).message };
+      }
+      this.player.setLibrary(this.lib.tracks);
+      if (this.isOpen) this.render();
+    })().finally(() => {
+      this.loading = null;
+      if (this.again) {
+        this.again = false;
+        void this.refresh();
+      }
+    });
+    return this.loading;
+  }
+  private again = false;
+
+  /** Made once per library: `make()` the first time `key` is asked for, the same thing after that. */
+  private made<T>(key: string, make: () => T): T {
+    if (this.memo.tracks !== this.lib.tracks) this.memo = { tracks: this.lib.tracks, hay: null, made: new Map() };
+    const m = this.memo.made;
+    if (m.has(key)) return m.get(key) as T;
+    if (m.size > 60) m.clear(); // searches add up
+    const v = make();
+    m.set(key, v);
+    return v;
+  }
+
+  /** The songs that match the search (all of them when there's none). */
+  private matching(): MusicTrackDto[] {
+    const q = this.query;
+    const all = this.lib.tracks;
+    if (!q) return all;
+    return this.made(`q:${q}`, () => {
+      const hay = (this.memo.hay ??= all.map(haystack));
+      const words = q.split(/\s+/);
+      return all.filter((_, i) => words.every((w) => hay[i].includes(w)));
+    });
   }
 
   private show(v: View): void {
@@ -814,20 +902,39 @@ export class LibraryView {
     this.render();
   }
 
-  private async chooseFolder(): Promise<void> {
+  /** "change": play only the chosen folder; "add": add it to the folders already in the library. */
+  private async chooseFolder(how: "change" | "add"): Promise<void> {
     let picked: string | null;
     if (hasNativeFolderPicker()) picked = await pickFolderNatively();
     else {
-      if (!this.chooser) {
+      let chooser = this.choosers.get(how);
+      if (!chooser) {
         const { FolderPicker } = await import("./folderpicker.ts");
-        this.chooser = new FolderPicker({ title: "Choose your music folder", choose: "Use this folder", status: "Notes plays music from here, on this computer only." });
-        document.body.append(this.chooser.el);
+        chooser =
+          how === "add"
+            ? new FolderPicker({ title: "Add a music folder", choose: "Add this folder", status: "Its songs join the library. Notes plays them on this computer only." })
+            : new FolderPicker({ title: "Choose your music folder", choose: "Use this folder", status: "Notes plays music from here, on this computer only." });
+        document.body.append(chooser.el);
+        this.choosers.set(how, chooser);
       }
-      picked = await this.chooser.pick(this.lib.folder || undefined);
+      picked = await chooser.pick(this.lib.folders[this.lib.folders.length - 1] || undefined);
     }
     if (!picked) return;
+    const folders = this.lib.folders;
+    if (how === "add" && folders.some((f) => samePath(f, picked))) {
+      toast("That folder is already in the library.", "info", [], 2500);
+      return;
+    }
+    await this.saveFolders(how === "add" ? [...folders, picked] : [picked]);
+  }
+
+  private async removeFolder(folder: string): Promise<void> {
+    await this.saveFolders(this.lib.folders.filter((f) => f !== folder));
+  }
+
+  private async saveFolders(folders: string[]): Promise<void> {
     try {
-      await api.updateSettings({ musicFolder: picked });
+      await api.updateSettings({ musicFolders: folders });
       this.detail = null;
       await this.refresh();
     } catch (err) {
@@ -839,15 +946,37 @@ export class LibraryView {
     const l = this.lib;
     const n = l.tracks.length;
     const parts: (Node | string)[] = [];
-    if (l.folder) {
-      parts.push(h("span", { class: "music-folder", title: l.folder }, l.folder));
-      parts.push(h("span", {}, l.scanning ? ` · reading your music… ${n} songs so far` : ` · ${n} song${n === 1 ? "" : "s"}`));
+    if (l.folders.length === 1) parts.push(h("span", { class: "music-folder", title: l.folders[0] }, l.folders[0]));
+    else if (l.folders.length > 1) {
+      // Several: each one by name, with a × to take it out of the library.
+      parts.push(
+        h(
+          "span",
+          { class: "music-folders" },
+          ...l.folders.map((f) =>
+            h(
+              "span",
+              { class: "music-folder-chip", title: f },
+              h("span", { class: "music-folder" }, baseName(f)),
+              h("button", { class: "icon-btn", title: `Take ${f} out of the library`, "aria-label": `Remove the music folder ${f}`, html: ICONS.close, onclick: () => void this.removeFolder(f) }),
+            ),
+          ),
+        ),
+      );
     }
+    if (l.folders.length) parts.push(h("span", { class: "music-count" }, l.scanning ? ` · reading your music… ${n} songs so far` : ` · ${n} song${n === 1 ? "" : "s"}`));
     if (l.error) parts.push(h("span", { class: "bad" }, ` ${l.error}`));
     parts.push(h("span", { class: "spacer" }));
     if (n) parts.push(h("button", { class: "btn btn-small music-shuffle-all", onclick: () => this.player.playList(l.tracks.map((t) => t.id), Math.floor(Math.random() * n), true) }, "Shuffle all"));
-    parts.push(h("button", { class: "btn btn-small", onclick: () => void this.chooseFolder() }, l.folder ? "Change folder…" : "Choose music folder…"));
-    if (l.folder) parts.push(h("button", { class: "btn btn-small", disabled: l.scanning, onclick: () => void api.musicRescan().then(() => this.refresh()) }, "Rescan"));
+    parts.push(
+      h(
+        "button",
+        { class: "btn btn-small music-change-folder", title: l.folders.length > 1 ? "Play only one folder instead of these" : "", onclick: () => void this.chooseFolder("change") },
+        l.folders.length ? "Change folder…" : "Choose music folder…",
+      ),
+    );
+    if (l.folders.length) parts.push(h("button", { class: "btn btn-small music-add-folder", title: "Add another folder to the library", onclick: () => void this.chooseFolder("add") }, "Add folder…"));
+    if (l.folders.length) parts.push(h("button", { class: "btn btn-small", disabled: l.scanning, onclick: () => void api.musicRescan().then(() => this.refresh()) }, "Rescan"));
     this.status.replaceChildren(...parts);
   }
 
@@ -862,45 +991,101 @@ export class LibraryView {
     this.layoutBtn.hidden = !(this.view === "albums" || this.detail?.kind === "artist");
     this.renderStatus();
     const scroll = this.body.scrollTop;
+    for (const o of this.observers) o.disconnect();
+    this.observers = [];
+    this.fillers = [];
     this.body.replaceChildren(this.content());
-    if (!this.detail) this.body.scrollTop = scroll;
+    if (!this.detail && scroll) {
+      // Back where it was: rows past the first few are only made as they scroll near.
+      for (const fill of this.fillers) fill(scroll + this.body.clientHeight);
+      this.body.scrollTop = scroll;
+    }
     this.markPlaying(true);
+  }
+
+  /**
+   * `box` with the first rows of `items` now and the rest as the end scrolls near
+   * (thousands of rows at once take seconds; nobody scrolls through them all).
+   */
+  private lazy<T>(box: HTMLElement, items: T[], make: (item: T, i: number) => Node): HTMLElement {
+    let n = 0;
+    const sentinel = h("div", { class: "music-more", "aria-hidden": "true" });
+    const more = (count: number) => {
+      const frag = document.createDocumentFragment();
+      for (const end = Math.min(items.length, n + count); n < end; n++) frag.append(make(items[n], n));
+      box.insertBefore(frag, sentinel.parentNode === box ? sentinel : null);
+      if (n >= items.length) sentinel.remove();
+    };
+    more(FIRST_ROWS);
+    if (n >= items.length) return box;
+    box.append(sentinel);
+    const near = (bottom: number) => sentinel.isConnected && sentinel.getBoundingClientRect().top - this.body.getBoundingClientRect().top + this.body.scrollTop < bottom;
+    const io = new IntersectionObserver(
+      (entries) => {
+        if (!entries.some((e) => e.isIntersecting)) return;
+        do more(MORE_ROWS);
+        while (n < items.length && near(this.body.scrollTop + this.body.clientHeight + 800));
+        if (n >= items.length) io.disconnect();
+        this.markPlaying(true);
+      },
+      { root: this.body, rootMargin: "0px 0px 800px 0px" },
+    );
+    io.observe(sentinel);
+    this.observers.push(io);
+    this.fillers.push((bottom) => {
+      while (n < items.length && near(bottom)) more(MORE_ROWS);
+    });
+    return box;
   }
 
   private content(): Node {
     const l = this.lib;
-    if (!l.folder) {
+    if (!l.folders.length) {
       return h(
         "div",
         { class: "music-empty" },
-        h("p", {}, "Choose the folder that holds your music. Notes reads the songs in it (and its subfolders) on this computer only."),
-        h("button", { class: "btn btn-primary", onclick: () => void this.chooseFolder() }, "Choose music folder…"),
+        h("p", {}, "Choose the folder that holds your music. Notes reads the songs in it (and its subfolders) on this computer only. You can add more folders after."),
+        h("button", { class: "btn btn-primary", onclick: () => void this.chooseFolder("change") }, "Choose music folder…"),
       );
     }
-    if (!l.tracks.length) return h("div", { class: "music-empty" }, h("p", {}, l.scanning ? "Reading your music…" : "No music found in this folder (MP3, M4A, FLAC, Ogg, Opus or WAV)."));
-    const tracks = l.tracks.filter((t) => matches(t, this.query));
+    if (!l.tracks.length) return h("div", { class: "music-empty" }, h("p", {}, l.scanning ? "Reading your music…" : `No music found in ${l.folders.length > 1 ? "these folders" : "this folder"} (MP3, M4A, FLAC, Ogg, Opus or WAV).`));
     const d = this.detail;
     if (d?.kind === "album") {
-      const a = albumsOf(l.tracks).find((x) => x.key === d.key);
+      const a = this.allAlbums().find((x) => x.key === d.key);
       return a ? this.albumDetail(a) : this.emptyResult();
     }
     if (d?.kind === "artist") return this.artistDetail(d.name);
     if (d?.kind === "folder") {
-      const list = l.tracks.filter((t) => t.folder === d.path).sort(byDiscTrack);
-      return h("div", {}, this.detailHead(d.path || "(top folder)", `${list.length} songs`, list), this.trackTable(list, { album: true, artist: true }));
+      const list = l.tracks.filter((t) => t.root === d.root && t.folder === d.path).sort(byDiscTrack);
+      return h("div", {}, this.detailHead(this.folderLabel(d.root, d.path), `${list.length} songs`, list), this.trackTable(list, { album: true, artist: true }));
     }
+    const q = this.query;
+    const sort = this.prefs.musicSort;
     switch (this.view) {
       case "albums":
-        return this.albumList(sortAlbums(albumsOf(tracks), this.prefs.musicSort));
+        return this.albumList(this.made(`albums:${sort}:${q}`, () => sortAlbums(q ? albumsOf(this.matching()) : this.allAlbums(), sort)));
       case "artists":
-        return this.artistList(tracks);
-      case "songs":
-        return tracks.length ? this.trackTable(sortTracks(tracks, this.prefs.musicSort), { album: true, artist: true }) : this.emptyResult();
+        return this.artistList(this.matching());
+      case "songs": {
+        const list = this.made(`songs:${sort}:${q}`, () => sortTracks(this.matching(), sort));
+        return list.length ? this.trackTable(list, { album: true, artist: true }) : this.emptyResult();
+      }
       case "folders":
-        return this.folderList(tracks);
+        return this.folderList(this.matching());
       case "queue":
         return this.queueList();
     }
+  }
+
+  private allAlbums(): Album[] {
+    return this.made("albums", () => albumsOf(this.lib.tracks));
+  }
+
+  /** A folder as shown: inside its music folder, and which one when there are several. */
+  private folderLabel(root: number, folder: string): string {
+    const several = this.lib.folders.length > 1;
+    const top = several ? baseName(this.lib.folders[root] ?? "") : "";
+    return folder ? (several ? `${top}/${folder}` : folder) : several ? top : "(top folder)";
   }
 
   private emptyResult(): HTMLElement {
@@ -910,10 +1095,10 @@ export class LibraryView {
   private albumList(albums: Album[]): HTMLElement {
     if (!albums.length) return this.emptyResult();
     const grid = this.prefs.musicLayout === "grid";
-    return h(
-      "div",
-      { class: grid ? "music-grid" : "music-rows" },
-      ...albums.map((a) => {
+    return this.lazy(
+      h("div", { class: grid ? "music-grid" : "music-rows" }),
+      albums,
+      (a) => {
         const name = a.title || "Unknown album";
         const open = h(
           "button",
@@ -941,7 +1126,7 @@ export class LibraryView {
           onclick: () => this.player.playList(a.tracks.map((t) => t.id), 0, false),
         });
         return h("div", { class: grid ? "music-card-wrap" : "music-row-wrap" }, open, play);
-      }),
+      },
     );
   }
 
@@ -975,21 +1160,23 @@ export class LibraryView {
   }
 
   private artistList(tracks: MusicTrackDto[]): HTMLElement {
-    const by = new Map<string, { songs: number; albums: Set<string>; coverId: string }>();
-    for (const t of tracks) {
-      const name = t.albumArtist || t.artist || "Unknown artist";
-      let e = by.get(name);
-      if (!e) by.set(name, (e = { songs: 0, albums: new Set(), coverId: t.id }));
-      e.songs++;
-      e.albums.add(t.album);
-      if (t.cover) e.coverId = t.id;
-    }
-    const names = [...by.keys()].sort(cmp);
+    const { by, names } = this.made(`artists:${this.query}`, () => {
+      const by = new Map<string, { songs: number; albums: Set<string>; coverId: string }>();
+      for (const t of tracks) {
+        const name = t.albumArtist || t.artist || "Unknown artist";
+        let e = by.get(name);
+        if (!e) by.set(name, (e = { songs: 0, albums: new Set(), coverId: t.id }));
+        e.songs++;
+        e.albums.add(t.album);
+        if (t.cover) e.coverId = t.id;
+      }
+      return { by, names: [...by.keys()].sort(cmp) };
+    });
     if (!names.length) return this.emptyResult();
-    return h(
-      "div",
-      { class: "music-rows" },
-      ...names.map((n) => {
+    return this.lazy(
+      h("div", { class: "music-rows" }),
+      names,
+      (n) => {
         const e = by.get(n)!;
         return h(
           "button",
@@ -1006,7 +1193,7 @@ export class LibraryView {
           h("span", { class: "music-card-title" }, n),
           h("span", { class: "music-card-sub" }, `${e.albums.size} album${e.albums.size === 1 ? "" : "s"} · ${e.songs} song${e.songs === 1 ? "" : "s"}`),
         );
-      }),
+      },
     );
   }
 
@@ -1018,29 +1205,34 @@ export class LibraryView {
   }
 
   private folderList(tracks: MusicTrackDto[]): HTMLElement {
-    const by = new Map<string, number>();
-    for (const t of tracks) by.set(t.folder, (by.get(t.folder) ?? 0) + 1);
-    const folders = [...by.keys()].sort((a, b) => collator.compare(a, b));
+    const folders = this.made(`folders:${this.query}`, () => {
+      const by = new Map<string, { root: number; folder: string; label: string; songs: number }>();
+      for (const t of tracks) {
+        const key = `${t.root}\u0000${t.folder}`;
+        let e = by.get(key);
+        if (!e) by.set(key, (e = { root: t.root, folder: t.folder, label: this.folderLabel(t.root, t.folder), songs: 0 }));
+        e.songs++;
+      }
+      return [...by.values()].sort((a, b) => collator.compare(a.label, b.label));
+    });
     if (!folders.length) return this.emptyResult();
-    return h(
-      "div",
-      { class: "music-rows" },
-      ...folders.map((f) =>
-        h(
-          "button",
-          {
-            class: "music-row music-folder-row",
-            "data-folder": f,
-            onclick: () => {
-              this.detail = { kind: "folder", path: f };
-              this.render();
-              this.body.scrollTop = 0;
-            },
+    return this.lazy(h("div", { class: "music-rows" }), folders, (f) =>
+      h(
+        "button",
+        {
+          class: "music-row music-folder-row",
+          "data-folder": f.folder,
+          "data-root": String(f.root),
+          title: `${this.lib.folders[f.root] ?? ""}${f.folder ? `/${f.folder}` : ""}`,
+          onclick: () => {
+            this.detail = { kind: "folder", root: f.root, path: f.folder };
+            this.render();
+            this.body.scrollTop = 0;
           },
-          h("span", { class: "music-row-icon", html: icons.folder }),
-          h("span", { class: "music-card-title" }, f || "(top folder)"),
-          h("span", { class: "music-card-sub" }, `${by.get(f)} song${by.get(f) === 1 ? "" : "s"}`),
-        ),
+        },
+        h("span", { class: "music-row-icon", html: icons.folder }),
+        h("span", { class: "music-card-title" }, f.label),
+        h("span", { class: "music-card-sub" }, `${f.songs} song${f.songs === 1 ? "" : "s"}`),
       ),
     );
   }
@@ -1048,7 +1240,7 @@ export class LibraryView {
   private queueList(): HTMLElement {
     const p = this.player;
     if (!p.queue.length) return h("div", { class: "music-empty" }, h("p", {}, "The queue is empty. Play an album, a song or a folder."));
-    const rows = p.queue.map((id, i) => {
+    return this.lazy(h("div", { class: "music-table", role: "grid", "aria-label": "Queue" }), p.queue, (id, i) => {
       const t = p.track(id);
       return h(
         "div",
@@ -1060,14 +1252,14 @@ export class LibraryView {
         h("button", { class: "icon-btn mt-action", title: "Remove from the queue", "aria-label": "Remove from the queue", html: icons.close, onclick: () => (p.removeAt(i), this.render()) }),
       );
     });
-    return h("div", { class: "music-table", role: "grid", "aria-label": "Queue" }, ...rows);
   }
 
   /** Songs; double-click or Enter plays this list from that song. */
   private trackTable(list: MusicTrackDto[], show: { artist?: boolean; album?: boolean; numbers?: boolean }): HTMLElement {
     const ids = list.map((t) => t.id);
     const multiDisc = show.numbers && new Set(list.map((t) => t.disc ?? 1)).size > 1;
-    const rows = list.map((t, i) =>
+    const box = h("div", { class: `music-table${show.album ? " with-album" : ""}${show.artist ? " with-artist" : ""}`, role: "grid", "aria-label": "Songs" });
+    return this.lazy(box, list, (t, i) =>
       h(
         "div",
         {
@@ -1093,7 +1285,6 @@ export class LibraryView {
         h("button", { class: "icon-btn mt-action", title: "Add to the queue", "aria-label": `Add ${t.title} to the queue`, html: icons.plus, onclick: (e: MouseEvent) => (e.stopPropagation(), this.player.enqueue([t.id])) }),
       ),
     );
-    return h("div", { class: `music-table${show.album ? " with-album" : ""}${show.artist ? " with-artist" : ""}`, role: "grid", "aria-label": "Songs" }, ...rows);
   }
 
   private marked: string | undefined;
@@ -1140,7 +1331,11 @@ export class MusicAddon {
     };
     opts.host.append(this.view.el);
     this.applyPrefs(opts.prefs);
-    void this.view.refresh();
+    // The library (megabytes for a big one) loads when the app is idle, not in the middle of start-up;
+    // opening the library first loads it then.
+    const load = () => void this.view.refresh();
+    if ("requestIdleCallback" in window) requestIdleCallback(load, { timeout: 2000 });
+    else setTimeout(load, 300);
   }
 
   applyPrefs(p: Appearance): void {
@@ -1159,14 +1354,16 @@ export class MusicAddon {
     else this.view.open();
   }
 
-  /** The server says the library changed (scan progress, rescans). */
-  libraryChanged(): void {
+  /** The server says the library changed (scan progress, rescans): fetched again unless it's this version. */
+  libraryChanged(version?: number): void {
+    this.latestVersion = version;
     if (this.refreshTimer) return;
     this.refreshTimer = setTimeout(() => {
       this.refreshTimer = null;
-      void this.view.refresh();
+      void this.view.refresh(this.latestVersion);
     }, 400);
   }
+  private latestVersion: number | undefined;
 
   /** Switched off: stop playing and take everything away. */
   dispose(): void {
@@ -1174,6 +1371,7 @@ export class MusicAddon {
     this.player.audio.removeAttribute("src");
     this.player.audio.load();
     this.view.el.remove();
+    this.bar.dispose();
     this.bar.el.remove();
     for (const s of Object.values(this.slots)) s.hidden = true;
   }

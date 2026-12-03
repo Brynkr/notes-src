@@ -46,6 +46,7 @@ import {
   validateJamaClientId,
   validateJamaSecret,
   validateMusicFolder,
+  validateMusicFolders,
   validateMachineName,
   validateName,
   validateNotesDir,
@@ -124,6 +125,8 @@ async function serve(cli: Cli, initialFileCfg: Partial<Config>): Promise<void> {
     console.log(`Saved settings to ${configFile()}`);
   }
   let cfg: Config = { ...defaults(), ...fileCfg, ...cli.overrides };
+  // Settings from before several music folders were allowed.
+  cfg.musicFolders = Array.isArray(fileCfg.musicFolders) ? fileCfg.musicFolders.filter((f) => typeof f === "string" && f) : fileCfg.musicFolder ? [fileCfg.musicFolder] : [];
   const exposed = () => !isLoopback(cfg.host) || cfg.allowedHosts.length > 0;
   if (exposed() && !cfg.passwordHash && !cli.allowNoPassword) {
     throw new Error(
@@ -212,7 +215,7 @@ async function serve(cli: Cli, initialFileCfg: Partial<Config>): Promise<void> {
       jamaClientId: cfg.jamaClientId ?? "",
       jamaSecretSet: Boolean(await jamaSecretForUrl()),
       jamaSecretStore: (await secrets.available().catch(() => false)) ? secrets.name : null,
-      musicFolder: cfg.musicFolder ?? "",
+      musicFolders: cfg.musicFolders,
     };
   }
 
@@ -238,7 +241,11 @@ async function serve(cli: Cli, initialFileCfg: Partial<Config>): Promise<void> {
       if (patch.port !== undefined) set("port", validateSeconds(patch.port, "Port", 1024, 65_535));
       if (patch.allowedHosts !== undefined) set("allowedHosts", validateHosts(patch.allowedHosts));
       if (patch.jamaUrl !== undefined) set("jamaUrl", validateJamaUrl(patch.jamaUrl));
-      if (patch.musicFolder !== undefined) set("musicFolder", validateMusicFolder(patch.musicFolder));
+      if (patch.musicFolders !== undefined || patch.musicFolder !== undefined) {
+        const one = patch.musicFolders === undefined ? validateMusicFolder(patch.musicFolder) : "";
+        set("musicFolders", patch.musicFolders !== undefined ? validateMusicFolders(patch.musicFolders) : one ? [one] : []);
+        saved.musicFolder = undefined; // the old one-folder setting, now in the list
+      }
       if (patch.jamaClientId !== undefined) set("jamaClientId", validateJamaClientId(patch.jamaClientId));
       const newSecret = patch.jamaClientSecret === undefined ? undefined : patch.jamaClientSecret === null ? "" : validateJamaSecret(patch.jamaClientSecret);
       if (patch.remoteUrl !== undefined && patch.remoteUrl !== null && patch.remoteUrl !== "") validateRemoteUrl(patch.remoteUrl);
@@ -280,12 +287,12 @@ async function serve(cli: Cli, initialFileCfg: Partial<Config>): Promise<void> {
         if (patch.remoteUrl !== undefined && runtime) await setRemoteUrl(runtime.repoRoot, next.remote, patch.remoteUrl);
       } else {
         // Settings that apply without reopening the notes folder.
-        cfg = { ...cfg, allowedHosts: next.allowedHosts, jamaUrl: next.jamaUrl, jamaClientId: next.jamaClientId, jamaSecretUrl: next.jamaSecretUrl, musicFolder: next.musicFolder };
+        cfg = { ...cfg, allowedHosts: next.allowedHosts, jamaUrl: next.jamaUrl, jamaClientId: next.jamaClientId, jamaSecretUrl: next.jamaSecretUrl, musicFolders: next.musicFolders };
         if (remoteChanged && runtime) void runtime.syncNow();
       }
-      if (next.musicFolder !== (music.folderPath || "")) {
-        cfg = { ...cfg, musicFolder: next.musicFolder };
-        if (!exposed()) music.setFolder(next.musicFolder);
+      if (next.musicFolders.join("\n") !== music.folderPaths.join("\n")) {
+        cfg = { ...cfg, musicFolders: next.musicFolders };
+        if (!exposed()) music.setFolders(next.musicFolders);
       }
       const message = setupError
         ? setupError
@@ -379,7 +386,7 @@ async function serve(cli: Cli, initialFileCfg: Partial<Config>): Promise<void> {
   if (cfg.jamaClientId) void getJamaSecret();
 
   // The music player's library (desktop only too). Tags are cached in the data folder.
-  const music = new MusicLibrary({ cacheFile: path.join(dataDir(), "music-library.json"), onChange: () => app.broadcast({ type: "music-changed" }) });
+  const music = new MusicLibrary({ cacheFile: path.join(dataDir(), "music-library.json"), onChange: (version) => app.broadcast({ type: "music-changed", version }) });
 
   const app = createApp({
     controlToken,
@@ -422,7 +429,7 @@ async function serve(cli: Cli, initialFileCfg: Partial<Config>): Promise<void> {
   fs.mkdirSync(path.dirname(tokenFile), { recursive: true });
   fs.writeFileSync(tokenFile, controlToken, { mode: 0o600 });
   await startRuntime();
-  if (!exposed() && cfg.musicFolder) music.setFolder(cfg.musicFolder);
+  if (!exposed() && cfg.musicFolders.length) music.setFolders(cfg.musicFolders);
   if (!exposed()) outside.open(Array.isArray(cfg.outsideFolders) ? cfg.outsideFolders.filter((p) => typeof p === "string") : []);
   starting = false;
   if (!runtime && !setupError) console.log("  No notes folder yet: open the app to set one up.");

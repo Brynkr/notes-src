@@ -1,4 +1,4 @@
-// The music player's library: the audio files under one folder, with their
+// The music player's library: the audio files under its folders, with their
 // tags (server/musictags.ts), cached so a restart doesn't re-read thousands of
 // files. Desktop only (http.ts refuses it when other machines can reach the
 // server), like outside folders and the terminal.
@@ -28,12 +28,14 @@ export const AUDIO_TYPES: Record<string, string> = {
 const MAX_FILES = 100_000;
 const COVER_NAMES = ["cover", "folder", "front", "album", "albumart", "albumartsmall"];
 const COVER_EXTS = [".jpg", ".jpeg", ".png", ".webp"];
+/** Files and folders read at once: much faster than one by one, above all on a cold disk or a network drive. */
+const PARALLEL = 16;
 
 export function audioType(file: string): string | null {
   return AUDIO_TYPES[file.slice(file.lastIndexOf(".") + 1).toLowerCase()] ?? null;
 }
 
-const idOf = (rel: string) => createHash("sha1").update(rel).digest("base64url").slice(0, 12);
+const idOf = (key: string) => createHash("sha1").update(key).digest("base64url").slice(0, 12);
 
 interface CacheEntry {
   mtime: number;
@@ -41,56 +43,87 @@ interface CacheEntry {
   tags: TrackTags;
 }
 
+/** Cached tags per music folder, then per file inside it. (Before: one folder, `{ folder, entries }`.) */
 interface CacheFile {
-  folder: string;
-  entries: Record<string, CacheEntry>;
+  version: 2;
+  roots: Record<string, Record<string, CacheEntry>>;
+}
+
+/** Run `fn` over `items`, `limit` at a time. */
+async function eachLimited<T>(items: T[], limit: number, fn: (item: T, i: number) => Promise<void>): Promise<void> {
+  let next = 0;
+  const worker = async () => {
+    while (next < items.length) {
+      const i = next++;
+      await fn(items[i], i);
+    }
+  };
+  await Promise.all(Array.from({ length: Math.min(limit, items.length) }, worker));
 }
 
 export class MusicLibrary {
-  private folder = "";
+  private folders: string[] = [];
   private tracks: MusicTrackDto[] = [];
   private byId = new Map<string, MusicTrackDto>();
   private scanning: Promise<void> | null = null;
   private generation = 0;
   private error: string | null = null;
+  /** Bumped whenever what list() returns changes. Starts at the clock, so a restarted server never reuses one. */
+  private version = Date.now();
+  private json: { version: number; body: string } | null = null;
+  private lastPublish = 0;
   private readonly cacheFile: string;
-  private readonly onChange: () => void;
+  private readonly onChange: (version: number) => void;
 
-  constructor(opts: { cacheFile: string; onChange?: () => void }) {
+  constructor(opts: { cacheFile: string; onChange?: (version: number) => void }) {
     this.cacheFile = opts.cacheFile;
     this.onChange = opts.onChange ?? (() => undefined);
   }
 
-  /** Point the library at a folder ("" = none) and scan it. */
-  setFolder(folder: string): void {
-    const next = folder ? path.resolve(folder) : "";
-    if (next === this.folder && (this.tracks.length || this.scanning)) return;
-    this.folder = next;
+  /** Point the library at its folders (none = no library) and scan them. */
+  setFolders(folders: string[]): void {
+    const next = [...new Set(folders.filter(Boolean).map((f) => path.resolve(f)))];
+    if (next.join("\n") === this.folders.join("\n") && (this.tracks.length || this.scanning)) return;
+    this.folders = next;
     this.tracks = [];
     this.byId.clear();
     this.error = null;
+    this.version++;
     void this.rescan();
   }
 
-  get folderPath(): string {
-    return this.folder;
+  /** One folder ("" = none). */
+  setFolder(folder: string): void {
+    this.setFolders(folder ? [folder] : []);
+  }
+
+  get folderPaths(): string[] {
+    return this.folders.slice();
   }
 
   list(): MusicLibraryDto {
-    return { folder: this.folder, scanning: this.scanning !== null, error: this.error, tracks: this.tracks };
+    return { folders: this.folders, folder: this.folders[0] ?? "", scanning: this.scanning !== null, error: this.error, version: this.version, tracks: this.tracks };
   }
 
-  /** Read the folder again (new, changed and removed files). */
+  /** list() as JSON, made once per version (a big library is megabytes). */
+  listJson(): { version: number; body: string } {
+    if (this.json?.version !== this.version) this.json = { version: this.version, body: JSON.stringify(this.list()) };
+    return this.json;
+  }
+
+  /** Read the folders again (new, changed and removed files). */
   rescan(): Promise<void> {
     const gen = ++this.generation;
     const run = this.scan(gen).finally(() => {
       if (this.generation === gen) {
         this.scanning = null;
-        this.onChange();
+        this.version++;
+        this.onChange(this.version);
       }
     });
     this.scanning = run;
-    this.onChange();
+    this.version++;
+    this.onChange(this.version);
     return run;
   }
 
@@ -102,7 +135,8 @@ export class MusicLibrary {
   /** The file for a track id, or null. */
   file(id: string): string | null {
     const t = this.byId.get(id);
-    return t ? path.join(this.folder, ...t.path.split("/")) : null;
+    const root = t && this.folders[t.root];
+    return t && root ? path.join(root, ...t.path.split("/")) : null;
   }
 
   /** The track's embedded picture, else an image in its folder (cover.jpg, folder.jpg…). */
@@ -134,96 +168,148 @@ export class MusicLibrary {
     return null;
   }
 
-  private readCache(): Record<string, CacheEntry> {
+  private readCache(): Record<string, Record<string, CacheEntry>> {
     try {
-      const c = JSON.parse(fs.readFileSync(this.cacheFile, "utf8")) as CacheFile;
-      return c.folder === this.folder && c.entries && typeof c.entries === "object" ? c.entries : {};
+      const c = JSON.parse(fs.readFileSync(this.cacheFile, "utf8")) as Partial<CacheFile> & { folder?: unknown; entries?: unknown };
+      if (c.roots && typeof c.roots === "object") return c.roots;
+      // The one-folder cache from before: still good for that folder.
+      if (typeof c.folder === "string" && c.entries && typeof c.entries === "object") return { [c.folder]: c.entries as Record<string, CacheEntry> };
     } catch {
-      return {};
+      /* none yet */
     }
+    return {};
   }
 
-  private writeCache(entries: Record<string, CacheEntry>): void {
+  private writeCache(roots: Record<string, Record<string, CacheEntry>>): void {
     try {
       fs.mkdirSync(path.dirname(this.cacheFile), { recursive: true });
       const tmp = this.cacheFile + ".tmp";
-      fs.writeFileSync(tmp, JSON.stringify({ folder: this.folder, entries } satisfies CacheFile));
+      fs.writeFileSync(tmp, JSON.stringify({ version: 2, roots } satisfies CacheFile));
       fs.renameSync(tmp, this.cacheFile);
     } catch {
       /* only a cache */
     }
   }
 
-  private async scan(gen: number): Promise<void> {
-    const root = this.folder;
-    if (!root) return;
-    try {
-      const st = await fsp.stat(root);
-      if (!st.isDirectory()) throw new Error("not a folder");
-    } catch {
-      this.error = `The music folder ${root} can't be read.`;
-      return;
-    }
-    const cache = this.readCache();
-    const next: Record<string, CacheEntry> = {};
-    const found: MusicTrackDto[] = [];
+  /** The audio files under `root` ("/"-separated, sorted, at most `room`), reading folders in parallel. */
+  private async walk(root: string, gen: number, room: number): Promise<string[]> {
     const files: string[] = [];
-    const walk = async (dir: string, rel: string) => {
-      if (files.length >= MAX_FILES || this.generation !== gen) return;
-      let entries: fs.Dirent[];
-      try {
-        entries = await fsp.readdir(dir, { withFileTypes: true });
-      } catch {
-        return;
-      }
-      for (const e of entries) {
-        if (e.name.startsWith(".")) continue;
-        const r = rel ? `${rel}/${e.name}` : e.name;
-        if (e.isDirectory()) await walk(path.join(dir, e.name), r);
-        else if (e.isFile() && audioType(e.name)) files.push(r);
-        if (files.length >= MAX_FILES) return;
-      }
-    };
-    await walk(root, "");
-    let fresh = 0;
-    for (let i = 0; i < files.length; i++) {
-      if (this.generation !== gen) return;
-      const rel = files[i];
-      const abs = path.join(root, ...rel.split("/"));
-      let st: fs.Stats;
-      try {
-        st = await fsp.stat(abs);
-      } catch {
-        continue;
-      }
-      const hit = cache[rel];
-      let tags: TrackTags;
-      if (hit && hit.mtime === st.mtimeMs && hit.size === st.size) tags = hit.tags;
-      else {
-        tags = formatOf(rel) ? await readTags(abs) : {};
-        fresh++;
-      }
-      next[rel] = { mtime: st.mtimeMs, size: st.size, tags };
-      found.push(trackDto(rel, tags));
-      // Show progress on big first scans, and keep the server responsive.
-      if (i % 200 === 199) {
-        this.publish(found);
-        await new Promise((r) => setImmediate(r));
-      }
-    }
-    if (this.generation !== gen) return;
-    this.publish(found);
-    if (fresh || Object.keys(cache).length !== files.length) this.writeCache(next);
+    const queue: string[] = [""];
+    let active = 0;
+    await new Promise<void>((resolve) => {
+      const pump = () => {
+        if (this.generation !== gen || files.length >= room) queue.length = 0;
+        while (active < PARALLEL && queue.length) {
+          const rel = queue.pop()!;
+          active++;
+          fsp
+            .readdir(rel ? path.join(root, ...rel.split("/")) : root, { withFileTypes: true })
+            .then(
+              (entries) => {
+                for (const e of entries) {
+                  if (e.name.startsWith(".")) continue;
+                  const r = rel ? `${rel}/${e.name}` : e.name;
+                  if (e.isDirectory()) queue.push(r);
+                  else if (e.isFile() && audioType(e.name)) files.push(r);
+                }
+              },
+              () => undefined, // unreadable folder: skip it
+            )
+            .finally(() => {
+              active--;
+              pump();
+            });
+        }
+        if (!active && !queue.length) resolve();
+      };
+      pump();
+    });
+    // Folders finish in any order: sort, so the same files always come out the same way.
+    return files.sort().slice(0, room);
   }
 
-  private publish(found: MusicTrackDto[]): void {
-    this.tracks = found.slice();
-    this.byId = new Map(found.map((t) => [t.id, t]));
+  private async scan(gen: number): Promise<void> {
+    const roots = this.folders;
+    if (!roots.length) return;
+    const cache = this.readCache();
+    const nextCache: Record<string, Record<string, CacheEntry>> = {};
+    const errors: string[] = [];
+    const found: (MusicTrackDto | undefined)[] = [];
+    const seen = new Set<string>();
+    let dirty = false;
+    // A rescan keeps showing the whole library until it's done; a first scan shows what it has so far.
+    const first = this.tracks.length === 0;
+    for (let r = 0; r < roots.length; r++) {
+      const root = roots[r];
+      try {
+        const st = await fsp.stat(root);
+        if (!st.isDirectory()) throw new Error("not a folder");
+      } catch {
+        errors.push(`The music folder ${root} can't be read.`);
+        continue;
+      }
+      const files = await this.walk(root, gen, MAX_FILES - found.length);
+      if (this.generation !== gen) return;
+      const before = cache[root] ?? {};
+      const entries: Record<string, CacheEntry> = {};
+      nextCache[root] = entries;
+      if (Object.keys(before).length !== files.length) dirty = true;
+      // Ids hash the whole path, so the same song keeps its id whichever folders are listed.
+      const base = root.split(path.sep).join("/").replace(/\/$/, "");
+      const start = found.length;
+      found.length += files.length;
+      let done = 0;
+      await eachLimited(files, PARALLEL, async (rel, i) => {
+        if (this.generation !== gen) return;
+        const abs = path.join(root, ...rel.split("/"));
+        let st: fs.Stats | null = null;
+        try {
+          st = await fsp.stat(abs);
+        } catch {
+          /* gone since the folder was read */
+        }
+        if (st) {
+          const hit = before[rel];
+          let tags: TrackTags;
+          if (hit && hit.mtime === st.mtimeMs && hit.size === st.size) tags = hit.tags;
+          else {
+            tags = formatOf(rel) ? await readTags(abs) : {};
+            dirty = true;
+          }
+          entries[rel] = { mtime: st.mtimeMs, size: st.size, tags };
+          const t = trackDto(rel, tags, r, `${base}/${rel}`);
+          // The same file through two folders (one inside the other) is listed once.
+          if (!seen.has(t.id)) {
+            seen.add(t.id);
+            found[start + i] = t;
+          }
+        }
+        // Show progress on big first scans (about once a second), and keep the server responsive.
+        if (++done % 200 === 0) {
+          if (first && Date.now() - this.lastPublish > 1000) {
+            this.publish(found);
+            this.onChange(this.version);
+          }
+          await new Promise((res) => setImmediate(res));
+        }
+      });
+    }
+    if (this.generation !== gen) return;
+    this.error = errors.length ? errors.join(" ") : null;
+    this.publish(found);
+    if (dirty || Object.keys(cache).some((k) => !(k in nextCache))) this.writeCache(nextCache);
+  }
+
+  private publish(found: (MusicTrackDto | undefined)[]): void {
+    this.tracks = found.filter((t): t is MusicTrackDto => t !== undefined);
+    this.byId = new Map(this.tracks.map((t) => [t.id, t]));
+    this.lastPublish = Date.now();
+    this.version++;
   }
 }
 
 /** A track as the page sees it: tags, with the file name and folders standing in for missing ones. */
-export function trackDto(rel: string, tags: TrackTags): MusicTrackDto {
+export function trackDto(rel: string, tags: TrackTags, root = 0, idKey = rel): MusicTrackDto {
   const parts = rel.split("/");
   const file = parts[parts.length - 1];
   const stem = file.replace(/\.[^.]+$/, "");
@@ -231,7 +317,8 @@ export function trackDto(rel: string, tags: TrackTags): MusicTrackDto {
   const m = /^(\d{1,3})(?:\s*[-.]\s*|\s+)(.+)$/.exec(stem);
   const folder = parts.slice(0, -1).join("/");
   return {
-    id: idOf(rel),
+    id: idOf(idKey),
+    root,
     path: rel,
     title: tags.title ?? (m ? m[2] : stem),
     artist: tags.artist ?? tags.albumArtist ?? (parts.length >= 3 ? parts[parts.length - 3] : ""),

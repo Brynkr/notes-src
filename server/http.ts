@@ -448,8 +448,19 @@ export function createApp(ctx: AppContext) {
         terminals().close(url.searchParams.get("id") ?? "");
         return send(res, 200, { ok: true });
       }
-      case "GET /api/music":
-        return send(res, 200, music().list());
+      case "GET /api/music": {
+        // Made once per version; unchanged since the page's copy: 304, nothing sent.
+        const { version, body } = music().listJson();
+        const etag = `"music-${version}"`;
+        if (req.headers["if-none-match"] === etag) {
+          res.writeHead(304, { ETag: etag, "Cache-Control": "no-cache" });
+          res.end();
+          return;
+        }
+        res.writeHead(200, { "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-cache", ETag: etag });
+        res.end(body);
+        return;
+      }
       case "POST /api/music/rescan": {
         const m = music();
         void m.rescan();

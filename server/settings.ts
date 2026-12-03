@@ -103,6 +103,18 @@ export function validateMusicFolder(raw: unknown): string {
   return path.resolve(s);
 }
 
+/** The music folders: existing folders, each once. */
+export function validateMusicFolders(raw: unknown): string[] {
+  if (!Array.isArray(raw)) throw new SettingsError("Music folders: expected a list of folders.");
+  if (raw.length > 50) throw new SettingsError("Music folders: at most 50.");
+  const out: string[] = [];
+  for (const f of raw) {
+    const v = validateMusicFolder(f);
+    if (v && !out.some((o) => o.toLowerCase() === v.toLowerCase() && (process.platform === "win32" || o === v))) out.push(v);
+  }
+  return out;
+}
+
 export function validateNotesDir(raw: unknown): string {
   const s = String(raw ?? ".").trim() || ".";
   const norm = path.posix.normalize(s.replace(/\\/g, "/"));

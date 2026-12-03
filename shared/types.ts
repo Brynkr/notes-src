@@ -178,13 +178,15 @@ export interface SettingsDto {
   jamaSecretSet: boolean;
   /** Where secrets are kept on this machine ("Windows Credential Manager", …), or null if there's no usable store. */
   jamaSecretStore: string | null;
-  /** The music player's folder ("" = none). Desktop only. */
-  musicFolder: string;
+  /** The music player's folders, in the order they were added. Desktop only. */
+  musicFolders: string[];
 }
 
 export type SettingsPatch = Partial<
-  Pick<SettingsDto, "repoPath" | "notesDir" | "remote" | "branch" | "machineName" | "sync" | "syncIdleSeconds" | "syncIntervalSeconds" | "remoteUrl" | "host" | "port" | "allowedHosts" | "jamaUrl" | "jamaClientId" | "musicFolder">
+  Pick<SettingsDto, "repoPath" | "notesDir" | "remote" | "branch" | "machineName" | "sync" | "syncIdleSeconds" | "syncIntervalSeconds" | "remoteUrl" | "host" | "port" | "allowedHosts" | "jamaUrl" | "jamaClientId" | "musicFolders">
 > & {
+  /** One music folder in place of the list ("" = none); from when there could only be one. */
+  musicFolder?: string;
   /** Write-only: saved in the OS credential store. null or "" removes it. */
   jamaClientSecret?: string | null;
 };
@@ -219,7 +221,7 @@ export type ServerEvent =
   /** Settings changed the notes folder or sync setup: reload the page. */
   | { type: "reconfigured" }
   /** The music library changed (scan progress or finished, another folder): GET /api/music again. */
-  | { type: "music-changed" };
+  | { type: "music-changed"; version: number };
 
 export const MARK_START = "\u0001";
 export const MARK_END = "\u0002";
@@ -240,7 +242,9 @@ export interface TerminalListDto {
 /** A track in the music library (GET /api/music). Missing tags are filled from the file and folder names. */
 export interface MusicTrackDto {
   id: string;
-  /** Inside the music folder, "/"-separated. */
+  /** Which music folder it's in: an index into MusicLibraryDto.folders. */
+  root: number;
+  /** Inside that music folder, "/"-separated. */
   path: string;
   title: string;
   artist: string;
@@ -254,12 +258,17 @@ export interface MusicTrackDto {
   duration: number | null;
   /** Has an embedded picture (GET /api/music/cover also finds cover.jpg and the like). */
   cover: boolean;
-  /** The folder it's in, inside the music folder ("" at the top). */
+  /** The folder it's in, inside its music folder ("" at the top). */
   folder: string;
 }
 
 export interface MusicLibraryDto {
+  /** The music folders, in the order they were added. */
+  folders: string[];
+  /** The first of them ("" = none); from when there could only be one. */
   folder: string;
+  /** Changes whenever anything here does; the music-changed event carries it too. */
+  version: number;
   scanning: boolean;
   error: string | null;
   tracks: MusicTrackDto[];

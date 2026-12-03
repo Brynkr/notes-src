@@ -31,7 +31,14 @@ const BUDGET = {
   search: 600,
   serverList: 60,
   serverSave: 60,
+  musicScan: 8_000, // first read of MUSIC_TRACKS files (was 9.8 s before the parallel scan)
+  musicRescan: 2_500, // nothing changed: from the cache
+  musicOpenSongs: 400, // was 2.4 s before rows were made as they scroll near
+  musicOpenAlbums: 400,
+  musicSearch: 400,
+  musicServerList: 30,
 };
+const MUSIC_TRACKS = Number(process.env.PERF_TRACKS ?? 10_000);
 
 const root = fs.mkdtempSync(path.join(os.tmpdir(), "notes-perf-"));
 const env = {
@@ -67,6 +74,26 @@ const BIG = "Home/20261201-120000-big.md";
     else lines.push(`${sentence(14)} **${words[i % words.length]}** _${words[(i + 3) % words.length]}_ \`code\``);
   }
   fs.writeFileSync(path.join(repo, BIG), lines.join("\n") + "\n");
+}
+// --- a big music library: MUSIC_TRACKS tiny tagged WAVs (artist/album/song) -----
+const MUSIC = path.join(root, "music");
+{
+  const u16 = (n) => { const b = Buffer.alloc(2); b.writeUInt16LE(n); return b; };
+  const u32 = (n) => { const b = Buffer.alloc(4); b.writeUInt32LE(n); return b; };
+  const chunk = (id, body) => Buffer.concat([Buffer.from(id, "latin1"), u32(body.length), body, body.length & 1 ? Buffer.alloc(1) : Buffer.alloc(0)]);
+  const wav = (tags) => {
+    const info = Object.entries(tags).map(([k, v]) => chunk(k, Buffer.from(v + "\0")));
+    const body = Buffer.concat([Buffer.from("WAVE"), chunk("fmt ", Buffer.concat([u16(1), u16(1), u32(8000), u32(16000), u16(2), u16(16)])), chunk("LIST", Buffer.concat([Buffer.from("INFO"), ...info])), chunk("data", Buffer.alloc(320))]);
+    return Buffer.concat([Buffer.from("RIFF"), u32(body.length), body]);
+  };
+  for (let i = 0; i < MUSIC_TRACKS; i++) {
+    const artist = `Artist ${Math.floor(i / 50)} ${words[Math.floor(i / 50) % words.length]}`;
+    const album = `Album ${Math.floor(i / 10)} ${words[Math.floor(i / 10) % words.length]}`;
+    const dir = path.join(MUSIC, artist, album);
+    if (i % 10 === 0) fs.mkdirSync(dir, { recursive: true });
+    const title = `Song ${i} ${sentence(2)}`;
+    fs.writeFileSync(path.join(dir, `${String((i % 10) + 1).padStart(2, "0")} - ${title}.wav`), wav({ INAM: title, IART: artist, IPRD: album, ITRK: String((i % 10) + 1) }));
+  }
 }
 fs.mkdirSync(SHOTS, { recursive: true });
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -253,6 +280,41 @@ try {
   const avg = (route) => diag.timings.find((t) => t.name === route)?.avgMs ?? NaN;
   record("server: list notes (average)", avg("GET /api/notes"), BUDGET.serverList);
   record("server: save a note (average)", avg("PUT /api/note"), BUDGET.serverSave);
+
+  // Music: the server reads a big library, then the library view opens on it.
+  const musicIdle = () => waitFor(() => page.evaluate(() => fetch("/api/music").then((r) => r.json()).then((l) => !l.scanning && l.tracks.length)), "music scan", 120_000);
+  let t0 = Date.now();
+  const put = await page.evaluate((folder) => fetch("/api/settings", { method: "PUT", headers: { "Content-Type": "application/json", "X-Notes-App": "1" }, body: JSON.stringify({ musicFolders: [folder] }) }).then((r) => r.status), MUSIC);
+  assert.equal(put, 200);
+  assert.equal(await musicIdle(), MUSIC_TRACKS, "every song found");
+  record(`music: first scan (${MUSIC_TRACKS.toLocaleString("en")} songs)`, Date.now() - t0, BUDGET.musicScan);
+  t0 = Date.now();
+  await page.evaluate(() => fetch("/api/music/rescan", { method: "POST", headers: { "Content-Type": "application/json", "X-Notes-App": "1" }, body: "{}" }));
+  await musicIdle();
+  record("music: rescan, nothing changed", Date.now() - t0, BUDGET.musicRescan);
+  for (let i = 0; i < 10; i++) await page.evaluate(() => fetch("/api/music").then((r) => r.json()));
+  const diag2 = await page.evaluate(() => fetch("/api/diagnostics").then((r) => r.json()));
+  record("server: music library (average)", diag2.timings.find((t) => t.name === "GET /api/music")?.avgMs ?? NaN, BUDGET.musicServerList);
+
+  await page.evaluate(() => {
+    const a = JSON.parse(localStorage.getItem("notes-app:appearance:v1") ?? "{}");
+    localStorage.setItem("notes-app:appearance:v1", JSON.stringify({ ...a, music: true, musicView: "songs", musicSort: "title" }));
+  });
+  await page.reload({ waitUntil: "domcontentloaded" });
+  await page.waitForSelector(".music-btn:not([hidden])");
+  await waitFor(() => page.$eval(".now-playing .np-title", (e) => e.textContent === "Nothing playing").catch(() => false), "music library loaded");
+  await sleep(500);
+  record("music: open the library on Songs", await timeInPage(`document.querySelector('.music-btn').click()`, `return document.querySelector('.music-view:not([hidden]) .music-track')`), BUDGET.musicOpenSongs);
+  record("music: switch to Albums", await timeInPage(`document.querySelector('.music-tabs [data-view="albums"]').click()`, `return document.querySelector('.music-view .music-card')`), BUDGET.musicOpenAlbums);
+  await page.click('.music-tabs [data-view="songs"]');
+  await page.waitForSelector(".music-track");
+  await sleep(300);
+  record("music: search songs", await timeInPage(
+    `const i = document.querySelector('.music-search'); i.value = 'song 4321'; i.dispatchEvent(new Event('input', { bubbles: true }))`,
+    `const r = document.querySelector('.music-track .mt-title'); return r && r.textContent.startsWith('Song 4321 ')`,
+  ), BUDGET.musicSearch);
+  const nodes = await page.evaluate(() => document.querySelectorAll(".music-view *").length);
+  console.log(`  (music view: ${nodes} elements after the search)`);
 
   assert.deepEqual(errors, [], "page errors");
 } catch (e) {

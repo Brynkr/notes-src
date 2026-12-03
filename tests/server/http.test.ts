@@ -535,8 +535,14 @@ describe("HTTP API: music", () => {
     await music.idle();
     const s = await start(undefined, { music });
     try {
-      const lib = await (await fetch(`${s.base}/api/music`)).json();
+      const first = await fetch(`${s.base}/api/music`);
+      const lib = await first.json();
       assert.equal(lib.tracks.length, 1);
+      assert.deepEqual(lib.folders, [path.resolve(folder)]);
+      // Unchanged since the page's copy: 304, nothing sent.
+      const etag = first.headers.get("etag")!;
+      assert.equal(etag, `"music-${lib.version}"`);
+      assert.equal((await fetch(`${s.base}/api/music`, { headers: { "If-None-Match": etag } })).status, 304);
       const id = lib.tracks[0].id;
       assert.equal(lib.tracks[0].title, "Beep");
       const whole = await fetch(`${s.base}/api/music/file?id=${id}`);

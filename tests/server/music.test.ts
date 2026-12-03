@@ -159,7 +159,7 @@ describe("music library", () => {
 
           // The cache is used on the next start (a tag only the cache has proves it).
           const cache = JSON.parse(fs.readFileSync(cacheFile, "utf8"));
-          cache.entries["Lab/Tests/02 - Boop.wav"].tags.title = "From cache";
+          cache.roots[path.resolve(dir)]["Lab/Tests/02 - Boop.wav"].tags.title = "From cache";
           fs.writeFileSync(cacheFile, JSON.stringify(cache));
           const again = new MusicLibrary({ cacheFile });
           again.setFolder(dir);
@@ -174,6 +174,51 @@ describe("music library", () => {
         } finally {
           fs.rmSync(cacheFile, { force: true });
         }
+      },
+    );
+  });
+
+  test("several folders: all their songs, each file once, ids that don't depend on the list; the old one-folder cache still counts", async () => {
+    await withFiles(
+      {
+        "A/Lab/Tests/01 - Beep.wav": wav(1, { title: "Beep", artist: "Lab", album: "Tests", track: 1 }),
+        "A/Inner/02 - Boop.wav": wav(1, { title: "Boop" }),
+        "B/Owls/Night/01 - Hoot.wav": wav(1, { title: "Hoot" }),
+      },
+      async (dir) => {
+        const [a, b, inner] = [path.join(dir, "A"), path.join(dir, "B"), path.join(dir, "A", "Inner")];
+        const cacheFile = path.join(dir, "cache.json");
+        // A cache from before (one folder): its tags are used for that folder.
+        fs.writeFileSync(cacheFile, JSON.stringify({ folder: path.resolve(b), entries: { "Owls/Night/01 - Hoot.wav": { ...(() => { const st = fs.statSync(path.join(b, "Owls/Night/01 - Hoot.wav")); return { mtime: st.mtimeMs, size: st.size }; })(), tags: { title: "Cached hoot" } } } }));
+        let versions: number[] = [];
+        const lib = new MusicLibrary({ cacheFile, onChange: (v) => versions.push(v) });
+        lib.setFolders([a, b, inner, a]);
+        await lib.idle();
+        const l = lib.list();
+        assert.deepEqual(l.folders, [a, b, inner].map((f) => path.resolve(f)), "each folder once");
+        assert.equal(l.folder, path.resolve(a));
+        assert.deepEqual(l.tracks.map((t) => t.title).sort(), ["Beep", "Boop", "Cached hoot"], "Inner's song once, though it's under A too");
+        const hoot = l.tracks.find((t) => t.title === "Cached hoot")!;
+        assert.equal(hoot.root, 1);
+        assert.equal(lib.file(hoot.id), path.join(path.resolve(b), "Owls", "Night", "01 - Hoot.wav"));
+        assert.ok(versions.length >= 2 && versions.every((v, i) => i === 0 || v > versions[i - 1]), "versions only go up");
+        assert.equal(l.version, versions[versions.length - 1]);
+        assert.equal(lib.listJson().body, JSON.stringify(lib.list()));
+        // Saved in the new form, per folder.
+        const cache = JSON.parse(fs.readFileSync(cacheFile, "utf8"));
+        assert.deepEqual(Object.keys(cache.roots).sort(), [a, b, inner].map((f) => path.resolve(f)).sort());
+        // Same song, other folder list: same id (a saved queue keeps working).
+        const only = new MusicLibrary({ cacheFile: path.join(dir, "cache2.json") });
+        only.setFolders([b]);
+        await only.idle();
+        assert.equal(only.list().tracks[0].id, hoot.id);
+        assert.equal(only.list().tracks[0].root, 0);
+        // One of them unreadable: the others still play, with an error for that one.
+        versions = [];
+        lib.setFolders([path.join(dir, "gone"), b]);
+        await lib.idle();
+        assert.match(lib.list().error ?? "", /gone.*can't be read/);
+        assert.equal(lib.list().tracks.length, 1);
       },
     );
   });

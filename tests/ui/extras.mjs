@@ -61,6 +61,10 @@ for (const [rel, data] of [
   fs.mkdirSync(path.dirname(path.join(MUSIC, rel)), { recursive: true });
   fs.writeFileSync(path.join(MUSIC, rel), data);
 }
+// A second music folder, for Add folder.
+const MUSIC2 = path.join(root, "music2");
+fs.mkdirSync(path.join(MUSIC2, "Birds", "Dawn"), { recursive: true });
+fs.writeFileSync(path.join(MUSIC2, "Birds", "Dawn", "01 - Chirp.wav"), wav(1, { title: "Chirp", artist: "Birds", album: "Dawn", track: 1 }));
 fs.mkdirSync(SHOTS, { recursive: true });
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
@@ -89,7 +93,7 @@ const waitFor = async (fn, what, ms = 20_000) => {
   for (;;) {
     const v = await fn();
     if (v) return v;
-    if (Date.now() - t0 > ms) throw new Error(`timed out waiting for ${what}`);
+    if (Date.now() - t0 > ms) throw new Error(`timed out waiting for ${typeof what === "function" ? what() : what}`);
     await sleep(100);
   }
 };
@@ -532,7 +536,76 @@ try {
     await page.waitForSelector(".music-view:not([hidden]) .music-shuffle-all");
     await page.click(".music-shuffle-all");
     await page.waitForSelector(".music-slot-bottom:not([hidden]) .now-playing");
-    await page.keyboard.press("Escape");
+
+    // Add folder: a second folder's songs join the library; its × takes them out again.
+    await page.click(".music-add-folder");
+    const picker = await page.waitForSelector(".dialog-backdrop:not([hidden]) .picker-dialog");
+    assert.match(await picker.$eval("h2", (e) => e.textContent), /Add a music folder/);
+    const input = await picker.$(".picker-bar .text-input");
+    await waitFor(() => input.evaluate((e) => e.value !== ""), "the picker starts at the music folder");
+    await input.evaluate((e) => (e.value = ""));
+    await input.type(MUSIC2);
+    await input.press("Enter");
+    await sleep(300);
+    await picker.$eval(".picker-choose", (e) => e.click());
+    await page.click('.music-tabs [data-view="albums"]');
+    let albums = "";
+    await waitFor(
+      async () => (albums = (await page.$$eval(".music-card .music-card-title", (els) => els.map((e) => e.textContent))).join() + " | " + (await page.$$eval(".toast, .picker-error, .music-status", (els) => els.map((e) => e.textContent).join(" / ")))).startsWith("Dawn,Night,Tests |"),
+      () => `the added folder's album in the library (showing ${albums})`,
+    );
+    assert.equal(await page.$$eval(".music-folder-chip", (els) => els.length), 2, "both folders listed");
+    assert.equal((await page.evaluate(() => fetch("/api/settings").then((r) => r.json()))).musicFolders.length, 2, "saved");
+    await page.click('.music-tabs [data-view="folders"]');
+    await waitFor(async () => (await page.$$eval(".music-folder-row .music-card-title", (els) => els.map((e) => e.textContent))).includes("music2/Birds/Dawn"), "folders say which music folder");
+    await shot("43-music-two-folders");
+    await page.click(`.music-folder-chip[title=${JSON.stringify(MUSIC2)}] button`);
+    await waitFor(async () => (await page.$$eval(".music-folder-chip", (els) => els.length)) === 0 && (await page.$eval(".music-count", (e) => e.textContent)).includes("3 songs"), "folder taken out");
+
+    // Picking a note in the sidebar closes the library and shows the note.
+    const tasks = "Home/20261128-100000-tasks.md";
+    await page.click(`.note-item[data-path="${tasks}"]`);
+    await page.waitForSelector(".music-view[hidden]");
+    await waitFor(() => page.$eval(".pane.active .pane-title", (e, p) => e.title === p, tasks).catch(() => false), "the note opens");
+
+    // Keys: F8 play/pause, F9 next, F7 previous, Ctrl+F9/Ctrl+F7 volume; in a note too
+    // (F9 is also Sort lines there, which it stays while the player is off).
+    await page.click(".pane.active .cm-content");
+    const doc = await page.$eval(".pane.active .cm-content", (e) => e.textContent);
+    const playing = () => page.$eval(".np-play", (e) => e.title === "Pause");
+    const was = await playing();
+    await page.keyboard.press("F8");
+    await waitFor(async () => (await playing()) !== was, "F8 plays or pauses");
+    const first = await page.$eval(".np-title", (e) => e.textContent);
+    await page.keyboard.press("F9");
+    await waitFor(() => page.$eval(".np-title", (e, t) => e.textContent !== t, first), "F9: next song");
+    await page.keyboard.press("F7");
+    await waitFor(() => page.$eval(".np-title", (e, t) => e.textContent === t, first), "F7: previous song");
+    assert.equal(await page.$eval(".pane.active .cm-content", (e) => e.textContent), doc, "F9 didn't sort the note's lines");
+    const vol = () => page.$eval(".np-bottom .np-volume", (e) => Number(e.value));
+    const v0 = await vol();
+    await page.keyboard.down("Control");
+    await page.keyboard.press("F7");
+    await page.keyboard.up("Control");
+    await waitFor(async () => (await vol()) === v0 - 5, "Ctrl+F7: quieter");
+    assert.match(await page.$eval(".key-hint", (e) => e.textContent), /Volume \d+%/);
+    await page.keyboard.down("Control");
+    await page.keyboard.press("F9");
+    await page.keyboard.up("Control");
+    await waitFor(async () => (await vol()) === v0, "Ctrl+F9: louder");
+
+    // A volume slider in the sidebar and status bar layouts too.
+    for (const bar of ["sidebar", "statusbar"]) {
+      await page.evaluate((bar) => {
+        const a = JSON.parse(localStorage.getItem("notes-app:appearance:v1"));
+        localStorage.setItem("notes-app:appearance:v1", JSON.stringify({ ...a, musicBar: bar }));
+      }, bar);
+      await page.reload();
+      await page.waitForSelector(`.music-slot-${bar}:not([hidden]) .np-${bar} .np-volume`);
+      const box = await page.$eval(`.np-${bar} .np-volume`, (e) => e.getBoundingClientRect().toJSON());
+      assert.ok(box.width >= 40, `${bar}: the volume slider is usable (${box.width}px)`);
+      await shot(`44-music-volume-${bar}`);
+    }
 
     // Switched off: everything goes away.
     await page.click(".appearance-btn");

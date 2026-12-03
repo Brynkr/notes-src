@@ -5,7 +5,7 @@ import path from "node:path";
 import { describe, test } from "node:test";
 import { NotesRuntime } from "../../server/runtime.ts";
 import { defaults } from "../../server/config.ts";
-import { getRemoteUrl, nonNoteFiles, setRemoteUrl, setupRepo, testRemote, validateHosts, validateNotesDir, validateRemoteUrl } from "../../server/settings.ts";
+import { getRemoteUrl, nonNoteFiles, setRemoteUrl, setupRepo, testRemote, validateHosts, validateMusicFolders, validateNotesDir, validateRemoteUrl } from "../../server/settings.ts";
 import { sh, tempDir } from "../helpers.ts";
 
 process.env.NOTES_APP_DATA_DIR ??= fs.mkdtempSync(path.join(os.tmpdir(), "notes-data-"));
@@ -27,6 +27,21 @@ describe("validation", () => {
     assert.throws(() => validateNotesDir(".git"));
     assert.deepEqual(validateHosts("pi.tail1234.ts.net, PI.tail1234.ts.net"), ["pi.tail1234.ts.net"]);
     assert.throws(() => validateHosts(["bad host"]));
+  });
+
+  test("music folders: existing folders, each once", async () => {
+    const a = await tempDir("notes-musicdirs-");
+    try {
+      const b = path.join(a, "b");
+      fs.mkdirSync(b);
+      assert.deepEqual(validateMusicFolders([a, b, a, ""]), [path.resolve(a), path.resolve(b)]);
+      assert.deepEqual(validateMusicFolders([]), []);
+      assert.throws(() => validateMusicFolders(a), /list/);
+      assert.throws(() => validateMusicFolders([path.join(a, "missing")]), /isn't a folder/);
+      assert.throws(() => validateMusicFolders(["relative/music"]), /full folder path/);
+    } finally {
+      fs.rmSync(a, { recursive: true, force: true });
+    }
   });
 
   test("default machine name always passes validation", async () => {

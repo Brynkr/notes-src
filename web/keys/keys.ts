@@ -36,6 +36,12 @@ export interface KeyCommand {
    * else goes to the shell there (Ctrl+K, Alt+D and the like mean something to it).
    */
   inTerminal?: boolean;
+  /**
+   * App commands that come before editor commands on the same key, even inside an
+   * editor (the music keys: F9 is also Sort lines). They return false when they
+   * don't apply, and the key goes on to the editor command.
+   */
+  beforeEditor?: boolean;
 }
 
 const STORE = "notes-app:keys:v1";
@@ -220,8 +226,10 @@ export function installKeys(ctx: KeyContext): void {
       const usable = allCommands().filter((c) =>
         inTerminal ? c.inTerminal === true : c.scope === "app" ? true : editor !== null && (!editor.inPanel || c.inPanel),
       );
-      // Editor commands first: inside an editor they win over app commands on the same key.
-      usable.sort((a, b) => (a.scope === b.scope ? 0 : a.scope === "editor" ? -1 : 1));
+      // Editor commands first: inside an editor they win over app commands on the same key
+      // (except the few app commands marked beforeEditor).
+      const rank = (c: KeyCommand) => (c.beforeEditor ? 0 : c.scope === "editor" ? 1 : 2);
+      usable.sort((a, b) => rank(a) - rank(b));
 
       for (const c of usable) {
         if (!keysFor(c.id).includes(seq)) continue;

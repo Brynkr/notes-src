@@ -39,8 +39,10 @@ export interface Config {
   jamaClientId: string;
   /** The Jama address the secret was saved for: it's only ever sent there (a changed address needs the secret again). */
   jamaSecretUrl: string;
-  /** The music player's folder ("" = none). This computer only. */
-  musicFolder: string;
+  /** The music player's folders. This computer only. */
+  musicFolders: string[];
+  /** Before several were allowed: the one music folder. Read into musicFolders, then dropped. */
+  musicFolder?: string;
 }
 
 export function configDir(): string {
@@ -78,7 +80,7 @@ export function defaults(): Config {
     jamaUrl: "",
     jamaClientId: "",
     jamaSecretUrl: "",
-    musicFolder: "",
+    musicFolders: [],
   };
 }
 
