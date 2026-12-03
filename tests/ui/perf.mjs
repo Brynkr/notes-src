@@ -38,7 +38,14 @@ const BUDGET = {
   musicOpenAlbums: 400,
   musicSearch: 400,
   musicServerList: 30,
+  ideTreeShown: 2500, // IDE mode on: the tree drawn after a reload (2,000 notes too)
+  ideOpenProject: 600, // open a 3,000-file outside folder in the tree (first time: the server lists it)
+  ideFindInFiles: 900, // a word in one file of 3,000 (250 ms of it is the typing pause)
+  ideFindAgain: 600, // another word: file text is in memory now
+  ideQuickOpen: 300, // Ctrl+P, type a file name from the outside folder
+  ideSaveElsewhere: 40, // this window's main thread after a file in the project is saved elsewhere
 };
+const PROJECT_FILES = Number(process.env.PERF_PROJECT ?? 3_000);
 const MUSIC_TRACKS = Number(process.env.PERF_TRACKS ?? 10_000);
 
 const root = fs.mkdtempSync(path.join(os.tmpdir(), "notes-perf-"));
@@ -96,6 +103,18 @@ const MUSIC = path.join(root, "music");
     const title = `Song ${i} ${sentence(2)}`;
     fs.writeFileSync(path.join(dir, `${String((i % 10) + 1).padStart(2, "0")} - ${title}.wav`), wav({ INAM: title, IART: artist, IPRD: album, ITRK: String((i % 10) + 1) }));
   }
+}
+// --- a big code project outside the notes (IDE mode): PROJECT_FILES files in folders of 20 ---
+const PROJECT = path.join(root, "project");
+for (let i = 0; i < PROJECT_FILES; i++) {
+  const dir = path.join(PROJECT, `pkg${Math.floor(i / 400)}`, `mod${Math.floor(i / 20)}`);
+  if (i % 20 === 0) fs.mkdirSync(dir, { recursive: true });
+  const lines = [`// file ${i}`, `export function f${i}(x: number): number {`];
+  for (let j = 0; j < 40; j++) lines.push(`  // ${sentence(8)}`);
+  if (i === Math.floor(PROJECT_FILES * 0.77)) lines.push("  // zebracorn marks the spot");
+  if (i === Math.floor(PROJECT_FILES * 0.31)) lines.push("  // quokkaline too");
+  lines.push("  return x;", "}");
+  fs.writeFileSync(path.join(dir, `unit${i}.ts`), lines.join("\n") + "\n");
 }
 fs.mkdirSync(SHOTS, { recursive: true });
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -359,6 +378,64 @@ try {
   ), BUDGET.musicSearch);
   const nodes = await page.evaluate(() => document.querySelectorAll(".music-view *").length);
   console.log(`  (music view: ${nodes} elements after the search)`);
+
+  // IDE mode: a 3,000-file project folder outside the notes.
+  const H = { "Content-Type": "application/json", "X-Notes-App": "1" };
+  const proj = await (await fetch(`http://localhost:${PORT}/api/outside`, { method: "POST", headers: H, body: JSON.stringify({ path: PROJECT }) })).json();
+  await page.evaluate(() => {
+    const a = JSON.parse(localStorage.getItem("notes-app:appearance:v1") ?? "{}");
+    localStorage.setItem("notes-app:appearance:v1", JSON.stringify({ ...a, music: false }));
+    localStorage.setItem("notes-app:ide:v1", "1");
+  });
+  await page.reload({ waitUntil: "domcontentloaded" });
+  await page.waitForSelector(".tree .tree-outside");
+  record("IDE: tree shown after load", await page.evaluate(() => performance.now()), BUDGET.ideTreeShown);
+  await sleep(500);
+  record(`IDE: open a ${PROJECT_FILES.toLocaleString("en")}-file outside folder`, await timeInPage(
+    `document.querySelector('.tree-outside').click()`,
+    `return document.querySelector('.tree-dir[data-key="o:${proj.id}:pkg0"]')`,
+  ), BUDGET.ideOpenProject);
+  await page.click('.explorer-tabs [data-tab="search"]');
+  await page.waitForSelector(".find-panel:not([hidden]) .find-query");
+  record("IDE: find in files (first search)", await timeInPage(
+    `const i = document.querySelector('.find-query'); i.value = 'zebracorn'; i.dispatchEvent(new Event('input', { bubbles: true }))`,
+    `return document.querySelector('.find-file[data-path*="unit${Math.floor(PROJECT_FILES * 0.77)}.ts"]')`,
+  ), BUDGET.ideFindInFiles);
+  record("IDE: find in files again", await timeInPage(
+    `const i = document.querySelector('.find-query'); i.value = 'quokkaline'; i.dispatchEvent(new Event('input', { bubbles: true }))`,
+    `return document.querySelector('.find-file[data-path*="unit${Math.floor(PROJECT_FILES * 0.31)}.ts"]')`,
+  ), BUDGET.ideFindAgain);
+  await page.click('.explorer-tabs [data-tab="files"]');
+  const qname = `unit${Math.floor(PROJECT_FILES * 0.55)}.ts`;
+  await page.keyboard.down("Control");
+  await page.keyboard.press("p");
+  await page.keyboard.up("Control");
+  await page.waitForSelector(".switcher-backdrop:not([hidden]) .switcher-input");
+  record("IDE: quick open a project file", await timeInPage(
+    `const i = document.querySelector('.switcher-input'); i.value = '${qname}'; i.dispatchEvent(new Event('input', { bubbles: true }))`,
+    `const r = document.querySelector('.switcher-row.cursor'); return r && r.textContent.includes('${qname}')`,
+  ), BUDGET.ideQuickOpen);
+  await page.keyboard.press("Escape");
+  // A file in the project saved elsewhere (another window): patched in, nothing refetched.
+  const projFetches = () => page.evaluate(() => performance.getEntriesByType("resource").filter((r) => ["/api/outside/files", "/api/outside/folders", "/api/files", "/api/folders", "/api/notes"].includes(new URL(r.name).pathname)).length);
+  const ideFetchedBefore = await projFetches();
+  const target = `@${proj.id}/pkg0/mod0/unit3.ts`;
+  const ideCosts = [];
+  for (let i = 0; i < 5; i++) {
+    const note = await (await fetch(`http://localhost:${PORT}/api/note?path=${encodeURIComponent(target)}`)).json();
+    const t = await taskMs();
+    await sleep(1000);
+    const idle = (await taskMs()) - t;
+    const before = await taskMs();
+    const res = await fetch(`http://localhost:${PORT}/api/note`, { method: "PUT", headers: H, body: JSON.stringify({ path: target, text: `${note.text}// saved elsewhere ${i}\n`, baseHash: note.hash }) });
+    assert.equal(res.status, 200);
+    await sleep(1000);
+    ideCosts.push(Math.max(0, (await taskMs()) - before - idle));
+  }
+  assert.equal(await projFetches(), ideFetchedBefore, "no list or tree refetch after a save in IDE mode");
+  ideCosts.sort((a, b) => a - b);
+  record("IDE: main thread after a project file is saved elsewhere", ideCosts[2], BUDGET.ideSaveElsewhere);
+  await page.screenshot({ path: path.join(SHOTS, "perf-ide.png") });
 
   assert.deepEqual(errors, [], "page errors");
 } catch (e) {

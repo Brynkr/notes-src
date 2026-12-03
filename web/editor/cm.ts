@@ -4,7 +4,7 @@
 // many views, so two panes can never overwrite each other.
 
 import { closeBrackets, closeBracketsKeymap } from "@codemirror/autocomplete";
-import { defaultKeymap, history, historyKeymap, indentWithTab } from "@codemirror/commands";
+import { defaultKeymap, history, historyField, historyKeymap, indentWithTab, undoDepth as undoDepthOf } from "@codemirror/commands";
 import { ownedRuns } from "./commands.ts";
 import { markdown, markdownLanguage } from "@codemirror/lang-markdown";
 import { HighlightStyle, syntaxHighlighting, indentOnInput, bracketMatching } from "@codemirror/language";
@@ -13,6 +13,8 @@ import { Annotation, Compartment, EditorSelection, EditorState, Facet, Prec, Tra
 import { crosshairCursor, drawSelection, EditorView, highlightActiveLine, highlightActiveLineGutter, keymap, lineNumbers, placeholder, dropCursor, rectangularSelection } from "@codemirror/view";
 import { tags as t } from "@lezer/highlight";
 import type { BufferStore, BufferView, NoteBuffer } from "../state/buffers.ts";
+import type { IndentStyle } from "../../shared/types.ts";
+import { api } from "../api.ts";
 import { isNotePath } from "../../shared/files.ts";
 import { codeHighlight, syn } from "./highlight.ts";
 import { fenceLanguage, loadLanguageForPath } from "./lazylang.ts";
@@ -50,6 +52,14 @@ const theme = EditorView.theme({
   ".cm-content": { maxWidth: "var(--editor-width)", margin: "0 auto", padding: "var(--editor-pad) var(--editor-pad) 40vh", caretColor: "var(--accent)" },
   ".cm-gutters": { backgroundColor: "transparent", border: "none", color: "var(--faint)", fontFamily: "var(--ui-font)", fontSize: "0.72em" },
   ".cm-lineNumbers .cm-gutterElement": { padding: "0 6px 0 14px", minWidth: "3ch" },
+  // Lines changed since the last commit (web/editor/codeextras.ts).
+  ".cm-changeGutter .cm-gutterElement": { width: "3px", marginLeft: "2px" },
+  ".cm-changeGutter .cm-change-add": { background: "var(--ok)" },
+  ".cm-changeGutter .cm-change-mod": { background: "var(--warn)" },
+  ".cm-changeGutter .cm-change-del": { boxShadow: "inset 0 2px 0 var(--bad)" },
+  ".cm-foldGutter .cm-gutterElement": { padding: "0 4px", cursor: "pointer", opacity: "0.7" },
+  ".cm-foldGutter .cm-gutterElement:hover": { color: "var(--accent)", opacity: "1" },
+  ".cm-foldPlaceholder": { background: "var(--accent-soft)", border: "none", color: "var(--accent)", padding: "0 6px", borderRadius: "var(--r-sm)" },
   ".cm-activeLineGutter": { backgroundColor: "transparent", color: "var(--muted)" },
   ".cm-line": { padding: "0" },
   "&.cm-focused": { outline: "none" },
@@ -97,6 +107,21 @@ const isCodeEditor = Facet.define<boolean, boolean>({ combine: (v) => v.some(Boo
 /** The note an editor shows (for image paths when extras come back on). */
 const notePathFacet = Facet.define<string, string>({ combine: (v) => v[0] ?? "" });
 
+/** The file every editor shows (go to symbol, the outline). */
+const pathFacet = Facet.define<string, string>({ combine: (v) => v[0] ?? "" });
+
+/** The path of the file an editor shows. */
+export function pathOfView(view: EditorView): string {
+  return view.state.facet(pathFacet);
+}
+
+/** Told after any editor's text changes (typed, or replayed from another pane or a sync): the outline. */
+const docListeners = new Set<(view: EditorView) => void>();
+export function onEditorDocChange(f: (view: EditorView) => void): () => void {
+  docListeners.add(f);
+  return () => docListeners.delete(f);
+}
+
 /** Editor options from the Appearance panel, switchable on live editors. */
 export interface EditorPrefs {
   lineNumbers: boolean;
@@ -122,6 +147,8 @@ function extrasExtension(perf: boolean, notePath: string | null): Extension {
 function markdownLang(fences: boolean): Extension {
   return markdown({ base: markdownLanguage, codeLanguages: fences ? fenceLanguage : undefined });
 }
+/** The buffer each editor shows. */
+const bufferOfView = new WeakMap<EditorView, NoteBuffer>();
 /** Last performance setting applied to each editor, so other option changes don't re-parse. */
 const perfApplied = new WeakMap<EditorView, boolean>();
 
@@ -142,6 +169,43 @@ export function editorForTarget(target: EventTarget | null): { view: EditorView;
 }
 
 const prefsSlot = new Compartment();
+/** Code files: indentation, fold gutter and completions (web/editor/codeextras.ts, loaded with the first code file). */
+const codeSlot = new Compartment();
+let codeExtrasCode: Promise<typeof import("./codeextras.ts")> | null = null;
+const loadCodeExtras = () => (codeExtrasCode ??= import("./codeextras.ts"));
+/** Live code editors (their words feed each other's completions). */
+const codeViews = new Set<EditorView>();
+/** The indentation each code editor uses, for the status bar. */
+const viewIndent = new WeakMap<EditorView, { indent: IndentStyle | null; from: "editorconfig" | "detected" | "default" }>();
+
+/** HEAD moved (a sync, a commit, a pull): code editors compare with it again. */
+export function refreshGitMarks(): void {
+  void codeExtrasCode?.then((m) => m.refreshGitBases(), () => undefined);
+}
+
+/** How a code editor indents ("from" says where that came from); null for notes or before it's known. */
+export function indentOfView(view: EditorView): { indent: IndentStyle | null; from: "editorconfig" | "detected" | "default" } | null {
+  return viewIndent.get(view) ?? null;
+}
+
+function setCodeExtras(view: EditorView, buffer: NoteBuffer, perf: boolean, onIndentKnown?: () => void): void {
+  void loadCodeExtras().then(
+    (m) => {
+      if (!view.dom.isConnected && !codeViews.has(view)) return;
+      let known = viewIndent.get(view);
+      if (!known) {
+        const detected = buffer.indent ? null : m.detectIndent(view.state.doc);
+        known = buffer.indent ? { indent: buffer.indent, from: "editorconfig" } : detected ? { indent: detected, from: "detected" } : { indent: null, from: "default" };
+        viewIndent.set(view, known);
+        onIndentKnown?.();
+      }
+      const others = () => [...codeViews].map((v) => v.state.doc);
+      const head = () => api.gitFile("HEAD", buffer.path).then((r) => r.text, () => null);
+      view.dispatch({ effects: codeSlot.reconfigure([m.indentExtension(known.indent), perf ? [] : m.editingExtras(others, head)]) });
+    },
+    () => undefined, // offline before it was ever loaded: plain editing still works
+  );
+}
 /** A code file's language: empty at first, filled in once its parser has loaded. */
 const langSlot = new Compartment();
 /** The IDE minimap: empty unless shown (its code loads the first time). */
@@ -176,11 +240,14 @@ function prefsExtension(p: EditorPrefs, code: boolean): Extension {
 export function applyEditorPrefs(view: EditorView, p: EditorPrefs): void {
   const code = view.state.facet(isCodeEditor);
   const effects = [prefsSlot.reconfigure(prefsExtension(p, code))];
-  if (perfApplied.get(view) !== p.performance) {
+  const perfChanged = perfApplied.get(view) !== p.performance;
+  if (perfChanged) {
     perfApplied.set(view, p.performance);
     effects.push(extrasSlot.reconfigure(extrasExtension(p.performance, code ? null : view.state.facet(notePathFacet))));
   }
   view.dispatch({ effects });
+  const buffer = bufferOfView.get(view);
+  if (perfChanged && code && buffer) setCodeExtras(view, buffer, p.performance);
   setMinimap(view, p.minimap);
 }
 
@@ -208,7 +275,7 @@ export function createEditor(opts: {
   const code = !isNotePath(buffer.path);
   // Notes: Markdown (with highlighted code fences), wiki links, checkboxes. Code: its language.
   const kind: Extension = code
-    ? [isCodeEditor.of(true), langSlot.of([]), syntaxHighlighting(codeHighlight), Prec.high(codeTheme)]
+    ? [isCodeEditor.of(true), langSlot.of([]), codeSlot.of([]), syntaxHighlighting(codeHighlight), Prec.high(codeTheme)]
     : [
         EditorView.lineWrapping,
         notePathFacet.of(buffer.path),
@@ -220,12 +287,8 @@ export function createEditor(opts: {
       ];
 
   let paneEditor!: PaneEditor;
-  const view = new EditorView({
-    parent: opts.parent,
-    state: EditorState.create({
-      doc: buffer.doc,
-      selection,
-      extensions: [
+  const extensions: Extension[] = [
+        pathFacet.of(buffer.path),
         history(),
         drawSelection(),
         // Several cursors, Sublime-style: Ctrl+Alt+Up/Down adds one above/below
@@ -271,8 +334,21 @@ export function createEditor(opts: {
         EditorView.updateListener.of((u) => {
           if (u.selectionSet) report();
         }),
-      ],
-    }),
+      ];
+  // Shown before with the same text (another tab, another note): undo history and selection carry on.
+  const kept = keptStates.get(buffer.path);
+  keptStates.delete(buffer.path);
+  let state: EditorState | null = null;
+  if (kept && kept.doc === buffer.doc.toString()) {
+    try {
+      state = EditorState.fromJSON(kept.json, { extensions }, { history: historyField });
+    } catch {
+      state = null; // from an older build: start afresh
+    }
+  }
+  const view = new EditorView({
+    parent: opts.parent,
+    state: state ?? EditorState.create({ doc: buffer.doc, selection, extensions }),
     dispatchTransactions(trs, v) {
       v.update(trs);
       let local = false;
@@ -288,6 +364,7 @@ export function createEditor(opts: {
         }
       }
       if (local) store.localChange(buffer, v.state.doc);
+      if (docListeners.size && trs.some((tr) => tr.docChanged)) for (const f of docListeners) f(v);
     },
   });
 
@@ -312,7 +389,9 @@ export function createEditor(opts: {
     refresh: () => opts.onRefresh(),
     destroy() {
       destroyed = true;
+      codeViews.delete(view);
       if (reportTimer) clearTimeout(reportTimer);
+      keepState(buffer.path, view.state);
       store.detach(buffer, paneEditor);
       view.destroy();
     },
@@ -320,7 +399,10 @@ export function createEditor(opts: {
   store.attach(buffer, paneEditor);
   perfApplied.set(view, opts.prefs.performance);
   if (opts.prefs.minimap) setMinimap(view, true);
+  bufferOfView.set(view, buffer);
   if (code) {
+    codeViews.add(view);
+    setCodeExtras(view, buffer, opts.prefs.performance, () => opts.onRefresh());
     // The editor is usable at once; highlighting appears when the parser arrives.
     void loadLanguageForPath(buffer.path).then(
       (lang) => {
@@ -330,6 +412,24 @@ export function createEditor(opts: {
     );
   }
   return paneEditor;
+}
+
+/**
+ * Editors of files no longer showing (a tab switched away, another note opened):
+ * their text, selection and undo history, by path, newest last. The editor is
+ * rebuilt per file, so this is what keeps undo working across tab switches.
+ */
+const keptStates = new Map<string, { doc: string; json: unknown }>();
+const KEPT_MAX = 30;
+function keepState(path: string, state: EditorState): void {
+  // Nothing to undo: nothing worth keeping (the cursor is remembered by the workspace).
+  if (!state.field(historyField, false) || !undoDepthOf(state)) return;
+  keptStates.delete(path);
+  keptStates.set(path, { doc: state.doc.toString(), json: state.toJSON({ history: historyField }) });
+  for (const k of keptStates.keys()) {
+    if (keptStates.size <= KEPT_MAX) break;
+    keptStates.delete(k);
+  }
 }
 
 /** Single replace covering only the region that differs, so cursors elsewhere stay put. */

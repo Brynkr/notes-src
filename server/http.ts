@@ -19,6 +19,7 @@ import zlib from "node:zlib";
 import { keysForNote } from "../shared/links.ts";
 import { inMode, isMode, MODE_FOLDER, MODES, modeOf, type Mode } from "../shared/modes.ts";
 import { isNotePath } from "../shared/files.ts";
+import { indentFor } from "./editorconfig.ts";
 import { buildPattern, findInText, replaceInText, type GrepOptions, type LineMatch } from "../shared/grep.ts";
 import type {
   ChangeEntry,
@@ -571,26 +572,47 @@ export function createApp(ctx: AppContext) {
         const { store, prefix, paths } = await grepScope(url.searchParams.get("in") ?? "home");
         const MAX = 2000;
         const deadline = performance.now() + 3000;
+        // Several files at once (the disk answers faster that way); text read before is kept in memory.
+        // Files are taken in path order, so a capped result is always the first matches by path.
+        const found: (LineMatch[] | undefined)[] = [];
+        let count = 0;
+        let stopped = false;
+        let searched = 0;
+        // One look over the whole text first: most files don't match, and splitting them into lines costs more.
+        const any = new RegExp(re.source, re.flags.replace("g", "") + "m");
+        let next = 0;
+        const worker = async () => {
+          while (next < paths.length) {
+            if (count >= MAX || performance.now() > deadline) {
+              stopped = true;
+              return;
+            }
+            const i = next++;
+            const text = await store.searchText(paths[i]);
+            if (text === null) continue;
+            searched++;
+            if (!any.test(text)) continue;
+            const matches = findInText(text, re, 200);
+            if (!matches.length) continue;
+            found[i] = matches;
+            count += matches.length;
+          }
+        };
+        await Promise.all(Array.from({ length: Math.min(16, paths.length) }, worker));
         const files: { path: string; matches: LineMatch[] }[] = [];
         let total = 0;
-        let truncated = false;
-        let searched = 0;
-        for (const rel of paths) {
-          if (total >= MAX || performance.now() > deadline) {
+        let truncated = stopped && next < paths.length;
+        for (let i = 0; i < found.length; i++) {
+          const m = found[i];
+          if (!m) continue;
+          if (total + m.length > MAX) {
             truncated = true;
+            if (total < MAX) files.push({ path: prefix + paths[i], matches: m.slice(0, MAX - total) });
+            total = MAX;
             break;
           }
-          let text: string;
-          try {
-            text = await fs.promises.readFile(store.resolve(rel), "utf8");
-          } catch {
-            continue;
-          }
-          searched++;
-          const matches = findInText(text, re, Math.min(200, MAX - total));
-          if (!matches.length) continue;
-          total += matches.length;
-          files.push({ path: prefix + rel, matches });
+          total += m.length;
+          files.push({ path: prefix + paths[i], matches: m });
         }
         return send(res, 200, { files, total, truncated, searched });
       }
@@ -757,7 +779,9 @@ export function createApp(ctx: AppContext) {
       case "GET /api/note": {
         const t = target(url.searchParams.get("path") ?? "");
         const note = await t.store.read(t.rel);
-        return send(res, 200, { ...note, path: t.prefix + note.path });
+        // Code files: indentation from .editorconfig (a few cached stats; notes skip it).
+        const indent = isNotePath(t.rel) ? undefined : await indentFor(t.store.root, t.rel).catch(() => undefined);
+        return send(res, 200, { ...note, path: t.prefix + note.path, ...(indent ? { indent } : {}) });
       }
       case "PUT /api/note": {
         const body = await readJson<SaveRequest>(req);
@@ -768,7 +792,8 @@ export function createApp(ctx: AppContext) {
           const out = await t.store.write(t.rel, body.text, body.baseHash ?? null);
           const result: SaveResponse = { hash: out.hash, ...(out.conflictCopy ? { conflictCopy: t.prefix + out.conflictCopy } : {}) };
           broadcast({ type: "note-changed", path: body.path, hash: out.hash });
-          broadcast({ type: "notes-changed" });
+          const k = out.conflictCopy ? undefined : t.store.known.get(t.rel);
+          broadcast(k ? { type: "notes-changed", changed: [{ ...k.meta, path: body.path, size: k.size }] } : { type: "notes-changed" });
           return send(res, 200, result);
         }
         const r = rt();
@@ -777,8 +802,8 @@ export function createApp(ctx: AppContext) {
         r.saved(result.conflictCopy ? [saved, result.conflictCopy] : [saved]);
         broadcast({ type: "note-changed", path: saved, hash: result.hash });
         // A plain save changes one entry: send it, so pages needn't fetch the whole list again.
-        const meta = !result.conflictCopy && saved === body.path ? r.store.known.get(saved)?.meta : undefined;
-        broadcast(meta ? { type: "notes-changed", changed: [meta] } : { type: "notes-changed" });
+        const k = !result.conflictCopy && saved === body.path ? r.store.known.get(saved) : undefined;
+        broadcast(k ? { type: "notes-changed", changed: [{ ...k.meta, size: k.size }] } : { type: "notes-changed" });
         return send(res, 200, result);
       }
       case "POST /api/notes": {

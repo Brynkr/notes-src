@@ -23,11 +23,33 @@ function isWordStart(t: string[], i: number): boolean {
   return prev.toLowerCase() === prev && cur.toUpperCase() === cur && cur.toLowerCase() !== cur;
 }
 
+/** Plain ASCII: folding is just lowercasing, one character per code point (the common case, and much faster). */
+const ASCII = /^[\x20-\x7e]*$/;
+
+/** The query folded once (fuzzyRank calls fuzzyMatch for every item). */
+function foldQuery(query: string): string {
+  return [...query.replace(/\s+/g, "")].map(foldChar).join("");
+}
+
 export function fuzzyMatch(query: string, target: string): FuzzyMatch | null {
-  const q = [...query.replace(/\s+/g, "")].map(foldChar).join("");
+  return matchFolded(foldQuery(query), target);
+}
+
+function matchFolded(q: string, target: string): FuzzyMatch | null {
   if (!q) return { score: 0, positions: [] };
-  const chars = [...target];
-  const folded = chars.map(foldChar);
+  const ascii = ASCII.test(target);
+  if (ascii) {
+    // Quick reject: the query's characters in order somewhere in the target.
+    const low = target.toLowerCase();
+    let at = 0;
+    for (const c of q) {
+      const i = low.indexOf(c, at);
+      if (i < 0) return null;
+      at = i + 1;
+    }
+  }
+  const chars = ascii ? target.split("") : [...target];
+  const folded = ascii ? target.toLowerCase().split("") : chars.map(foldChar);
 
   // Forward pass: earliest position where the whole query has matched.
   let qi = 0;
@@ -114,10 +136,39 @@ export interface Ranked<T> {
 
 /** Rank items by fuzzy score on `key`, ties broken by `recency` (higher first). */
 export function fuzzyRank<T>(query: string, items: T[], key: (t: T) => string, recency: (t: T) => number, limit = 50): Ranked<T>[] {
+  const q = foldQuery(query);
   const out: Ranked<T>[] = [];
   for (const item of items) {
-    const match = fuzzyMatch(query, key(item));
+    const match = matchFolded(q, key(item));
     if (match) out.push({ item, match });
+  }
+  out.sort((a, b) => b.match.score - a.match.score || recency(b.item) - recency(a.item));
+  return out.slice(0, limit);
+}
+
+export interface RankedPath<T> extends Ranked<T> {
+  /** True when the match is in the file name (positions index the name); false: in the whole path. */
+  inName: boolean;
+}
+
+/**
+ * Rank files like an editor's quick open: a match in the file name beats one
+ * spread over the folders; a query with "/" matches the whole path.
+ */
+export function fuzzyRankPaths<T>(query: string, items: T[], path: (t: T) => string, recency: (t: T) => number, limit = 50): RankedPath<T>[] {
+  const q = foldQuery(query);
+  const wholePath = query.includes("/");
+  const out: RankedPath<T>[] = [];
+  for (const item of items) {
+    const p = path(item);
+    const name = p.slice(p.lastIndexOf("/") + 1);
+    const inName = wholePath ? null : matchFolded(q, name);
+    if (inName) {
+      out.push({ item, match: { score: inName.score + 15, positions: inName.positions }, inName: true });
+      continue;
+    }
+    const whole = matchFolded(q, p);
+    if (whole) out.push({ item, match: whole, inName: false });
   }
   out.sort((a, b) => b.match.score - a.match.score || recency(b.item) - recency(a.item));
   return out.slice(0, limit);

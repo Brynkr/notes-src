@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { describe, test } from "node:test";
-import { fuzzyMatch, fuzzyRank } from "../../shared/fuzzy.ts";
+import { fuzzyMatch, fuzzyRank, fuzzyRankPaths } from "../../shared/fuzzy.ts";
 
 describe("fuzzyMatch", () => {
   test("subsequence, case and accent insensitive", () => {
@@ -44,5 +44,29 @@ describe("fuzzyMatch", () => {
   test("handles astral characters without breaking positions", () => {
     const m = fuzzyMatch("pl", "🌱 plants")!;
     assert.deepEqual(m.positions, [3, 4]);
+  });
+});
+
+describe("fuzzyRankPaths", () => {
+  const paths = ["src/server/http.ts", "src/web/main.ts", "docs/http-notes.md", "lib/helpers/ttp.ts", "src/web/ui/switcher.ts"];
+
+  test("a match in the file name beats one spread over the folders", () => {
+    const ranked = fuzzyRankPaths("http", paths, (p) => p, () => 0);
+    assert.equal(ranked[0].item, "src/server/http.ts");
+    assert.equal(ranked[0].inName, true);
+    assert.deepEqual(ranked[0].match.positions, [0, 1, 2, 3]);
+  });
+
+  test("folders match when the name alone doesn't", () => {
+    const ranked = fuzzyRankPaths("webmain", paths, (p) => p, () => 0);
+    assert.equal(ranked[0].item, "src/web/main.ts");
+    assert.equal(ranked[0].inName, false);
+  });
+
+  test("a query with a slash matches the whole path", () => {
+    const ranked = fuzzyRankPaths("ui/sw", paths, (p) => p, () => 0);
+    assert.equal(ranked[0].item, "src/web/ui/switcher.ts");
+    assert.equal(ranked[0].inName, false);
+    assert.equal(ranked.length, 1);
   });
 });

@@ -43,13 +43,65 @@ export const CODE_LANGUAGES: Record<string, string> = {
   toml: "TOML",
   lua: "Lua",
   txt: "Plain text",
-  ini: "Plain text",
-  cfg: "Plain text",
-  conf: "Plain text",
+  ini: "INI",
+  cfg: "INI",
+  conf: "INI",
   csv: "Plain text",
   xml: "Plain text",
   log: "Plain text",
+  dockerfile: "Dockerfile",
+  cmake: "CMake",
+  mk: "Makefile",
+  mak: "Makefile",
 };
+
+/** Files known by name rather than extension (lower case): build files and the like. */
+const NAMED_FILES: Record<string, string> = {
+  makefile: "Makefile",
+  gnumakefile: "Makefile",
+  dockerfile: "Dockerfile",
+  containerfile: "Dockerfile",
+  "cmakelists.txt": "CMake",
+  jenkinsfile: "Plain text",
+  vagrantfile: "Plain text",
+  procfile: "Plain text",
+  gemfile: "Plain text",
+  rakefile: "Plain text",
+  license: "Plain text",
+  readme: "Plain text",
+  // Dot files: shown and opened, while other hidden files and folders stay hidden.
+  ".gitignore": "Git ignore",
+  ".dockerignore": "Docker ignore",
+  ".prettierignore": "Plain text",
+  ".eslintignore": "Plain text",
+  ".gitattributes": "Git attributes",
+  ".gitmodules": "Git config",
+  ".editorconfig": "EditorConfig",
+  ".npmrc": "Plain text",
+  ".nvmrc": "Plain text",
+  ".prettierrc": "JSON",
+  ".eslintrc": "JSON",
+};
+
+/** The language of a file known by its name ("Makefile", "Dockerfile.dev", ".gitignore"), or undefined. */
+function namedLanguage(path: string): string | undefined {
+  const base = path.slice(path.lastIndexOf("/") + 1).toLowerCase();
+  if (Object.hasOwn(NAMED_FILES, base)) return NAMED_FILES[base];
+  if (base.startsWith("dockerfile.") || base.startsWith("containerfile.")) return "Dockerfile";
+  return undefined;
+}
+
+/**
+ * True for paths the app never lists or opens: anything in a hidden folder
+ * (.git, .vscode…) and hidden files, except the dot files above (.gitignore,
+ * .editorconfig…).
+ */
+export function isHiddenPath(rel: string): boolean {
+  const segs = rel.split("/");
+  for (let i = 0; i < segs.length - 1; i++) if (segs[i].startsWith(".")) return true;
+  const name = segs[segs.length - 1];
+  return name.startsWith(".") && !Object.hasOwn(NAMED_FILES, name.toLowerCase());
+}
 
 export function extOf(path: string): string {
   const base = path.slice(path.lastIndexOf("/") + 1);
@@ -63,13 +115,13 @@ export function isNotePath(path: string): boolean {
 
 /** A note or a text/code file the app may open and save. */
 export function isTextFile(path: string): boolean {
-  return isNotePath(path) || Object.hasOwn(CODE_LANGUAGES, extOf(path));
+  return isNotePath(path) || Object.hasOwn(CODE_LANGUAGES, extOf(path)) || namedLanguage(path) !== undefined;
 }
 
 /** "Markdown", "Python", "Plain text"… or null for files the app doesn't open. */
 export function languageName(path: string): string | null {
   if (isNotePath(path)) return "Markdown";
-  return CODE_LANGUAGES[extOf(path)] ?? null;
+  return namedLanguage(path) ?? CODE_LANGUAGES[extOf(path)] ?? null;
 }
 
 export function baseName(path: string): string {

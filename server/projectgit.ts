@@ -8,7 +8,7 @@
 
 import path from "node:path";
 import type { ChangeEntry, ProjectGitStatus } from "../shared/types.ts";
-import { isTextFile } from "../shared/files.ts";
+import { isHiddenPath, isTextFile } from "../shared/files.ts";
 import { Git, GitError } from "./git.ts";
 
 export class ProjectGitError extends Error {}
@@ -59,12 +59,40 @@ export class ProjectGit {
       if (entry.length < 4) continue;
       const xy = entry.slice(0, 2);
       const rel = this.fromRepo(entry.slice(3));
-      if (!rel || !isTextFile(rel) || rel.split("/").some((p) => p.startsWith("."))) continue;
+      if (!rel || !isTextFile(rel) || isHiddenPath(rel)) continue;
       const st = xy === "??" ? "A" : xy.includes("D") ? "D" : xy.includes("A") ? "A" : "M";
       changes.push({ path: rel, status: st });
     }
     changes.sort((a, b) => (a.path < b.path ? -1 : 1));
     return { repo: true, branch, upstream, ahead, behind, changes };
+  }
+
+  /**
+   * Every file in the folder that git doesn't ignore (tracked, or new and not
+   * ignored), folder-relative. Read-only; null if git fails.
+   */
+  async files(): Promise<string[] | null> {
+    const r = await this.git.run(["-c", "core.quotepath=false", "ls-files", "-z", "--cached", "--others", "--exclude-standard", "--", this.prefix || "."], { allowFail: true });
+    if (r.code !== 0) return null;
+    const out: string[] = [];
+    for (const p of r.stdout.split(NUL)) {
+      const rel = p && this.fromRepo(p);
+      if (rel) out.push(rel);
+    }
+    return out;
+  }
+
+  /** Which of these folder-relative paths git ignores (e.g. build output). */
+  async ignored(rels: string[]): Promise<Set<string>> {
+    if (!rels.length) return new Set();
+    // (-z needs --stdin, which Git.run doesn't feed; paths with a newline in them are left unlisted.)
+    const r = await this.git.run(["-c", "core.quotepath=false", "check-ignore", "--", ...rels.map((p) => this.toRepo(p))], { allowFail: true });
+    const out = new Set<string>();
+    for (const p of r.stdout.split(/\r?\n/)) {
+      const rel = p && this.fromRepo(p);
+      if (rel) out.add(rel);
+    }
+    return out;
   }
 
   /** A file's text at HEAD (for diffs); null if it isn't committed. */

@@ -101,6 +101,13 @@ const tokenColor = (text) =>
 try {
   await page.goto(`http://localhost:${PORT}/`, { waitUntil: "domcontentloaded" });
   await page.waitForSelector(".app .sidebar");
+  // Keep every toast's text: printed if a step fails (a failed push or commit says why there).
+  await page.evaluate(() => {
+    window.__toasts = [];
+    new MutationObserver((ms) => {
+      for (const m of ms) for (const n of m.addedNodes) if (n instanceof HTMLElement && n.querySelector?.(".toast-msg")) window.__toasts.push(n.querySelector(".toast-msg").textContent);
+    }).observe(document.body, { childList: true, subtree: true });
+  });
 
   await step("notes mode is unchanged: code files aren't in the note list", async () => {
     assert.equal(await page.$eval(".ide-btn", (e) => e.getAttribute("aria-pressed")), "false");
@@ -304,7 +311,8 @@ try {
       e.value = "#\\s*(TODO)";
       e.dispatchEvent(new Event("input", { bubbles: true }));
     });
-    await page.waitForSelector(".find-match");
+    // Wait for the regex search itself (it marks "# TODO"): a search arriving later resets the confirm.
+    await waitFor(() => page.$eval(".find-match mark", (e) => e.textContent === "# TODO").catch(() => false), "regex results");
     await page.type(".find-replace", "# DONE (was $1)");
     await page.click(".find-replace-all");
     assert.match(await page.$eval(".find-replace-all", (e) => e.textContent), /Replace 1 in 1 file\?/);
@@ -449,6 +457,161 @@ try {
     await clickSafe('.explorer-tabs [data-tab="files"]');
   });
 
+  // --- Sublime tier: palette, symbols, outline, editor extras -----------------------
+  const keys = async (mods, key) => {
+    for (const m of mods) await page.keyboard.down(m);
+    await page.keyboard.press(key);
+    for (const m of [...mods].reverse()) await page.keyboard.up(m);
+  };
+  const quickOpen = async (query, title) => {
+    await keys(["Control"], "KeyP");
+    await page.waitForSelector(".switcher-backdrop:not([hidden]) .switcher-input");
+    await page.type(".switcher-input", query);
+    await waitFor(async () => (await page.$eval(".switcher-row.cursor", (e) => e.textContent).catch(() => "")).includes(title), `${title} first for ${query}`);
+    await page.keyboard.press("Enter");
+    await waitFor(async () => (await activeTitle()) === title, `${title} open`);
+  };
+  const editorText = () => page.$eval(".pane.active .cm-content", (e) => e.innerText);
+  const model = [
+    "import math",
+    "",
+    "",
+    "class Sensor:",
+    "    def __init__(self, pin):",
+    "        self.pin = pin",
+    "",
+    "    def calibrate(self, offset):",
+    "        if offset:",
+    "            self.offset = offset",
+    "        return self",
+    "",
+    "",
+    "def main():",
+    "    s = Sensor(4)",
+    "    return s",
+    "",
+  ].join("\n");
+
+  await step("quick open matches folders in the path", async () => {
+    await clickSafe('.explorer-tabs [data-tab="files"]');
+    fs.writeFileSync(path.join(repo, "Work", "sensor", "model.py"), model);
+    await quickOpen("sens/drv", "driver.c");
+    // The file's folder shows after its name.
+    await keys(["Control"], "KeyP");
+    await page.type(".switcher-input", "model");
+    await waitFor(async () => (await page.$eval(".switcher-row.cursor", (e) => e.textContent).catch(() => "")).includes("sensor"), "model.py with its folder");
+    await shot("32-ide-quick-open");
+    await page.keyboard.press("Enter");
+    await waitFor(async () => (await activeTitle()) === "model.py", "model.py open");
+  });
+
+  await step("editor extras: indentation detected, fold gutter, completions, undo kept across a tab switch", async () => {
+    await waitFor(async () => (await page.$eval(".pane.active .pane-lang", (e) => e.textContent)) === "Python · 4 spaces", "indent detected");
+    assert.match(await page.$eval(".pane.active .pane-lang", (e) => e.title), /detected/);
+    await page.waitForSelector(".pane.active .cm-foldGutter");
+    // Fold the class from the gutter, then unfold.
+    await waitFor(() => page.$$eval(".pane.active .cm-foldGutter .cm-gutterElement", (els) => els.some((e) => e.textContent === "▾")), "fold markers");
+    await page.$$eval(".pane.active .cm-foldGutter .cm-gutterElement", (els) => els.find((e) => e.textContent === "▾").click());
+    await page.waitForSelector(".pane.active .cm-foldPlaceholder");
+    await page.click(".pane.active .cm-foldPlaceholder");
+    await waitFor(async () => !(await page.$(".pane.active .cm-foldPlaceholder")), "unfolded");
+    // Completion from words in the file.
+    await page.click(".pane.active .cm-content");
+    await keys(["Control"], "End");
+    await page.keyboard.type("cal");
+    await page.waitForSelector(".cm-tooltip-autocomplete");
+    const options = await page.$$eval(".cm-tooltip-autocomplete li", (els) => els.map((e) => e.textContent));
+    assert.ok(options.some((o) => o.includes("calibrate")), options.join(", "));
+    await shot("33-ide-completion");
+    await page.keyboard.press("Escape");
+    await waitFor(() => fs.readFileSync(path.join(repo, "Work", "sensor", "model.py"), "utf8").endsWith("cal"), "typed text saved");
+    // Switch tabs and back: Ctrl+Z still undoes the typing.
+    await page.$$eval(".pane.active .pane-tab-name", (els) => els.find((e) => e.textContent === "driver.c").click());
+    await waitFor(async () => (await activeTitle()) === "driver.c", "switched away");
+    await page.$$eval(".pane.active .pane-tab-name", (els) => els.find((e) => e.textContent === "model.py").click());
+    await waitFor(async () => (await activeTitle()) === "model.py", "back");
+    await page.click(".pane.active .cm-content");
+    await keys(["Control"], "KeyZ");
+    await waitFor(async () => !(await editorText()).trimEnd().endsWith("cal"), "undone after the tab switch");
+  });
+
+  await step("go to symbol (Ctrl+R): previews while moving, Esc goes back, Enter jumps", async () => {
+    await page.click(".pane.active .cm-content");
+    await keys(["Control"], "Home");
+    await keys(["Control"], "KeyR");
+    await page.waitForSelector('.switcher-backdrop[data-kind="symbols"]:not([hidden])');
+    const names = await page.$$eval(".switcher-backdrop[data-kind]:not([hidden]) .switcher-row .switcher-title", (els) => els.map((e) => e.firstChild.textContent));
+    assert.deepEqual(names, ["Sensor", "__init__", "calibrate", "main"]);
+    await shot("34-ide-go-to-symbol");
+    await page.keyboard.press("Escape");
+    await page.waitForSelector('.switcher-backdrop[data-kind="symbols"]', { hidden: true });
+    await keys(["Control", "Shift"], "KeyO"); // VS Code's key does the same
+    await page.waitForSelector('.switcher-backdrop[data-kind="symbols"]:not([hidden])');
+    await page.type(".switcher-backdrop[data-kind]:not([hidden]) .switcher-input", "cali");
+    await page.keyboard.press("Enter");
+    await waitFor(() => page.evaluate(() => getSelection().toString() === "calibrate"), "calibrate selected");
+  });
+
+  await step("Outline tab: the file's symbols, the current one marked, a click jumps", async () => {
+    await clickSafe('.explorer-tabs [data-tab="outline"]');
+    await waitFor(async () => (await page.$$eval(".outline-row .outline-name", (els) => els.map((e) => e.textContent))).join() === "Sensor,__init__,calibrate,main", "outline rows");
+    await waitFor(() => page.$eval(".outline-row.current .outline-name", (e) => e.textContent === "calibrate").catch(() => false), "current symbol marked");
+    await page.$$eval(".outline-row .outline-name", (els) => els.find((e) => e.textContent === "main").click());
+    await waitFor(() => page.evaluate(() => getSelection().toString() === "main"), "jumped to main");
+    // Edits show up.
+    await keys(["Control"], "End");
+    await page.keyboard.type("\ndef helper():\n    pass\n");
+    await waitFor(async () => (await page.$$eval(".outline-row .outline-name", (els) => els.map((e) => e.textContent))).includes("helper"), "new function listed");
+    await shot("35-ide-outline");
+    await clickSafe('.explorer-tabs [data-tab="files"]');
+  });
+
+  await step("command palette (Ctrl+Shift+P): commands with their keys; runs editor commands in the editor", async () => {
+    await page.click(".pane.active .cm-content");
+    await keys(["Control"], "Home");
+    await keys(["Control", "Shift"], "KeyP");
+    await page.waitForSelector('.switcher-backdrop[data-kind="commands"]:not([hidden])');
+    const rows = await page.$$eval(".switcher-backdrop[data-kind]:not([hidden]) .switcher-row", (els) => els.map((e) => e.textContent));
+    assert.ok(rows.some((r) => r.includes("Go to note or file") && r.includes("Ctrl+P")), "shortcuts shown");
+    await page.type(".switcher-backdrop[data-kind]:not([hidden]) .switcher-input", "toggle comment");
+    await waitFor(async () => (await page.$eval(".switcher-backdrop[data-kind]:not([hidden]) .switcher-row.cursor .switcher-title", (e) => e.textContent)).startsWith("Toggle comment"), "Toggle comment first");
+    await shot("36-ide-command-palette");
+    await page.keyboard.press("Enter");
+    await waitFor(async () => (await editorText()).startsWith("# import math"), "first line commented");
+    // Used last: first in the list next time.
+    await keys(["Control", "Shift"], "KeyP");
+    await page.waitForSelector('.switcher-backdrop[data-kind="commands"]:not([hidden])');
+    assert.match(await page.$eval(".switcher-backdrop[data-kind]:not([hidden]) .switcher-row .switcher-title", (e) => e.textContent), /^Toggle comment/);
+    await page.keyboard.press("Escape");
+    await keys(["Control"], "KeyZ");
+  });
+
+  await step(".editorconfig sets the indentation; change marks against the last commit; Makefile and .gitignore open", async () => {
+    fs.writeFileSync(path.join(repo, "Work", ".editorconfig"), "root = true\n[*.c]\nindent_style = tab\n");
+    fs.writeFileSync(path.join(repo, "Work", "sensor", "blink.c"), "int main(void) {\n  return 0;\n}\n");
+    fs.writeFileSync(path.join(repo, "Work", "sensor", "Makefile"), "all: blink\n\nblink: blink.c\n\tcc -o blink blink.c\n");
+    // Quick open lists what the page has: wait for the watcher to report the new files.
+    await waitFor(async () => {
+      const names = await treeNames();
+      return ["blink.c", "Makefile", ".editorconfig"].every((n) => names.includes(n));
+    }, "new files listed");
+    await quickOpen("blink.c", "blink.c");
+    await waitFor(async () => (await page.$eval(".pane.active .pane-lang", (e) => e.textContent)) === "C · Tabs", "tabs from .editorconfig");
+    assert.match(await page.$eval(".pane.active .pane-lang", (e) => e.title), /editorconfig/);
+    await quickOpen("Makefile", "Makefile");
+    assert.match(await page.$eval(".pane.active .pane-lang", (e) => e.textContent), /^Makefile/);
+    await keys(["Control"], "KeyR");
+    await page.waitForSelector('.switcher-backdrop[data-kind="symbols"]:not([hidden])');
+    assert.deepEqual(await page.$$eval(".switcher-backdrop[data-kind]:not([hidden]) .switcher-row .switcher-title", (els) => els.map((e) => e.firstChild.textContent)), ["all", "blink"]);
+    await page.keyboard.press("Escape");
+    // The .editorconfig itself is in the tree (other hidden files aren't).
+    await waitFor(async () => (await treeNames()).includes(".editorconfig"), ".editorconfig listed");
+    // read.py was edited earlier and isn't committed: its changed line is marked.
+    await quickOpen("read.py", "read.py");
+    await page.waitForSelector(".pane.active .cm-changeGutter .cm-change-mod, .pane.active .cm-changeGutter .cm-change-add");
+    await shot("37-ide-change-marks");
+  });
+
   await step("turning IDE mode off brings the note list back; code fences in notes are highlighted", async () => {
     await page.click(".ide-btn");
     await page.waitForSelector(".explorer-slot[hidden]");
@@ -471,6 +634,7 @@ try {
   console.error(err);
   console.error(log);
   await page.screenshot({ path: path.join(SHOTS, "failure-ide.png") }).catch(() => undefined);
+  console.error("toasts:", await page.evaluate(() => window.__toasts).catch(() => "?"));
   process.exitCode = 1;
 } finally {
   await browser.close();

@@ -7,7 +7,7 @@ import { EventEmitter } from "node:events";
 import fs from "node:fs";
 import path from "node:path";
 import type { NoteStore } from "./notes.ts";
-import { isTextFile, SKIP_DIRS } from "../shared/files.ts";
+import { isHiddenPath, isTextFile, SKIP_DIRS } from "../shared/files.ts";
 
 export interface WatcherEvents {
   changed: [paths: string[]];
@@ -42,7 +42,7 @@ export class NoteWatcher extends EventEmitter<WatcherEvents> {
           this.fullRescan = true;
         } else {
           const rel = filename.toString().split(path.sep).join("/");
-          if (rel.split("/").some((s) => s.startsWith(".") || SKIP_DIRS.has(s))) return; // .git, temp files, node_modules
+          if (isHiddenPath(rel) || rel.split("/").some((s) => SKIP_DIRS.has(s))) return; // .git, temp files, node_modules (not .gitignore)
           if (isTextFile(rel)) this.pending.add(rel);
           else this.fullRescan = true; // a folder was added, removed or renamed
         }

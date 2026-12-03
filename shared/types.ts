@@ -17,6 +17,17 @@ export interface NoteContent {
   text: string;
   /** sha256 of the bytes on disk. Send it back as baseHash when saving. */
   hash: string;
+  /** Code files only: indentation from .editorconfig files, when one applies. */
+  indent?: IndentStyle;
+}
+
+/** How a file is indented (from .editorconfig, or detected by the editor). */
+export interface IndentStyle {
+  style: "tab" | "space";
+  /** Columns per indent level. */
+  size: number;
+  /** Columns a tab character takes. */
+  tabWidth: number;
 }
 
 export interface SaveRequest {
@@ -220,8 +231,9 @@ export type ServerEvent =
   /**
    * The list changed. With `changed`, only those notes did (edited or new, nothing
    * removed or moved): a client may update them in its copy instead of fetching the list.
+   * Also sent for IDE files (text/code files, outside folders as "@id/…"), with `size`.
    */
-  | { type: "notes-changed"; changed?: NoteMeta[] }
+  | { type: "notes-changed"; changed?: (NoteMeta & { size?: number })[] }
   /** A mode's pinned notes or sidebar order changed (GET /api/order again). */
   | { type: "order-changed" }
   /** Settings changed the notes folder or sync setup: reload the page. */

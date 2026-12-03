@@ -48,12 +48,12 @@ describe("filenames and titles", () => {
   });
 
   test("path validation", () => {
-    for (const bad of ["../x.md", "/etc/x.md", ".git/config", "a/../../x.md", "photo.png", "budget.xlsx", "Makefile", "a\\b.md", ".hidden.md", "C:/x.md", "../x.py", ""]) {
+    for (const bad of ["../x.md", "/etc/x.md", ".git/config", "a/../../x.md", "photo.png", "budget.xlsx", "Makefile.bak", "notes", ".env", ".vscode/settings.json", "a/.git/x.gitignore", "a\\b.md", ".hidden.md", "C:/x.md", "../x.py", ""]) {
       assert.throws(() => resolveNotePath(dir, bad), `should reject ${JSON.stringify(bad)}`);
     }
     assert.equal(resolveNotePath(dir, "sub/a.md"), path.join(dir, "sub", "a.md"));
-    // IDE mode: text and code files by extension.
-    for (const ok of ["notes.txt", "Work/proj/main.py", "src/x.cpp", "lib/y.h", "app.ts", "run.ps1", "conf.toml"]) {
+    // IDE mode: text and code files by extension, build files by name, a few dot files.
+    for (const ok of ["notes.txt", "Work/proj/main.py", "src/x.cpp", "lib/y.h", "app.ts", "run.ps1", "conf.toml", "Makefile", "docker/Dockerfile", ".gitignore", "src/.editorconfig"]) {
       assert.equal(resolveNotePath(dir, ok), path.join(dir, ...ok.split("/")));
     }
   });

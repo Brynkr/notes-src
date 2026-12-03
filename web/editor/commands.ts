@@ -239,6 +239,10 @@ export const editorCommands: KeyCommand[] = [
   ed("findNext", "Find next", "Find and go to", ["F3"], findNext, { inPanel: true, mac: ["Meta-g"] }),
   ed("findPrevious", "Find previous", "Find and go to", ["Shift-F3"], findPrevious, { inPanel: true, mac: ["Meta-Shift-g"] }),
   ed("goToLine", "Go to line", "Find and go to", ["Ctrl-g"], gotoLine),
+  ed("goToSymbol", "Go to symbol in file (functions, classes, headings)", "Find and go to", ["Mod-r", "Mod-Shift-o"], (view) => {
+    void import("../ui/palette.ts").then((m) => m.showSymbols(view));
+    return true;
+  }),
 
   // Folding
   ed("fold", "Fold", "Folding", ["Mod-Shift-["], foldCode, { mac: ["Meta-Alt-["] }),

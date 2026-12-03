@@ -26,14 +26,38 @@ const ALIASES: Record<string, string> = {
   ps1: "powershell", psm1: "powershell", powershell: "powershell", pwsh: "powershell",
   toml: "toml",
   lua: "lua",
+  dockerfile: "dockerfile",
+  ini: "properties", cfg: "properties", conf: "properties", properties: "properties",
+  cmake: "cmake",
 };
+
+/** Files known by name (lower case). */
+const NAMES: Record<string, string> = {
+  dockerfile: "dockerfile",
+  containerfile: "dockerfile",
+  "cmakelists.txt": "cmake",
+  ".editorconfig": "properties",
+  ".gitattributes": "properties",
+  ".gitmodules": "properties",
+  ".npmrc": "properties",
+  ".prettierrc": "json",
+  ".eslintrc": "json",
+};
+
+/** The language key for a file: by name first (Dockerfile, .editorconfig), then by extension. */
+export function languageKeyOf(path: string): string | undefined {
+  const base = path.slice(path.lastIndexOf("/") + 1).toLowerCase();
+  if (Object.hasOwn(NAMES, base)) return NAMES[base];
+  if (base.startsWith("dockerfile.") || base.startsWith("containerfile.")) return "dockerfile";
+  return ALIASES[extOf(path)];
+}
 
 let parsers: Promise<typeof import("./languages.ts")> | null = null;
 const loadParsers = () => (parsers ??= import("./languages.ts"));
 
 /** Highlighting for a code file's language, loaded on demand (nothing for plain text). */
 export async function loadLanguageForPath(path: string): Promise<Extension> {
-  const key = ALIASES[extOf(path)];
+  const key = languageKeyOf(path);
   if (!key) return [];
   return (await loadParsers()).extensionFor(key);
 }

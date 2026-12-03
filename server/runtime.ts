@@ -7,14 +7,14 @@ import { EventEmitter } from "node:events";
 import { createHash } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
-import type { ChangeEntry, CommitEntry, HistoryEntry, NoteMeta, ServerEvent, SyncStatusDto } from "../shared/types.ts";
+import type { ChangeEntry, CommitEntry, HistoryEntry, ServerEvent, SyncStatusDto } from "../shared/types.ts";
 import { dataDir, type Config } from "./config.ts";
 import { Git, Queue } from "./git.ts";
 import { NoteStore } from "./notes.ts";
 import { inMode, modeFolderOf, type Mode } from "../shared/modes.ts";
 import { ORDER_FILE } from "../shared/order.ts";
 import { timings } from "./diagnostics.ts";
-import { isNotePath, isTextFile } from "../shared/files.ts";
+import { isHiddenPath, isNotePath, isTextFile } from "../shared/files.ts";
 import { SearchIndex } from "./search.ts";
 import { isEarlierVersion, SyncEngine, SyncScheduler } from "./sync.ts";
 import { NoteWatcher } from "./watcher.ts";
@@ -142,8 +142,8 @@ export class NotesRuntime extends EventEmitter<RuntimeEvents> {
         if (k) this.emitEvent({ type: "note-changed", path: p, hash: k.hash });
       }
       // Edited or new files (pulled by a sync, or changed by another program): their entries only.
-      const metas = paths.map((p) => this.store.known.get(p)?.meta);
-      this.emitEvent(metas.every((m) => m) ? { type: "notes-changed", changed: metas as NoteMeta[] } : { type: "notes-changed" });
+      const ks = paths.map((p) => this.store.known.get(p));
+      this.emitEvent(ks.every((k) => k) ? { type: "notes-changed", changed: ks.map((k) => ({ ...k!.meta, size: k!.size })) } : { type: "notes-changed" });
       this.emitEvent({ type: "status", status: this.status() });
     });
     this.watcher.on("deleted", (paths) => {
@@ -286,7 +286,8 @@ export class NotesRuntime extends EventEmitter<RuntimeEvents> {
     const prefix = this.notesPrefix ? this.notesPrefix + "/" : "";
     if (!repoPath.startsWith(prefix)) return null;
     const rel = repoPath.slice(prefix.length);
-    if (!rel || rel.split("/").some((s) => s.startsWith(".")) || !isTextFile(rel)) return null;
+    // The notes folder's own .gitignore and .gitattributes (at its top, kept by the app) aren't listed.
+    if (!rel || isHiddenPath(rel) || (rel.startsWith(".") && !rel.includes("/")) || !isTextFile(rel)) return null;
     return rel;
   }
 

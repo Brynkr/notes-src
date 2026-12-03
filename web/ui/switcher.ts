@@ -1,12 +1,19 @@
 // Quick switcher (Ctrl/Cmd+P): fuzzy-find a note by title and open it, or
 // create a note with the typed title.
 
-import { fuzzyRank } from "../../shared/fuzzy.ts";
+import { fuzzyRank, fuzzyRankPaths } from "../../shared/fuzzy.ts";
 import type { NoteMeta } from "../../shared/types.ts";
 import { h, modKey, relativeTime } from "./dom.ts";
 
 export interface SwitcherDeps {
   notes: () => NoteMeta[];
+  /**
+   * IDE mode: the files to match by name and folder (the mode's files and the outside
+   * folders'), each with the path to show; null in notes mode.
+   */
+  files?: () => { meta: NoteMeta; shown: string }[] | null;
+  /** Called on show: load more files (outside folders not opened yet). True when the list changed. */
+  prepare?: () => Promise<boolean>;
   open: (path: string, toSide: boolean) => void;
   create: (title: string, toSide: boolean) => void;
   /** Called when the switcher closes without opening anything, to restore focus. */
@@ -18,6 +25,9 @@ interface Row {
   path?: string;
   title: string;
   positions?: number[];
+  /** A file's folder, shown after its name. */
+  dir?: string;
+  dirPositions?: number[];
   sub: string;
 }
 
@@ -67,6 +77,9 @@ export class QuickSwitcher {
     this.input.value = "";
     this.update();
     this.input.focus();
+    void this.deps.prepare?.().then((changed) => {
+      if (changed && this.isOpen) this.update();
+    });
   }
 
   close(cancelled: boolean): void {
@@ -77,6 +90,8 @@ export class QuickSwitcher {
 
   private update(): void {
     const q = this.input.value.trim();
+    const files = this.deps.files?.();
+    if (files) return this.updateFiles(q, files);
     const notes = this.deps.notes();
     if (!q) {
       this.rows = notes.slice(0, 50).map((n) => ({ kind: "note", path: n.path, title: n.title, sub: relativeTime(n.modifiedMs) }));
@@ -96,6 +111,33 @@ export class QuickSwitcher {
     this.render();
   }
 
+  /** IDE mode: match the file name first, then the whole path ("/" in the query: the path only). */
+  private updateFiles(q: string, files: { meta: NoteMeta; shown: string }[]): void {
+    const fileRow = (f: { meta: NoteMeta; shown: string }, positions: number[] = [], inName = true): Row => {
+      const cut = f.shown.lastIndexOf("/");
+      const name = f.shown.slice(cut + 1);
+      const at = inName ? 0 : cut + 1;
+      return {
+        kind: "note",
+        path: f.meta.path,
+        title: name,
+        positions: positions.filter((p) => p >= at).map((p) => p - at),
+        dir: cut > 0 ? f.shown.slice(0, cut) : "",
+        dirPositions: inName ? [] : positions.filter((p) => p < cut),
+        sub: relativeTime(f.meta.modifiedMs),
+      };
+    };
+    if (!q) {
+      // Most recently changed first.
+      const recent = files.slice().sort((a, b) => b.meta.modifiedMs - a.meta.modifiedMs).slice(0, 50);
+      this.rows = recent.map((f) => fileRow(f));
+    } else {
+      this.rows = fuzzyRankPaths(q, files, (f) => f.shown, (f) => f.meta.modifiedMs, 50).map((r) => fileRow(r.item, r.match.positions, r.inName));
+    }
+    this.cursor = 0;
+    this.render();
+  }
+
   private render(): void {
     this.list.replaceChildren(
       ...this.rows.map((r, i) =>
@@ -108,12 +150,17 @@ export class QuickSwitcher {
             onmousemove: () => this.setCursor(i),
             onclick: (e: MouseEvent) => this.choose(i, e.metaKey || e.ctrlKey, false),
           },
-          h("span", { class: "switcher-title" }, r.kind === "create" ? `Create “${r.title}”` : highlight(r.title, r.positions)),
+          h(
+            "span",
+            { class: "switcher-title" },
+            r.kind === "create" ? `Create “${r.title}”` : highlight(r.title, r.positions),
+            r.dir ? h("span", { class: "switcher-dir" }, highlight(r.dir, r.dirPositions)) : "",
+          ),
           h("span", { class: "switcher-sub" }, r.sub),
         ),
       ),
     );
-    if (!this.rows.length) this.list.append(h("p", { class: "list-empty" }, "No notes yet."));
+    if (!this.rows.length) this.list.append(h("p", { class: "list-empty" }, this.deps.files?.() ? "No matching files." : "No notes yet."));
   }
 
   private setCursor(i: number): void {
@@ -140,6 +187,8 @@ export class QuickSwitcher {
   private choose(i: number, toSide: boolean, forceCreate: boolean): void {
     const q = this.input.value.trim();
     const row = this.rows[i];
+    // IDE mode, nothing matched: Enter does nothing (a typed file name shouldn't become a note; Shift+Enter still makes one).
+    if (!row && !forceCreate && this.deps.files?.()) return;
     this.close(false);
     if (forceCreate && q) return this.deps.create(q, toSide);
     if (!row) {
@@ -151,7 +200,8 @@ export class QuickSwitcher {
   }
 }
 
-function highlight(text: string, positions: number[] = []): Node {
+/** Text with the matched characters in bold. */
+export function highlight(text: string, positions: number[] = []): Node {
   const frag = document.createDocumentFragment();
   const set = new Set(positions);
   let run = "";

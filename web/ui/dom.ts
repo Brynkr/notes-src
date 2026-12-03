@@ -108,3 +108,30 @@ export function toast(message: string, kind: "info" | "warn" | "error" = "info",
   toastRoot.append(el);
   if (ms > 0) setTimeout(close, ms);
 }
+
+/**
+ * Make parent's children exactly `els`, moving only what's out of place: after a
+ * save a note goes to the top of a list, one move instead of re-inserting thousands
+ * of rows, and rows kept from the last draw keep their hover and focus.
+ */
+export function placeChildren(parent: Element, els: Element[]): void {
+  const keep = new Set<Element>(els);
+  let child = parent.firstElementChild;
+  const drop = () => {
+    while (child && !keep.has(child)) {
+      const next: Element | null = child.nextElementSibling;
+      child.remove();
+      child = next;
+    }
+  };
+  for (const el of els) {
+    drop();
+    if (child === el) child = el.nextElementSibling;
+    else parent.insertBefore(el, child);
+  }
+  while (child) {
+    const next: Element | null = child.nextElementSibling;
+    child.remove();
+    child = next;
+  }
+}

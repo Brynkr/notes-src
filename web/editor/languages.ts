@@ -34,6 +34,9 @@ const makers: Record<string, () => Promise<Support>> = {
   powershell: async () => stream((await import("@codemirror/legacy-modes/mode/powershell")).powerShell),
   toml: async () => stream((await import("@codemirror/legacy-modes/mode/toml")).toml),
   lua: async () => stream((await import("@codemirror/legacy-modes/mode/lua")).lua),
+  dockerfile: async () => stream((await import("@codemirror/legacy-modes/mode/dockerfile")).dockerFile),
+  properties: async () => stream((await import("@codemirror/legacy-modes/mode/properties")).properties),
+  cmake: async () => stream((await import("@codemirror/legacy-modes/mode/cmake")).cmake),
 };
 const cache = new Map<string, Promise<Support>>();
 function support(key: string): Promise<Support> | null {

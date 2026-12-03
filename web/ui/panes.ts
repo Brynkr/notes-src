@@ -6,7 +6,7 @@ import { extractTitle } from "../../shared/markdown.ts";
 import { baseName, isNotePath, languageName } from "../../shared/files.ts";
 import type { Backlink } from "../../shared/types.ts";
 import { api, ApiError } from "../api.ts";
-import { applyEditorPrefs, createEditor, minimalChange, type EditorPrefs, type PaneEditor } from "../editor/cm.ts";
+import { applyEditorPrefs, createEditor, indentOfView, minimalChange, type EditorPrefs, type PaneEditor } from "../editor/cm.ts";
 import type { HistoryTarget } from "./history.ts";
 import { refreshLinks, type LinkHost } from "../editor/wikilinks.ts";
 import type { BufferStore, NoteBuffer } from "../state/buffers.ts";
@@ -62,6 +62,11 @@ class Pane {
   private backlinkSeq = 0;
   private editor: PaneEditor | null = null;
   private buffer: NoteBuffer | null = null;
+
+  /** The editor showing now, if any. */
+  get view(): EditorView | null {
+    return this.editor?.view ?? null;
+  }
   notePath: string | null = null;
   private loadSeq = 0;
   private titleFrame = 0;
@@ -505,7 +510,8 @@ class Pane {
       const note = isNotePath(b.path);
       const state = b.lastError ? "error" : b.offline && b.dirty ? "offline" : b.saving ? "saving" : b.dirty ? "dirty" : "clean";
       const title = note ? extractTitle(b.doc.sliceString(0, 4000), b.path) /* the title is near the top: don't copy the whole note per keystroke */ : baseName(b.path);
-      const key = JSON.stringify([b.path, title, state, b.lastError ?? ""]);
+      const indent = !note && this.editor ? indentOfView(this.editor.view) : null;
+      const key = JSON.stringify([b.path, title, state, b.lastError ?? "", indent]);
       if (key === this.headerDrawn) return;
       this.headerDrawn = key;
       this.deleteBtn.hidden = false;
@@ -515,7 +521,12 @@ class Pane {
       if (this.crumbsFor !== b.path) this.renderCrumbs(b.path);
       this.langEl.hidden = note;
       this.imageBtn.hidden = !note;
-      this.langEl.textContent = note ? "" : (languageName(b.path) ?? "");
+      const lang = note ? "" : (languageName(b.path) ?? "");
+      const ind = indent?.indent;
+      this.langEl.textContent = ind ? `${lang} · ${ind.style === "tab" ? "Tabs" : `${ind.size} spaces`}` : lang;
+      this.langEl.title = indent
+        ? { editorconfig: "Indentation from .editorconfig", detected: "Indentation detected from the file", default: "No .editorconfig and no indentation to go by: the language's default" }[indent.from]
+        : "";
       this.dotEl.className = `dirty-dot ${state}`;
       this.dotEl.title = {
         error: `Not saved: ${b.lastError}`,
@@ -606,5 +617,10 @@ export class PaneGrid {
 
   focusActive(): void {
     this.panes.get(this.deps.workspace.state.activePaneId)?.focus();
+  }
+
+  /** The active pane's editor (the command palette and the outline use it). */
+  activeView(): EditorView | null {
+    return this.panes.get(this.deps.workspace.state.activePaneId)?.view ?? null;
   }
 }

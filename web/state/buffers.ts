@@ -10,6 +10,7 @@
 
 import { Text } from "@codemirror/state";
 import { api, ApiError } from "../api.ts";
+import type { IndentStyle } from "../../shared/types.ts";
 
 const STASH_KEY = "notes-app:unsaved:v1";
 
@@ -40,6 +41,8 @@ export class NoteBuffer {
   lastError: string | null = null;
   /** The server can't be reached: the text is kept in this browser and saved when it's back. Not an error. */
   offline = false;
+  /** Code files: indentation from .editorconfig, when the server found one. */
+  indent: IndentStyle | undefined = undefined;
 
   constructor(path: string, text: string, hash: string | null) {
     this.path = path;
@@ -102,6 +105,7 @@ export class BufferStore {
       .read(path)
       .then((note) => {
         const b = new NoteBuffer(path, note.text, note.hash);
+        b.indent = note.indent;
         // Text typed earlier that never reached the server (offline, crash)
         // wins over the copy we just got, and is saved as soon as possible.
         const stashed = this.stashed().find((e) => e.path === path);

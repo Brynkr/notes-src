@@ -2,18 +2,18 @@
 
 import type { NoteMeta, SyncStatusDto } from "../shared/types.ts";
 import { linkKey, resolveLink } from "../shared/links.ts";
-import { inMode, MODE_FOLDER, MODE_LABEL, modeFolderOf } from "../shared/modes.ts";
+import { inMode, MODE_FOLDER, MODE_LABEL, modeFolderOf, pathInMode } from "../shared/modes.ts";
 import { isNotePath } from "../shared/files.ts";
 import { ModeStore } from "./state/mode.ts";
 import { IdeStore } from "./state/ide.ts";
-import type { Explorer } from "./ui/explorer.ts";
+import type { ChangesScope, Explorer } from "./ui/explorer.ts";
 import type { DiffDialog } from "./ui/diffview.ts";
 import { api, ApiError, subscribe, WINDOW_ID } from "./api.ts";
 import { BufferStore } from "./state/buffers.ts";
 import { Workspace } from "./state/workspace.ts";
 import { h, icons, isMac, toast } from "./ui/dom.ts";
 import { PaneGrid } from "./ui/panes.ts";
-import { editorForTarget, type EditorPrefs } from "./editor/cm.ts";
+import { editorForTarget, refreshGitMarks, type EditorPrefs } from "./editor/cm.ts";
 import { editorCommands } from "./editor/commands.ts";
 import { allCommands, formatSequence, installKeys, keysFor, keysSuspended, onKeysChanged, onSuspend, registerCommands, type KeyCommand } from "./keys/keys.ts";
 import { startPerfMonitor } from "./perfmon.ts";
@@ -207,13 +207,32 @@ function compareConflict(copy: string): void {
  * per window). False when a full fetch is needed anyway.
  */
 function patchNotes(changed: NoteMeta[]): boolean {
-  // IDE mode also lists code files and folders; a fetch already coming would undo the patch.
-  if (ide.value || refreshing || refreshTimer || !orderLoaded) return false;
+  // A fetch already coming would undo the patch.
+  if (refreshing || refreshTimer || !orderLoaded) return false;
+  if (ide.value) {
+    // IDE mode also lists the mode's code files (and outside folders' files): patch those too.
+    const mine = changed.filter((m) => !m.path.startsWith("@") && inMode(m.path, mode.value));
+    // A file in a folder the tree doesn't have yet: the folders need fetching too.
+    if (mine.some((m) => m.path.includes("/") && !explorer?.hasFolder(m.path.slice(0, m.path.lastIndexOf("/"))))) return false;
+    if (mine.length) {
+      const at = new Map(files.map((f, i) => [f.path, i]));
+      const next = files.slice();
+      for (const m of mine) {
+        const i = at.get(m.path);
+        if (i === undefined) next.push(m);
+        else next[i] = m;
+      }
+      files = at.size === next.length ? next : next.sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
+      explorer?.setFiles(files);
+    }
+    const outside = changed.filter((m) => m.path.startsWith("@"));
+    if (outside.length) explorer?.patchOutside(outside);
+  }
   const at = new Map(notes.map((n, i) => [n.path, i]));
   const next = notes.slice();
   let touched = false;
   for (const m of changed) {
-    if (!isNotePath(m.path)) continue;
+    if (!isNotePath(m.path) || m.path.startsWith("@")) continue;
     const i = at.get(m.path);
     if (i === undefined) next.push(m);
     else if (next[i].hash !== m.hash || next[i].title !== m.title || next[i].modifiedMs !== m.modifiedMs) next[i] = m;
@@ -314,6 +333,7 @@ function loadIde(): Promise<void> {
         void grid.selectInActive(path, line, col, len);
       },
       flush: () => buffers.flushAll(),
+      activeView: () => grid.activeView(),
     });
     explorerSlot.replaceChildren(explorer.el);
   });
@@ -473,8 +493,37 @@ const grid = new PaneGrid({
   extraKeys: () => [],
 });
 
+/** IDE quick open: the mode's files by their path in the mode, outside folders' as "<folder name>/…". */
+function switcherFiles(): { meta: NoteMeta; shown: string }[] {
+  const out = files.map((meta) => ({ meta, shown: pathInMode(meta.path) }));
+  for (const meta of explorer?.outsideFiles() ?? []) {
+    const cut = meta.path.indexOf("/");
+    out.push({ meta, shown: `${explorer!.outsideName(meta.path.slice(1, cut)) ?? "Outside"}/${meta.path.slice(cut + 1)}` });
+  }
+  return out;
+}
+
+/** Ctrl+Shift+P: loads the palette the first time. Editor commands run in the editor that had the focus (or the active pane's). */
+function showCommandPalette(): void {
+  switcher.close(false);
+  const focused = document.activeElement;
+  const view = editorForTarget(focused)?.view ?? grid.activeView();
+  void import("./ui/palette.ts").then((m) => {
+    if (m.paletteOpen()) return m.closePalette();
+    m.showCommandPalette(
+      {
+        view,
+        restoreFocus: () => (focused instanceof HTMLElement && focused.isConnected ? focused.focus() : grid.focusActive()),
+      },
+      ["app.commandPalette"],
+    );
+  });
+}
+
 const switcher = new QuickSwitcher({
   notes: () => (ide.value ? files : modeNotes()),
+  files: () => (ide.value ? switcherFiles() : null),
+  prepare: async () => (ide.value && explorer ? explorer.loadAllOutside() : false),
   open: openNote,
   create: (title, toSide) => void createNote(title, toSide),
   cancel: () => grid.focusActive(),
@@ -873,6 +922,7 @@ const app = (id: string, label: string, keys: string[], run: () => boolean | voi
 registerCommands([
   app("newNote", "New note", ["Mod-n", "Alt-n"], () => showNewNote()),
   app("quickOpen", "Go to note or file", ["Mod-p", "Mod-o"], () => (switcher.isOpen ? switcher.close(true) : switcher.show())),
+  { ...app("commandPalette", "Command palette", ["Mod-Shift-p", "F1"], () => showCommandPalette()), inTerminal: true },
   app("search", "Search notes (IDE mode: find in files)", ["Mod-Shift-f"], () => {
     if (ide.value) {
       // IDE mode: find in files, starting with the selected text.
@@ -954,11 +1004,24 @@ window.addEventListener("blur", () => setModHeld(false));
 // --- server events -------------------------------------------------------------
 
 let changesTimer: ReturnType<typeof setTimeout> | null = null;
-function refreshChangesSoon(): void {
+/** What the next Changes refresh asks git again (null: everything). */
+let changesScope: ChangesScope | null = { notes: false, ids: [] };
+/** Refresh the Changes tab soon, asking git again only about `paths` (notes or "@id/…"); no paths: everything. */
+function refreshChangesSoon(paths?: string[]): void {
+  if (!paths) changesScope = null;
+  else if (changesScope) {
+    for (const p of paths) {
+      const id = /^@([0-9a-f]{8})\//.exec(p)?.[1];
+      if (!id) changesScope.notes = true;
+      else if (!changesScope.ids.includes(id)) changesScope.ids.push(id);
+    }
+  }
   if (changesTimer) return;
   changesTimer = setTimeout(() => {
     changesTimer = null;
-    void explorer?.refreshChanges();
+    const scope = changesScope ?? undefined;
+    changesScope = { notes: false, ids: [] };
+    void explorer?.refreshChanges(scope);
   }, 800);
 }
 
@@ -967,8 +1030,10 @@ const connectEvents = () => subscribe(
   (ev) => {
     switch (ev.type) {
       case "status":
+        // A finished sync may have committed or pulled: code editors' change marks compare with HEAD again.
+        if (ide.value && ev.status.lastSyncMs !== status?.lastSyncMs) refreshGitMarks();
         setStatus(ev.status);
-        if (ide.value && explorer?.showingChanges) refreshChangesSoon();
+        if (ide.value && explorer?.showingChanges) refreshChangesSoon([""]); // the notes folder (a sync)
         break;
       case "note-changed":
         void buffers.remoteChanged(ev.path, ev.hash);
@@ -978,7 +1043,7 @@ const connectEvents = () => subscribe(
         break;
       case "notes-changed":
         if (!ev.changed || !patchNotes(ev.changed)) refreshNotesSoon();
-        if (ide.value && explorer?.showingChanges) refreshChangesSoon();
+        if (ide.value && explorer?.showingChanges) refreshChangesSoon(ev.changed?.map((m) => m.path));
         warmSoon();
         break;
       case "order-changed":

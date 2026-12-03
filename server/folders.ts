@@ -159,21 +159,32 @@ export class OutsideFolders {
 
   private start(abs: string): Entry {
     const id = folderId(abs);
-    const store = new NoteStore({ root: abs, worktreeLock: new Queue(), machineName: this.opts.machineName, followMoves: false });
+    const git = ProjectGit.create(abs).catch(() => null);
+    // In a git repository the tree, quick open and search follow .gitignore.
+    const gitFiles = {
+      list: async () => (await git)?.files() ?? null,
+      ignored: async (rels: string[]) => (await git)?.ignored(rels) ?? new Set<string>(),
+    };
+    const store = new NoteStore({ root: abs, worktreeLock: new Queue(), machineName: this.opts.machineName, followMoves: false, gitFiles });
     const watcher = new NoteWatcher(store);
     const at = (p: string) => `@${id}/${p}`;
     watcher.on("changed", (paths) => {
+      const metas = [];
       for (const p of paths) {
         const k = store.known.get(p);
-        if (k) this.opts.onEvent({ type: "note-changed", path: at(p), hash: k.hash });
+        if (k) {
+          this.opts.onEvent({ type: "note-changed", path: at(p), hash: k.hash });
+          metas.push({ ...k.meta, path: at(p), size: k.size });
+        }
       }
-      this.opts.onEvent({ type: "notes-changed" });
+      // Edited or new files only: pages update their lists instead of fetching them again.
+      this.opts.onEvent(metas.length === paths.length ? { type: "notes-changed", changed: metas } : { type: "notes-changed" });
     });
     watcher.on("deleted", (paths) => {
       for (const p of paths) this.opts.onEvent({ type: "note-deleted", path: at(p) });
       this.opts.onEvent({ type: "notes-changed" });
     });
-    const e: Entry = { id, name: path.basename(abs), path: abs, store, watcher, git: ProjectGit.create(abs).catch(() => null) };
+    const e: Entry = { id, name: path.basename(abs), path: abs, store, watcher, git };
     this.entries.set(id, e);
     void store.scan().then(() => watcher.start());
     return e;

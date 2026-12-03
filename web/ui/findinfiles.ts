@@ -116,7 +116,7 @@ export class FindPanel {
   private schedule(): void {
     this.resetConfirm();
     if (this.timer) clearTimeout(this.timer);
-    this.timer = setTimeout(() => void this.run(), 250);
+    this.timer = setTimeout(() => void this.run(), 150); // the server answers in tens of ms now
   }
 
   private resetConfirm(): void {

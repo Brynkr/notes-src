@@ -454,6 +454,24 @@ describe("HTTP API: IDE folders and outside folders", () => {
       assert.equal((await grep("read_\\w+", "&regex=1")).total, 1);
       assert.equal((await fetch(`${s.base}/api/grep?in=work&q=(&regex=1`)).status, 400);
       assert.equal((await fetch(`${s.base}/api/grep?in=elsewhere&q=x`)).status, 400);
+      // ^ and $ work per line; a match on the last line of a file without a final newline counts.
+      assert.equal((await grep("^read_pin\\(pin\\)$", "&regex=1")).total, 1);
+
+      // Over 2,000 matches: always the first ones by path, however the parallel reads finish.
+      fs.mkdirSync(path.join(s.dir, "Work", "many"), { recursive: true });
+      for (let i = 0; i < 25; i++) fs.writeFileSync(path.join(s.dir, "Work", "many", `f${String(i).padStart(2, "0")}.txt`), "zap\n".repeat(150));
+      await fetch(`${s.base}/api/notes`);
+      for (let run = 0; run < 3; run++) {
+        const capped = await grep("zap");
+        assert.equal(capped.total, 2000);
+        assert.equal(capped.truncated, true);
+        assert.deepEqual(
+          capped.files.map((f: { path: string; matches: unknown[] }) => `${f.path}:${f.matches.length}`),
+          [...Array.from({ length: 13 }, (_, i) => `Work/many/f${String(i).padStart(2, "0")}.txt:150`), "Work/many/f13.txt:50"],
+        );
+      }
+      for (let i = 0; i < 25; i++) fs.unlinkSync(path.join(s.dir, "Work", "many", `f${String(i).padStart(2, "0")}.txt`));
+      await fetch(`${s.base}/api/notes`);
 
       const rep = await fetch(`${s.base}/api/replace`, { method: "POST", headers: H, body: JSON.stringify({ in: "work", q: "pin", replace: "gpio", word: true, case: true }) });
       assert.equal(rep.status, 200);

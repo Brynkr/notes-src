@@ -461,6 +461,48 @@ html[data-hover="strong"] .pane:not(.active):hover .pane-head .icon-btn { opacit
 .switcher-row.cursor { background: var(--accent-soft); }
 .switcher-title { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .switcher-title b { color: var(--accent); font-weight: 700; }
+.switcher-dir { margin-left: 8px; color: var(--faint); font-size: 12px; }
+/* IDE Outline tab (web/ui/outline.ts). */
+.outline { display: flex; flex-direction: column; min-height: 0; flex: 1; }
+.outline[hidden] { display: none; }
+.outline-head { padding: 8px 12px 4px; color: var(--muted); font-size: 12px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.outline-list { overflow-y: auto; flex: 1; padding: 2px 4px 12px; }
+.outline-row {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  width: 100%;
+  border: 0;
+  background: transparent;
+  color: var(--ink);
+  font: 13px var(--ui-font);
+  text-align: left;
+  padding: 3px 8px;
+  border-radius: var(--r-sm);
+  cursor: pointer;
+}
+.outline-row:hover { background: var(--panel-2); }
+.outline-row.current { background: var(--accent-soft); }
+.outline-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+/* Command palette and go to symbol (web/ui/palette.ts). */
+.switcher-backdrop[data-kind="symbols"] { background: transparent; } /* the editor stays visible: moving previews */
+.palette-mark {
+  flex: none;
+  width: 18px;
+  text-align: center;
+  color: var(--accent);
+  font: 600 12px var(--mono);
+}
+.palette-key {
+  flex: none;
+  color: var(--muted);
+  font: 11px var(--ui-font);
+  border: 1px solid var(--line);
+  border-radius: var(--r-sm);
+  padding: 1px 6px;
+  background: var(--panel);
+}
 .switcher-row.create .switcher-title { color: var(--accent); font-weight: 600; }
 .switcher-sub { flex: none; color: var(--faint); font-size: 12px; }
 .switcher-foot { padding: 7px 14px; border-top: 1px solid var(--line); color: var(--faint); font-size: 11px; }

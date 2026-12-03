@@ -6,8 +6,11 @@ import type { ChangeEntry, CommitEntry, NoteMeta, OutsideFolder, ProjectGitStatu
 import { MODE_FOLDER, pathInMode, type Mode } from "../../shared/modes.ts";
 import { baseName } from "../../shared/files.ts";
 import { api } from "../api.ts";
-import { h, icons, relativeTime, toast } from "./dom.ts";
+import { h, icons, placeChildren, relativeTime, toast } from "./dom.ts";
 import { FindPanel } from "./findinfiles.ts";
+import { OutlinePanel } from "./outline.ts";
+import { refreshGitMarks } from "../editor/cm.ts";
+import type { EditorView } from "@codemirror/view";
 import { dragKind, FOLDER_DRAG, makeFolderDraggable, makeNoteDraggable, NOTE_DRAG } from "./dnd.ts";
 
 export interface ExplorerDeps {
@@ -28,6 +31,8 @@ export interface ExplorerDeps {
   openAt: (path: string, line: number, col: number, len: number) => void;
   /** Save open editors (before replacing in files). */
   flush: () => Promise<void>;
+  /** The active pane's editor (the Outline tab). */
+  activeView: () => EditorView | null;
 }
 
 /** The tree a path belongs to: "" for the notes folder, "@<id>/" for an outside folder. */
@@ -44,7 +49,7 @@ export interface DiffRequest {
   after: string | null;
 }
 
-type Tab = "files" | "changes" | "search";
+type Tab = "files" | "changes" | "search" | "outline";
 
 interface TreeDir {
   /** Full path of this folder ("Work/sensor", "@ab12cd34/src"). */
@@ -59,6 +64,20 @@ interface TreeItem {
   rel: string;
   file?: NoteMeta;
 }
+
+/** What to ask git again: the notes folder, and/or these outside folders. */
+export interface ChangesScope {
+  notes: boolean;
+  ids: string[];
+}
+/** Redraw only (an open commit, a busy button): ask git nothing. */
+const REDRAW: ChangesScope = { notes: false, ids: [] };
+
+/** Tree order: like localeCompare, with one shared collator (thousands of rows sort many times faster). */
+const byName = new Intl.Collator(undefined, { numeric: false }).compare;
+
+/** Where open folders are remembered on this device. */
+const EXPANDED_KEY = "notes-app:ide-tree:v1";
 
 type OutsideData = { files: NoteMeta[]; folders: string[] } | { error: string };
 
@@ -79,6 +98,7 @@ export class Explorer {
   private readonly filesEl: HTMLElement;
   private readonly changesEl: HTMLElement;
   private readonly find: FindPanel;
+  private readonly outlinePanel: OutlinePanel;
   private filesView!: HTMLElement;
   private tab: Tab = "files";
   private files: NoteMeta[] = [];
@@ -87,12 +107,12 @@ export class Explorer {
   private outsideSeq = 0;
   private readonly outsideData = new Map<string, OutsideData>();
   /** Open folders, by tree key: "m:<path in mode>" or "o:<id>" / "o:<id>:<path>". */
-  private readonly expanded = new Set<string>();
+  private readonly expanded = new Set<string>(loadExpanded());
   private activePath: string | null = null;
   private changesSeq = 0;
+  /** The Changes tab's last answers from git, per mode. */
+  private changesData: { mode: Mode; changes: ChangeEntry[]; commits: CommitEntry[]; projects: Map<string, ProjectGitStatus> } | null = null;
   private openCommit: string | null = null;
-  /** What the tree last drew, so refreshes that change nothing don't rebuild it (which would drop hovers and clicks). */
-  private treeDrawn = "";
   /** Per project folder: files the owner unticked, and the commit message being written. */
   private readonly unticked = new Map<string, Set<string>>();
   private readonly commitMsg = new Map<string, string>();
@@ -101,9 +121,10 @@ export class Explorer {
 
   constructor(deps: ExplorerDeps) {
     this.deps = deps;
-    this.tabButtons = (["files", "search", "changes"] as Tab[]).map((t) =>
-      h("button", { type: "button", "data-tab": t, "aria-pressed": String(t === this.tab), onclick: () => this.setTab(t) }, { files: "Files", search: "Search", changes: "Changes" }[t]),
+    this.tabButtons = (["files", "search", "changes", "outline"] as Tab[]).map((t) =>
+      h("button", { type: "button", "data-tab": t, "aria-pressed": String(t === this.tab), onclick: () => this.setTab(t) }, { files: "Files", search: "Search", changes: "Changes", outline: "Outline" }[t]),
     );
+    this.outlinePanel = new OutlinePanel({ activeView: deps.activeView, activePath: () => this.activePath });
     this.find = new FindPanel({ mode: deps.mode, outside: () => (deps.local() ? this.outside : []), openAt: deps.openAt, flush: deps.flush });
     this.filesEl = h("div", { class: "tree", role: "tree", "aria-label": "Files" });
     this.filesEl.addEventListener("contextmenu", (e) => this.onContextMenu(e));
@@ -160,6 +181,7 @@ export class Explorer {
       ), this.filesEl)),
       this.find.el,
       this.changesEl,
+      this.outlinePanel.el,
     );
   }
 
@@ -173,8 +195,38 @@ export class Explorer {
     this.filesView.hidden = t !== "files";
     this.changesEl.hidden = t !== "changes";
     this.find.el.hidden = t !== "search";
+    this.outlinePanel.setVisible(t === "outline");
     if (t === "search") this.find.focus();
     if (t === "changes") void this.refreshChanges();
+  }
+
+  /** True when the tree already shows this folder of the notes folder (a file saved there needs no folder refresh). */
+  hasFolder(dir: string): boolean {
+    return this.folders.includes(dir);
+  }
+
+  /**
+   * Saved or changed files in outside folders ("@id/…", from a save event): update
+   * the lists already loaded instead of fetching them again. A file in a folder the
+   * tree doesn't have yet reloads just that outside folder.
+   */
+  patchOutside(changed: NoteMeta[]): void {
+    const reload = new Set<string>();
+    for (const m of changed) {
+      const id = /^@([0-9a-f]{8})\//.exec(m.path)?.[1];
+      const data = id ? this.outsideData.get(id) : undefined;
+      if (!id || !data || "error" in data) continue; // not loaded: nothing to update
+      const dir = m.path.slice(0, m.path.lastIndexOf("/"));
+      if (dir !== `@${id}` && !data.folders.includes(dir)) {
+        reload.add(id);
+        continue;
+      }
+      const i = data.files.findIndex((f) => f.path === m.path);
+      if (i >= 0) data.files[i] = m;
+      else data.files = [...data.files, m].sort((a, b) => (a.path < b.path ? -1 : 1));
+    }
+    if (reload.size) void Promise.all([...reload].map((id) => this.loadOutside(id))).then(() => this.renderTree());
+    else this.renderTree();
   }
 
   setFiles(files: NoteMeta[], folders: string[] = this.folders): void {
@@ -206,6 +258,26 @@ export class Explorer {
     this.renderTree();
   }
 
+  /** Every loaded outside folder's files ("@id/…"), for quick open. */
+  outsideFiles(): NoteMeta[] {
+    if (!this.deps.local()) return [];
+    const out: NoteMeta[] = [];
+    for (const o of this.outside) {
+      const data = this.outsideData.get(o.id);
+      if (data && !("error" in data)) for (const f of data.files) out.push(f);
+    }
+    return out;
+  }
+
+  /** Load the lists of outside folders not opened yet (quick open searches them all). True if any was loaded. */
+  async loadAllOutside(): Promise<boolean> {
+    if (!this.deps.local()) return false;
+    const missing = this.outside.filter((o) => !this.outsideData.has(o.id));
+    if (!missing.length) return false;
+    await Promise.all(missing.map((o) => this.loadOutside(o.id)));
+    return true;
+  }
+
   private async loadOutside(id: string): Promise<void> {
     try {
       const [files, folders] = await Promise.all([api.outsideFiles(id), api.outsideFolders(id)]);
@@ -217,6 +289,7 @@ export class Explorer {
 
   setActivePath(path: string | null): void {
     this.activePath = path;
+    this.outlinePanel.activeChanged();
     if (path) {
       // Unfold the folders above the open file.
       const m = /^@([0-9a-f]{8})\/(.*)$/.exec(path);
@@ -229,47 +302,78 @@ export class Explorer {
 
   // --- files -------------------------------------------------------------------
 
+  /**
+   * Draw the tree. Rows are kept by what they show and reused, and only rows out of
+   * place move, so a save or a refresh that changes little touches little (and keeps
+   * hovers, focus and clicks in progress).
+   */
   private renderTree(): void {
-    const drawn = JSON.stringify([
-      this.files.map((f) => [f.path, f.conflict]),
-      this.folders,
-      this.outside,
-      [...this.outsideData],
-      [...this.expanded].sort(),
-      this.activePath,
-      this.deps.local(),
-      this.deps.mode(),
-    ]);
-    if (drawn === this.treeDrawn) return;
-    this.treeDrawn = drawn;
+    this.saveExpanded();
+    this.nextRows = new Map();
     const rows: HTMLElement[] = [];
     const items: TreeItem[] = [
       ...this.folders.map((full) => ({ full, rel: pathInMode(`${full}/x`).slice(0, -2) })),
       ...this.files.map((f) => ({ full: f.path, rel: pathInMode(f.path), file: f })),
     ].filter((i) => i.rel);
     if (items.length) rows.push(...this.treeRows(items, "m", 0));
-    else rows.push(h("p", { class: "list-empty" }, "No files yet. Press + to add one, e.g. scripts/hello.py"));
+    else rows.push(this.reuse("empty", () => h("p", { class: "list-empty" }, "No files yet. Press + to add one, e.g. scripts/hello.py")));
 
     if (this.deps.local()) {
       rows.push(
-        h(
-          "div",
-          { class: "outside-head" },
-          h("h3", { class: "changes-head" }, "Outside folders"),
-          h("button", { type: "button", class: "btn btn-small outside-add", title: "Show a folder from this computer here (it isn't synced)", onclick: () => this.deps.addOutside() }, "Add folder…"),
+        this.reuse("outside-head", () =>
+          h(
+            "div",
+            { class: "outside-head" },
+            h("h3", { class: "changes-head" }, "Outside folders"),
+            h("button", { type: "button", class: "btn btn-small outside-add", title: "Show a folder from this computer here (it isn't synced)", onclick: () => this.deps.addOutside() }, "Add folder…"),
+          ),
         ),
       );
-      if (!this.outside.length) rows.push(h("p", { class: "changes-empty" }, "Project folders elsewhere on this computer. Not synced through your notes."));
+      if (!this.outside.length) rows.push(this.reuse("outside-empty", () => h("p", { class: "changes-empty" }, "Project folders elsewhere on this computer. Not synced through your notes.")));
       for (const o of this.outside) rows.push(...this.outsideRows(o));
     }
-    this.filesEl.replaceChildren(...rows);
+    this.rowCache = this.nextRows;
+    this.nextRows = null;
+    placeChildren(this.filesEl, rows);
+    this.markActive();
   }
+
+  /** Rows from the last draw, by what they show; the draw in progress collects the ones it uses. */
+  private rowCache = new Map<string, HTMLElement>();
+  private nextRows: Map<string, HTMLElement> | null = null;
+  private reuse(key: string, make: () => HTMLElement): HTMLElement {
+    const el = this.nextRows!.get(key) ?? this.rowCache.get(key) ?? make();
+    this.nextRows!.set(key, el);
+    return el;
+  }
+
+  /** The open file's row is marked; only rows that change are touched. */
+  private markActive(): void {
+    for (const el of [...this.filesEl.getElementsByClassName("active")]) {
+      if ((el as HTMLElement).dataset.path !== this.activePath) el.classList.remove("active");
+    }
+    if (this.activePath) this.filesEl.querySelector(`.tree-file[data-path="${CSS.escape(this.activePath)}"]`)?.classList.add("active");
+  }
+
+  /** Open folders are remembered on this device (per tree key), so a reload shows the tree as it was. */
+  private saveExpanded(): void {
+    const keys = [...this.expanded].sort().slice(0, 1000);
+    const s = keys.join("\n");
+    if (s === this.expandedSaved) return;
+    this.expandedSaved = s;
+    try {
+      localStorage.setItem(EXPANDED_KEY, JSON.stringify(keys));
+    } catch {
+      /* private window: just not remembered */
+    }
+  }
+  private expandedSaved = "";
 
   private outsideRows(o: OutsideFolder): HTMLElement[] {
     const key = `o:${o.id}`;
     const open = this.expanded.has(key);
     const rows: HTMLElement[] = [
-      this.dirLine(
+      this.reuse(`o|${o.id}|${o.name}|${o.path}|${open}`, () => this.dirLine(
         key,
         o.name,
         0,
@@ -289,12 +393,12 @@ export class Explorer {
           },
         }),
         true,
-      ),
+      )),
     ];
     if (!open) return rows;
     const data = this.outsideData.get(o.id);
-    if (!data) rows.push(h("p", { class: "changes-empty tree-note" }, "Loading…"));
-    else if ("error" in data) rows.push(h("p", { class: "changes-empty tree-note" }, data.error));
+    if (!data) rows.push(this.reuse(`o-loading|${o.id}`, () => h("p", { class: "changes-empty tree-note" }, "Loading…")));
+    else if ("error" in data) rows.push(this.reuse(`o-error|${o.id}|${data.error}`, () => h("p", { class: "changes-empty tree-note" }, data.error)));
     else {
       const prefix = `@${o.id}/`;
       const items: TreeItem[] = [
@@ -302,7 +406,7 @@ export class Explorer {
         ...data.files.map((f) => ({ full: f.path, rel: f.path.slice(prefix.length), file: f })),
       ];
       if (items.length) rows.push(...this.treeRows(items, key, 1));
-      else rows.push(h("p", { class: "changes-empty tree-note" }, "No text or code files here."));
+      else rows.push(this.reuse(`o-none|${o.id}`, () => h("p", { class: "changes-empty tree-note" }, "No text or code files here.")));
     }
     return rows;
   }
@@ -326,24 +430,36 @@ export class Explorer {
     }
     const rows: HTMLElement[] = [];
     const walk = (dir: TreeDir, relPrefix: string, depth: number) => {
-      for (const name of [...dir.dirs.keys()].sort((a, b) => a.localeCompare(b))) {
+      for (const name of [...dir.dirs.keys()].sort(byName)) {
         const rel = relPrefix ? `${relPrefix}/${name}` : name;
         const key = `${keyBase}:${rel}`;
         const sub = dir.dirs.get(name)!;
-        const line = this.dirLine(key, name, depth, `${sub.full}/`, sub.full, null, false);
-        const dirRow = line.querySelector<HTMLElement>(".tree-dir")!;
-        dirRow.dataset.full = sub.full;
-        makeFolderDraggable(dirRow, sub.full);
-        this.acceptDrops(dirRow, sub.full, key);
+        const line = this.reuse(`d|${key}|${depth}|${sub.full}|${this.expanded.has(key)}`, () => {
+          const line = this.dirLine(key, name, depth, `${sub.full}/`, sub.full, null, false);
+          const dirRow = line.querySelector<HTMLElement>(".tree-dir")!;
+          dirRow.dataset.full = sub.full;
+          makeFolderDraggable(dirRow, sub.full);
+          this.acceptDrops(dirRow, sub.full, key);
+          return line;
+        });
         rows.push(line);
         if (this.expanded.has(key)) walk(sub, rel, depth + 1);
       }
-      for (const f of [...dir.files].sort((a, b) => baseName(a.path).localeCompare(baseName(b.path)))) {
+      for (const f of [...dir.files].sort((a, b) => byName(baseName(a.path), baseName(b.path)))) {
+        const row = this.reuse(`f|${f.path}|${depth}|${f.conflict}`, () => this.fileRow(f, depth));
+        rows.push(row);
+      }
+    };
+    walk(root, "", baseDepth);
+    return rows;
+  }
+
+  private fileRow(f: NoteMeta, depth: number): HTMLElement {
         const row = h(
           "button",
           {
             type: "button",
-            class: `tree-row tree-file${f.path === this.activePath ? " active" : ""}${f.conflict ? " is-conflict" : ""}`,
+            class: `tree-row tree-file${f.conflict ? " is-conflict" : ""}`,
             role: "treeitem",
             "data-path": f.path,
             "data-full": f.path,
@@ -355,11 +471,7 @@ export class Explorer {
           h("span", { class: "tree-name" }, baseName(f.path)),
         );
         makeNoteDraggable(row, f.path);
-        rows.push(row);
-      }
-    };
-    walk(root, "", baseDepth);
-    return rows;
+        return row;
   }
 
   /** A folder row: click to open/close; hover shows "new file here" (and any extra action). */
@@ -561,11 +673,11 @@ export class Explorer {
       if (keep && name && name !== old && !name.includes("/")) {
         const dir = full.slice(0, full.length - old.length);
         if (!(await this.deps.move(full, dir + name))) {
-          this.treeDrawn = "";
+          this.rowCache.clear(); // the renamed row held the text box: draw it afresh
           this.renderTree();
         }
       } else {
-        this.treeDrawn = "";
+        this.rowCache.clear(); // the renamed row held the text box: draw it afresh
         this.renderTree();
       }
     };
@@ -591,20 +703,35 @@ export class Explorer {
 
   // --- changes -----------------------------------------------------------------
 
-  async refreshChanges(): Promise<void> {
+  /**
+   * Redraw the Changes tab. With `only`, ask git again just for those: the notes
+   * folder and/or some outside folders (a save in one project needn't re-run git
+   * status in every other one); the rest comes from the last answers.
+   */
+  async refreshChanges(only?: ChangesScope): Promise<void> {
     const seq = ++this.changesSeq;
     const mode = this.deps.mode();
     let changes: ChangeEntry[];
     let commits: CommitEntry[];
     let projects: { o: OutsideFolder; s: ProjectGitStatus }[] = [];
+    const outside = this.deps.local() ? this.outside : [];
+    const last = this.changesData?.mode === mode ? this.changesData : null;
+    const partial = only && last ? only : null;
     try {
-      const outside = this.deps.local() ? this.outside : [];
-      const proj = Promise.all(outside.map((o) => api.outsideGit(o.id).then((s) => ({ o, s }), () => null)));
-      [changes, commits, projects] = await Promise.all([
-        api.gitChanges(mode),
-        api.gitCommits(mode),
-        proj.then((list) => list.filter((p): p is { o: OutsideFolder; s: ProjectGitStatus } => !!p && p.s.repo)),
+      const askNotes = !partial || partial.notes;
+      const ask = outside.filter((o) => !partial || partial.ids.includes(o.id) || !last!.projects.has(o.id));
+      const [c, k, fresh] = await Promise.all([
+        askNotes ? api.gitChanges(mode) : last!.changes,
+        askNotes ? api.gitCommits(mode) : last!.commits,
+        Promise.all(ask.map((o) => api.outsideGit(o.id).then((s) => [o.id, s] as const, () => null))),
       ]);
+      changes = c;
+      commits = k;
+      const known = new Map(partial ? last!.projects : []);
+      for (const f of fresh) if (f) known.set(f[0], f[1]);
+      for (const id of [...known.keys()]) if (!outside.some((o) => o.id === id)) known.delete(id);
+      if (seq === this.changesSeq) this.changesData = { mode, changes, commits, projects: known };
+      projects = outside.map((o) => ({ o, s: known.get(o.id)! })).filter((p) => p.s?.repo);
     } catch (err) {
       if (seq === this.changesSeq) this.changesEl.replaceChildren(h("p", { class: "list-empty" }, `Couldn't read git history: ${(err as Error).message}`));
       return;
@@ -645,7 +772,7 @@ export class Explorer {
             title: c.message,
             onclick: () => {
               this.openCommit = open ? null : c.commit;
-              void this.refreshChanges();
+              void this.refreshChanges(REDRAW);
             },
           },
           h("span", { class: `tree-chevron${open ? " open" : ""}`, "aria-hidden": "true" }, "›"),
@@ -680,7 +807,7 @@ export class Explorer {
     const busy = this.busy === o.id;
     const run = async (what: string, job: () => Promise<{ message?: string; commit?: string }>) => {
       this.busy = o.id;
-      void this.refreshChanges();
+      void this.refreshChanges(REDRAW);
       try {
         const r = await job();
         toast(r.commit ? `Committed ${r.commit} in ${o.name}.` : `${o.name}: ${r.message}`, "info");
@@ -688,7 +815,8 @@ export class Explorer {
         toast(`${what} failed in ${o.name}: ${(err as Error).message}`, "error");
       } finally {
         this.busy = null;
-        void this.refreshChanges();
+        void this.refreshChanges({ notes: false, ids: [o.id] });
+        refreshGitMarks(); // a commit or pull moved HEAD
       }
     };
     const sync = [s.ahead ? `↑${s.ahead}` : "", s.behind ? `↓${s.behind}` : ""].filter(Boolean).join(" ");
@@ -784,4 +912,13 @@ export async function loadDiffSides(req: DiffRequest): Promise<{ before: string;
   };
   const [before, after] = await Promise.all([at(req.before), at(req.after)]);
   return { before: before.replace(/\r\n/g, "\n"), after: after.replace(/\r\n/g, "\n") };
+}
+
+function loadExpanded(): string[] {
+  try {
+    const v = JSON.parse(localStorage.getItem(EXPANDED_KEY) ?? "[]") as unknown;
+    return Array.isArray(v) ? v.filter((k): k is string => typeof k === "string") : [];
+  } catch {
+    return [];
+  }
 }

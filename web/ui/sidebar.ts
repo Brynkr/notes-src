@@ -5,7 +5,7 @@ import { MODE_FOLDER, MODE_LABEL, MODES, pathInMode, type Mode } from "../../sha
 import { api } from "../api.ts";
 import { dragKind, makeNoteDraggable, NOTE_DRAG } from "./dnd.ts";
 import { applyOrder, EMPTY_ORDER, type NoteOrder } from "../../shared/order.ts";
-import { h, icons, modKey, relativeTime } from "./dom.ts";
+import { h, icons, modKey, placeChildren, relativeTime } from "./dom.ts";
 import { onKeysChanged, shortcutLabel } from "../keys/keys.ts";
 
 export interface SidebarDeps {
@@ -401,34 +401,9 @@ export class Sidebar {
     if (pinned.length || this.order.order.length) els.push(h("div", { class: "list-label" }, "Notes", this.sortButton()));
     for (const n of rest) els.push(row(n));
     this.rows = rows; // rows no longer listed are let go
-    this.place(els);
+    placeChildren(this.list, els);
   }
 
-  /**
-   * Make the list's children `els`, moving only what's out of place: after a save
-   * the note goes to the top, one move instead of re-inserting thousands of rows.
-   */
-  private place(els: HTMLElement[]): void {
-    const keep = new Set<Element>(els);
-    let child = this.list.firstElementChild;
-    const drop = () => {
-      while (child && !keep.has(child)) {
-        const next: Element | null = child.nextElementSibling;
-        child.remove();
-        child = next;
-      }
-    };
-    for (const el of els) {
-      drop();
-      if (child === el) child = el.nextElementSibling;
-      else this.list.insertBefore(el, child);
-    }
-    while (child) {
-      const next: Element | null = child.nextElementSibling;
-      child.remove();
-      child = next;
-    }
-  }
 }
 
 /** Snippet text comes from note content: escape it, then turn the markers into <mark>. */

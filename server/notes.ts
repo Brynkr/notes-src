@@ -15,7 +15,7 @@ import { conflictCopyName, isConflictCopy } from "./sync.ts";
 import { MODE_FOLDER, modeFolderOf, type Mode } from "../shared/modes.ts";
 import { formatOrder, normalizeOrder, ORDER_FILE, parseOrder, type NoteOrder } from "../shared/order.ts";
 import { BUILD } from "../shared/version.ts";
-import { baseName, IMAGE_TYPES, isImagePath, isNotePath, isTextFile, MAX_IMAGE_BYTES, SKIP_DIRS } from "../shared/files.ts";
+import { baseName, IMAGE_TYPES, isHiddenPath, isImagePath, isNotePath, isTextFile, MAX_IMAGE_BYTES, SKIP_DIRS } from "../shared/files.ts";
 
 export { extractTitle, parseTags, splitFrontMatter };
 
@@ -83,7 +83,7 @@ function resolveSafe(root: string, rel: string, allowed: (p: string) => boolean,
   const norm = path.posix.normalize(rel);
   if (norm !== rel || path.posix.isAbsolute(norm) || /^[A-Za-z]:/.test(norm)) throw new BadPath("Invalid note path");
   const segs = norm.split("/");
-  if (segs.some((s) => s === ".." || s === "." || s.startsWith("."))) throw new BadPath("Invalid note path");
+  if (segs.some((s) => s === ".." || s === ".") || isHiddenPath(norm)) throw new BadPath("Invalid note path");
   if (!allowed(norm)) throw new BadPath(wrongType);
   const abs = path.resolve(root, ...segs);
   if (!abs.startsWith(path.resolve(root) + path.sep)) throw new BadPath("Invalid note path");
@@ -114,7 +114,25 @@ export interface NoteStoreOptions {
    * modified time), so the next start reads only files that changed. None: no cache.
    */
   cacheFile?: string;
+  /** For a folder in a git repository (IDE outside folders): list files the way git does, so ignored ones stay out. */
+  gitFiles?: GitFileList;
 }
+
+/** A git repository's view of a folder's files (server/projectgit.ts). */
+export interface GitFileList {
+  /** Every file under the root git doesn't ignore, tracked or not, "/"-separated and relative to the root; null if git can't tell. */
+  list(): Promise<string[] | null>;
+  /** Which of these root-relative paths git ignores. */
+  ignored(rels: string[]): Promise<Set<string>>;
+}
+
+/** Hidden or dependency folders (and hidden files) are never listed. */
+const skipped = (rel: string) => isHiddenPath(rel) || rel.split("/").some((s) => SKIP_DIRS.has(s));
+
+/** File text kept for find in files, across all stores (oldest dropped first). */
+const TEXT_CACHE_CHARS = 48 * 1024 * 1024;
+const texts = new Map<string, { mtimeMs: number; size: number; text: string }>();
+let textChars = 0;
 
 /** Bumped by every build: a new version may read titles or tags differently. */
 /** Files a scan reads at once. */
@@ -161,6 +179,54 @@ export class NoteStore extends EventEmitter<NoteStoreEvents> {
     this.now = opts.now ?? (() => new Date());
     this.followMoves = opts.followMoves ?? true;
     this.cacheFile = opts.cacheFile ?? null;
+    this.gitFiles = opts.gitFiles ?? null;
+  }
+
+  private readonly gitFiles: GitFileList | null;
+  /** Folders as last listed; kept while a live watcher (and our own changes) say nothing moved. */
+  private folderList: string[] | null = null;
+  /** Something was added, removed or moved: list the folders again next time. */
+  foldersChanged(): void {
+    this.folderList = null;
+  }
+
+  /**
+   * A file's text for find in files. Kept in memory (up to a limit shared by all
+   * folders) and re-read only when its size or modified time changes, so searching
+   * again, or as you type, doesn't read the disk.
+   */
+  async searchText(rel: string): Promise<string | null> {
+    let abs: string;
+    try {
+      abs = this.resolve(rel);
+    } catch {
+      return null;
+    }
+    let st: { mtimeMs: number; size: number } | null | undefined = this.watched ? this.known.get(rel) : undefined;
+    if (!st) st = await fs.stat(abs).catch(() => null);
+    if (!st) return null;
+    const hit = texts.get(abs);
+    if (hit && hit.mtimeMs === st.mtimeMs && hit.size === st.size) {
+      texts.delete(abs); // most recently used last
+      texts.set(abs, hit);
+      return hit.text;
+    }
+    const text = await fs.readFile(abs, "utf8").catch(() => null);
+    if (hit) {
+      texts.delete(abs);
+      textChars -= hit.text.length;
+    }
+    if (text === null) return null;
+    if (text.length < TEXT_CACHE_CHARS / 8) {
+      texts.set(abs, { mtimeMs: st.mtimeMs, size: st.size, text });
+      textChars += text.length;
+      for (const [k, v] of texts) {
+        if (textChars <= TEXT_CACHE_CHARS) break;
+        texts.delete(k);
+        textChars -= v.text.length;
+      }
+    }
+    return text;
   }
 
   private readonly cacheFile: string | null;
@@ -216,6 +282,11 @@ export class NoteStore extends EventEmitter<NoteStoreEvents> {
    * and files over MAX_NOTE_BYTES.
    */
   async walk(root: string = this.root): Promise<string[]> {
+    if (root === this.root && this.gitFiles) {
+      // A git repository: what git lists (tracked, or new and not ignored), so build output and the like stay out.
+      const all = await this.gitFiles.list().catch(() => null);
+      if (all) return all.filter((p) => !skipped(p) && isTextFile(p)).sort();
+    }
     const out: string[] = [];
     const visit = async (dirAbs: string, dirRel: string) => {
       let entries;
@@ -225,7 +296,7 @@ export class NoteStore extends EventEmitter<NoteStoreEvents> {
         return;
       }
       for (const e of entries) {
-        if (e.name.startsWith(".")) continue;
+        if (e.name.startsWith(".") && (!e.isFile() || isHiddenPath(e.name))) continue;
         const rel = dirRel ? `${dirRel}/${e.name}` : e.name;
         if (e.isDirectory()) {
           if (!SKIP_DIRS.has(e.name)) await visit(path.join(dirAbs, e.name), rel);
@@ -245,6 +316,12 @@ export class NoteStore extends EventEmitter<NoteStoreEvents> {
   async scan(only?: string[]): Promise<{ changed: string[]; deleted: string[] }> {
     const changed: string[] = [];
     const deleted: string[] = [];
+    if (only && this.gitFiles) {
+      // Files the watcher saw: leave out ones git ignores (build output), unless already listed.
+      const ign = await this.gitFiles.ignored(only.filter((p) => !this.known.has(p))).catch(() => new Set<string>());
+      if (ign.size) only = only.filter((p) => !ign.has(p));
+    }
+    if (!only) this.folderList = null; // a full look: folders may have changed too
     const paths = only ?? (await this.walk());
     const seen = new Set<string>();
     // The first full scan: files unchanged since the last run come from the cache, unread.
@@ -304,6 +381,10 @@ export class NoteStore extends EventEmitter<NoteStoreEvents> {
     await Promise.all(Array.from({ length: Math.min(SCAN_PARALLEL, paths.length) }, worker));
     changed.sort();
     deleted.sort();
+    if (this.folderList) {
+      const have = new Set(this.folderList);
+      if (deleted.length || changed.some((p) => p.includes("/") && !have.has(p.slice(0, p.lastIndexOf("/"))))) this.folderList = null;
+    }
     if (!only) {
       for (const rel of [...this.known.keys()]) {
         if (!seen.has(rel)) {
@@ -399,6 +480,30 @@ export class NoteStore extends EventEmitter<NoteStoreEvents> {
 
   /** Every folder under the root (same skips as walk), including empty ones, sorted. */
   async folders(): Promise<string[]> {
+    // Kept while watched: watcher events for added or removed folders (and our own changes) clear it.
+    if (this.watched && this.folderList) return this.folderList.slice();
+    const list = await this.listFolders();
+    if (this.watched) this.folderList = list;
+    return list.slice();
+  }
+
+  private async listFolders(): Promise<string[]> {
+    if (this.gitFiles) {
+      // Folders of the files git lists (an empty new folder made here has a .gitkeep, so it counts).
+      const all = await this.gitFiles.list().catch(() => null);
+      if (all) {
+        const dirs = new Set<string>();
+        for (const p of all) {
+          const segs = p.split("/");
+          for (let i = 1; i < segs.length; i++) {
+            const s = segs[i - 1];
+            if (s.startsWith(".") || SKIP_DIRS.has(s)) break;
+            dirs.add(segs.slice(0, i).join("/"));
+          }
+        }
+        return [...dirs].sort();
+      }
+    }
     const out: string[] = [];
     const visit = async (dirAbs: string, dirRel: string) => {
       const entries = await fs.readdir(dirAbs, { withFileTypes: true }).catch(() => []);
@@ -426,6 +531,7 @@ export class NoteStore extends EventEmitter<NoteStoreEvents> {
       await fs.mkdir(abs, { recursive: true });
       await fs.writeFile(path.join(abs, ".gitkeep"), "");
     });
+    this.folderList = null;
     return clean;
   }
 
@@ -484,6 +590,7 @@ export class NoteStore extends EventEmitter<NoteStoreEvents> {
         await this.remember(conflictCopy, this.resolve(conflictCopy), current);
       }
 
+      if (!current) this.folderList = null; // a new file may have made folders
       await fs.mkdir(path.dirname(abs), { recursive: true });
       await atomicWrite(abs, bytes);
       await this.remember(rel, abs, bytes);
@@ -559,6 +666,7 @@ export class NoteStore extends EventEmitter<NoteStoreEvents> {
       else await fs.rename(srcAbs, dstAbs);
       const pairs: [string, string][] = movedFrom.map((p) => [p, dst + p.slice(src.length)]);
       for (const [old] of pairs) this.known.delete(old);
+      this.folderList = null;
       await this.scan(pairs.map(([, n]) => n));
       return pairs;
     });
@@ -633,6 +741,7 @@ export class NoteStore extends EventEmitter<NoteStoreEvents> {
    * Nothing is ever lost. Returns [from, to] pairs.
    */
   async moveIntoModes(isEarlier?: (rel: string, homeAbs: string) => Promise<boolean>): Promise<[string, string][]> {
+    this.folderList = null;
     return this.lock.run(async () => {
       const moved: [string, string][] = [];
       // An existing "home"/"work" folder in another case is used as is.
