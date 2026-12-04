@@ -355,11 +355,11 @@ try {
     await page.click('[aria-label="Scroll bars"] button:first-child');
   });
 
-  await step("app icon: kererū by default; the fantail changes the tab's icon and is remembered", async () => {
+  await step("app icon: the violet kererū by default; the fantail changes the tab's icon and is remembered", async () => {
     await openPanel();
     const favicon = () => page.$eval('link[rel="icon"]', (e) => new URL(e.href).pathname);
     assert.equal(await favicon(), "/icon-32.png");
-    assert.equal(await page.$eval('.ap-icon-choice[aria-pressed="true"]', (e) => e.dataset.icon), "kereru");
+    assert.equal(await page.$eval('.ap-icon-choice[aria-pressed="true"]', (e) => e.dataset.icon), "violet");
     assert.equal((await fetch(`http://localhost:${PORT}/icons/fantail.ico`)).headers.get("content-type"), "image/x-icon", "the windows' .ico is served");
     await page.click('.ap-icon-choice[data-icon="fantail"]');
     await waitFor(async () => (await favicon()) === "/icons/fantail-32.png", "the tab's icon");
@@ -369,8 +369,8 @@ try {
     await page.waitForSelector(".pane .cm-content");
     assert.equal(await favicon(), "/icons/fantail-32.png", "remembered after a reload");
     await openPanel();
-    await page.click('.ap-icon-choice[data-icon="kereru"]');
-    await waitFor(async () => (await favicon()) === "/icon-32.png", "back to the kererū");
+    await page.click('.ap-icon-choice[data-icon="violet"]');
+    await waitFor(async () => (await favicon()) === "/icon-32.png", "back to the default");
   });
 
   await step("clicking outside closes the panel; Reset restores defaults", async () => {

@@ -1,5 +1,6 @@
 // Renders every app icon from the bird photos (dev tool; needs Python with Pillow). Run with `npm run icons`.
-// The photos: installer/assets/icon-kereru.png (kererū, the default) and icon-fantail.webp (pīwakawaka).
+// The pictures: installer/assets/icon-violet.webp (the default), icon-indigo.webp and icon-green.webp (drawn
+// kererū), icon-kereru.png (a kererū photo) and icon-fantail.webp (pīwakawaka).
 // The default bird's icons, under the names everything uses:
 //   installer/assets/icon.ico, icon-256.png, icon-512.png   (Windows / macOS / Linux installers)
 //   web/static/icon-32.png, icon-192.webp, icon-512.webp     (favicon, PWA; WebP keeps them small)
@@ -16,10 +17,13 @@ from PIL import Image, ImageDraw
 
 # (left, top, right, bottom) crops of each photo: WIDE for big icons, FACE for tiny ones.
 BIRDS = {
-    'kereru': ('installer/assets/icon-kereru.png', (30, 0, 269, 239), (50, 0, 215, 165)),
+    'violet': ('installer/assets/icon-violet.webp', (4, 6, 1044, 1046), (150, 20, 890, 760)),
+    'indigo': ('installer/assets/icon-indigo.webp', (3, 4, 1043, 1044), (150, 20, 890, 760)),
+    'green': ('installer/assets/icon-green.webp', (8, 8, 1048, 1048), (150, 20, 890, 760)),
+    'photo': ('installer/assets/icon-kereru.png', (30, 0, 269, 239), (50, 0, 215, 165)),
     'fantail': ('installer/assets/icon-fantail.webp', (40, 250, 516, 726), (120, 370, 480, 730)),
 }
-DEFAULT = 'kereru'
+DEFAULT = 'violet'
 
 def renderer(bird):
     path, wide, face = BIRDS[bird]

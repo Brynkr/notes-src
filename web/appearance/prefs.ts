@@ -135,8 +135,8 @@ export interface Appearance {
 
 /** "Plain look" in Appearance: everything that makes the app look generated, turned down at once. */
 /** The app icons to choose from (web/static/icons/<name>-*); the first is the default, also icon-32.png etc. */
-export const APP_ICONS = ["kereru", "fantail"] as const;
-export const APP_ICON_NAMES: Record<(typeof APP_ICONS)[number], string> = { kereru: "Kererū", fantail: "Pīwakawaka" };
+export const APP_ICONS = ["violet", "indigo", "green", "photo", "fantail"] as const;
+export const APP_ICON_NAMES: Record<(typeof APP_ICONS)[number], string> = { violet: "Violet", indigo: "Indigo", green: "Green", photo: "Photo", fantail: "Pīwakawaka" };
 
 export const PLAIN_LOOK: Partial<Appearance> = {
   accent: "ink",
@@ -192,7 +192,7 @@ export const DEFAULTS: Appearance = {
   customMono: "",
   performance: false,
   smoothScroll: true,
-  appIcon: "kereru",
+  appIcon: "violet",
   jamaPreview: true,
   accent: "theme",
   buttons: "filled",
