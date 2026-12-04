@@ -57,6 +57,7 @@ export const icons = {
   popout: svg('<path d="M9.5 2.5h4v4M13.5 2.5L8 8M12 9.5v3a1 1 0 0 1-1 1H3.5a1 1 0 0 1-1-1V5a1 1 0 0 1 1-1h3"/>'),
   chevronDown: svg('<path d="M4 6l4 4 4-4"/>'),
   music: svg('<path d="M6 12V3.5l7-1.5v8.5"/><circle cx="4.3" cy="12" r="1.8"/><circle cx="11.3" cy="10.5" r="1.8"/>'),
+  podcast: svg('<rect x="6" y="1.8" width="4" height="7.4" rx="2"/><path d="M3.8 7.5a4.2 4.2 0 0 0 8.4 0M8 11.7v2.5M5.8 14.2h4.4"/>'),
   bolt: svg('<path d="M9 1.8L3.6 9h4l-1 5.2L12.4 7h-4z"/>'),
   minimap: svg('<rect x="2.5" y="2.5" width="11" height="11" rx="1.5"/><path d="M10 2.5v11M4.5 5.5h3.5M4.5 8h2.5M4.5 10.5h3"/>'),
   image: svg('<rect x="2" y="3" width="12" height="10" rx="1.5"/><circle cx="5.5" cy="6.5" r="1.2"/><path d="M2.5 12l3.5-3.5 2.5 2.5 2-2 3 3"/>'),

@@ -28,7 +28,7 @@ import { QuickSwitcher } from "./ui/switcher.ts";
 import { APP_ICONS, AppearanceStore } from "./appearance/prefs.ts";
 import { setWindowIcon } from "./native.ts";
 import { explainGitProblem } from "../shared/gitproblems.ts";
-import { setMusicAvailable, TopBar } from "./ui/appearance.ts";
+import { setMusicAvailable, setPodcastsAvailable, TopBar } from "./ui/appearance.ts";
 import { setSmoothScrolling } from "./ui/scrolling.ts";
 
 // Apply the saved look before anything renders (setup screen included).
@@ -185,8 +185,9 @@ async function deleteNote(path: string): Promise<void> {
 }
 
 function openNote(path: string, toSide: boolean): void {
-  // The music library covers the panes: a note picked in the sidebar (or anywhere) shows instead.
+  // The music library and podcasts cover the panes: a note picked in the sidebar (or anywhere) shows instead.
   musicAddon?.view.close();
+  podcastAddon?.view.close();
   if (toSide) workspace.openToSide(path);
   else workspace.open(path);
   if (isNarrow()) setSidebarOpen(false);
@@ -709,9 +710,19 @@ function loadMusic(): Promise<import("./ui/music.ts").MusicAddon> {
       setPrefs: (p) => appearance.set(p),
       onViewClosed: () => grid.focusActive(),
     });
-    new MutationObserver(() => musicBtn.setAttribute("aria-pressed", String(!addon.view.el.hidden))).observe(addon.view.el, { attributes: true, attributeFilter: ["hidden"] });
+    new MutationObserver(() => {
+      musicBtn.setAttribute("aria-pressed", String(!addon.view.el.hidden));
+      if (!addon.view.el.hidden) podcastAddon?.view.close(); // one over the panes at a time
+    }).observe(addon.view.el, { attributes: true, attributeFilter: ["hidden"] });
     musicAddon = addon;
-    addon.player.onChange((kind) => kind === "state" && syncGlobalKeys());
+    addon.player.onChange((kind) => {
+      if (kind !== "state") return;
+      if (addon.player.playing) {
+        lastAudio = "music";
+        podcastAddon?.player.pause(); // one thing playing at a time
+      }
+      syncGlobalKeys();
+    });
     syncGlobalKeys();
     return addon;
   });
@@ -740,6 +751,99 @@ function applyMusic(): void {
 }
 statusbar.el.prepend(musicBtn, musicSlots.statusbar);
 
+// --- podcast player (a desktop-only add-on, like the music player; its code loads only when it's on) ---
+const podcastSlots = {
+  sidebar: h("div", { class: "music-slot pod-slot pod-slot-sidebar", hidden: true }),
+  statusbar: h("div", { class: "music-slot pod-slot pod-slot-statusbar", hidden: true }),
+  bottom: h("div", { class: "music-slot pod-slot pod-slot-bottom", hidden: true }),
+};
+const podcastBtn = h("button", {
+  class: "icon-btn podcast-btn",
+  title: "Podcasts",
+  "aria-label": "Podcasts",
+  "aria-pressed": "false",
+  hidden: true,
+  html: icons.podcast,
+  onclick: () => void togglePodcasts(),
+});
+let podcastsAvailable = false;
+let podcastAddon: import("./ui/podcasts.ts").PodcastAddon | null = null;
+let podcastLoading: Promise<import("./ui/podcasts.ts").PodcastAddon> | null = null;
+/** Which played last: F8 and the other music keys work that one. */
+let lastAudio: "music" | "podcast" = "music";
+function podcastsOn(): boolean {
+  return podcastsAvailable && appearance.value.podcasts;
+}
+function loadPodcasts(): Promise<import("./ui/podcasts.ts").PodcastAddon> {
+  podcastLoading ??= import("./ui/podcasts.ts").then(({ PodcastAddon }) => {
+    const addon = new PodcastAddon({
+      slots: podcastSlots,
+      host: main,
+      prefs: appearance.value,
+      setPrefs: (p) => appearance.set(p),
+      onViewClosed: () => grid.focusActive(),
+      onViewOpened: () => musicAddon?.view.close(),
+    });
+    new MutationObserver(() => podcastBtn.setAttribute("aria-pressed", String(!addon.view.el.hidden))).observe(addon.view.el, { attributes: true, attributeFilter: ["hidden"] });
+    podcastAddon = addon;
+    addon.player.onChange((kind) => {
+      if (kind !== "state") return;
+      if (addon.player.playing) {
+        lastAudio = "podcast";
+        musicAddon?.player.audio.pause();
+      }
+      syncGlobalKeys();
+    });
+    syncGlobalKeys();
+    return addon;
+  });
+  return podcastLoading;
+}
+async function togglePodcasts(): Promise<void> {
+  if (podcastsOn()) (await loadPodcasts()).toggleView();
+}
+/** Podcasts: open, whatever is showing; the add-on is switched on first if it's off. */
+function openPodcasts(): boolean {
+  if (!podcastsAvailable) return false;
+  if (!appearance.value.podcasts) appearance.set({ podcasts: true });
+  void loadPodcasts().then((p) => p.view.open());
+  return true;
+}
+function applyPodcasts(): void {
+  podcastBtn.hidden = !podcastsOn();
+  if (podcastsOn()) void loadPodcasts();
+  else if (podcastAddon) {
+    podcastAddon.dispose();
+    podcastAddon = null;
+    podcastLoading = null;
+    syncGlobalKeys();
+  }
+}
+musicSlots.statusbar.after(podcastBtn, podcastSlots.statusbar);
+/**
+ * The player the music keys (F8, F9, F7, volume) work: the one that played last,
+ * else whichever add-on is on.
+ */
+function keyPlayer(): "music" | "podcast" | null {
+  if (lastAudio === "podcast" && podcastAddon) return "podcast";
+  if (musicAddon) return "music";
+  return podcastAddon ? "podcast" : null;
+}
+function mediaKey(what: "play" | "next" | "prev"): boolean {
+  const which = keyPlayer();
+  if (which === "podcast" && podcastAddon) {
+    const p = podcastAddon.player;
+    if (what === "play") p.toggle();
+    else p.skip(what === "next" ? p.forward : -p.back);
+    return true;
+  }
+  if (!musicAddon) return false;
+  if (what === "play") musicAddon.player.toggle();
+  else if (what === "next") musicAddon.player.next();
+  else musicAddon.player.prev();
+  return true;
+}
+
 // System-wide music keys (Windows, Appearance → "Music keys work in other programs
 // too"). Each window with the player tells the server its keys and whether it's
 // playing; the server gives the presses to one window (server/hotkeys.ts).
@@ -756,7 +860,7 @@ function syncGlobalKeys(claim = false): void {
   const wasClaim = claim;
   globalKeysTimer = setTimeout(() => {
     globalKeysTimer = null;
-    const want = musicAddon !== null && musicOn() && appearance.value.musicGlobalKeys && !keysSuspended();
+    const want = ((musicAddon !== null && musicOn()) || (podcastAddon !== null && podcastsOn())) && appearance.value.musicGlobalKeys && !keysSuspended();
     const keys: Record<string, string> = {};
     if (want) {
       for (const id of MUSIC_KEYS) {
@@ -764,7 +868,7 @@ function syncGlobalKeys(claim = false): void {
         if (k) keys[id] = k;
       }
     }
-    const playing = musicAddon?.player.playing ?? false;
+    const playing = (musicAddon?.player.playing ?? false) || (podcastAddon?.player.playing ?? false);
     const payload = JSON.stringify([keys, playing]);
     if (payload === globalKeysSent && !wasClaim) return;
     globalKeysSent = payload;
@@ -788,8 +892,10 @@ window.addEventListener("focus", () => syncGlobalKeys(true)); // the window used
 let volumeHintTimer: ReturnType<typeof setTimeout> | null = null;
 /** The volume keys: up or down, shown for a moment in the status bar. */
 function musicVolume(by: number): boolean {
-  if (!musicAddon) return false;
-  statusbar.hint(`Volume ${musicAddon.player.nudgeVolume(by)}%`);
+  const which = keyPlayer();
+  const player = which === "podcast" ? podcastAddon?.player : musicAddon?.player;
+  if (!player) return false;
+  statusbar.hint(`Volume ${player.nudgeVolume(by)}%`);
   if (volumeHintTimer) clearTimeout(volumeHintTimer);
   volumeHintTimer = setTimeout(() => statusbar.hint(null), 1200);
   return true;
@@ -824,14 +930,16 @@ appearance.onChange((a, changed) => {
   if (changed.includes("musicGlobalKeys")) syncGlobalKeys();
   if (changed.includes("music")) applyMusic();
   else if (musicAddon && changed.some((k) => k.startsWith("music"))) musicAddon.applyPrefs(a);
+  if (changed.includes("podcasts")) applyPodcasts();
+  else if (podcastAddon && changed.some((k) => k.startsWith("podcast"))) podcastAddon.applyPrefs(a);
   if (changed.some((k) => k === "lineNumbers" || k === "activeLine" || k === "spellcheck" || k === "closeBrackets" || k === "minimap" || k === "performance")) {
     grid.applyEditorPrefs(editorPrefs(a));
   }
   // Fonts and sizes change line heights: let the editors re-measure.
   requestAnimationFrame(() => grid.remeasure());
 });
-const main = h("main", { class: "main" }, topbar.el, banner.el, grid.el, terminalHost, musicSlots.bottom, statusbar.el);
-sidebar.el.querySelector(".sidebar-foot")?.before(musicSlots.sidebar);
+const main = h("main", { class: "main" }, topbar.el, banner.el, grid.el, terminalHost, musicSlots.bottom, podcastSlots.bottom, statusbar.el);
+sidebar.el.querySelector(".sidebar-foot")?.before(musicSlots.sidebar, podcastSlots.sidebar);
 const root = h("div", { class: "app" }, sidebar.el, resizer, scrim, main, switcher.el);
 
 function showNewNote(): void {
@@ -919,6 +1027,11 @@ window.addEventListener(
         musicAddon.view.close();
         return;
       }
+      if (podcastAddon?.view.isOpen) {
+        e.preventDefault();
+        podcastAddon.view.escape(); // back a page, else close
+        return;
+      }
       if (switcher.isOpen) {
         e.preventDefault();
         switcher.close(true);
@@ -1000,9 +1113,15 @@ registerCommands([
   { ...app("musicOpen", "Music: open the library", ["Ctrl-m"], openMusic), beforeEditor: true },
   // Music keys work everywhere but the terminal, editors included (F9 is also Sort lines there,
   // which it still is while the player is off).
-  { ...app("musicPlay", "Music: play or pause", ["F8"], () => (musicAddon ? musicAddon.player.toggle() : false)), beforeEditor: true },
-  { ...app("musicNext", "Music: next song", ["F9"], () => (musicAddon ? musicAddon.player.next() : false)), beforeEditor: true },
-  { ...app("musicPrev", "Music: previous song", ["F7"], () => (musicAddon ? musicAddon.player.prev() : false)), beforeEditor: true },
+  // With the podcast player playing (or played last), they play/pause it and skip back and forward.
+  { ...app("musicPlay", "Music: play or pause", ["F8"], () => mediaKey("play")), beforeEditor: true },
+  { ...app("musicNext", "Music: next song", ["F9"], () => mediaKey("next")), beforeEditor: true },
+  { ...app("musicPrev", "Music: previous song", ["F7"], () => mediaKey("prev")), beforeEditor: true },
+  app("podcasts", "Show or hide podcasts", [], () => (podcastsOn() ? void togglePodcasts() : false)),
+  { ...app("podcastsOpen", "Podcasts: open", ["Ctrl-Shift-m"], openPodcasts), beforeEditor: true },
+  app("podcastPlay", "Podcasts: play or pause", [], () => (podcastAddon ? podcastAddon.player.toggle() : false)),
+  app("podcastBack", "Podcasts: skip back", [], () => (podcastAddon ? podcastAddon.player.skip(-podcastAddon.player.back) : false)),
+  app("podcastForward", "Podcasts: skip forward", [], () => (podcastAddon ? podcastAddon.player.skip(podcastAddon.player.forward) : false)),
   { ...app("musicVolumeDown", "Music: volume down", ["Ctrl-F7"], () => musicVolume(-0.025)), beforeEditor: true },
   { ...app("musicVolumeUp", "Music: volume up", ["Ctrl-F9"], () => musicVolume(0.025)), beforeEditor: true },
   { ...app("terminal", "Show or hide the terminal", ["Ctrl-`"], () => (terminalAvailable ? void toggleTerminal() : false), ["Ctrl-`"]), inTerminal: true },
@@ -1073,9 +1192,18 @@ const connectEvents = () => subscribe(
       case "music-changed":
         musicAddon?.libraryChanged(ev.version);
         break;
+      case "podcasts-changed":
+        podcastAddon?.libraryChanged(ev.version);
+        break;
+      case "podcast-download":
+        podcastAddon?.downloadProgress(ev.id, ev.got, ev.size);
+        break;
+      case "podcast-progress":
+        podcastAddon?.progressFrom(ev.id, ev.state);
+        break;
       case "music-key":
-        // A system-wide music key, pressed in any program.
-        if (musicAddon && MUSIC_KEYS.includes(ev.command)) allCommands().find((c) => c.id === `app.${ev.command}`)?.run();
+        // A system-wide music key, pressed in any program (it works the podcast player when that played last).
+        if ((musicAddon || podcastAddon) && MUSIC_KEYS.includes(ev.command)) allCommands().find((c) => c.id === `app.${ev.command}`)?.run();
         break;
       case "reconfigured":
         // Another folder or sync setup: save what's open, then start fresh.
@@ -1200,6 +1328,9 @@ async function boot(): Promise<void> {
   globalKeysAvailable = musicAvailable && info.globalKeys === true;
   setMusicAvailable(musicAvailable, globalKeysAvailable);
   applyMusic();
+  podcastsAvailable = info.podcasts === true;
+  setPodcastsAvailable(podcastsAvailable);
+  applyPodcasts();
   // Open last time: bring it back once the notes are showing.
   if (terminalAvailable && terminalWasOpen()) setTimeout(() => void loadTerminal().then((p) => p.show(false)), 300);
 }

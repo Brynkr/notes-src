@@ -31,6 +31,7 @@ import { NotesRuntime } from "./runtime.ts";
 import { OutsideFolders } from "./folders.ts";
 import { Terminals } from "./terminal.ts";
 import { MusicLibrary } from "./music.ts";
+import { Podcasts } from "./podcasts.ts";
 import { GlobalKeys } from "./hotkeys.ts";
 import { JAMA_SECRET_KEY, JamaClient } from "./jama.ts";
 import { MemorySecrets, systemSecrets } from "./secrets.ts";
@@ -187,6 +188,7 @@ async function serve(cli: Cli, initialFileCfg: Partial<Config>): Promise<void> {
       local: !exposed(),
       terminal: !exposed(),
       music: !exposed(),
+      podcasts: !exposed(),
       globalKeys: !exposed() && globalKeys.available,
       jamaUrl: cfg.jamaUrl ?? "",
       // Still being read from the credential store (undefined) counts as set: a missing one shows in the card.
@@ -391,6 +393,16 @@ async function serve(cli: Cli, initialFileCfg: Partial<Config>): Promise<void> {
 
   // The music player's library (desktop only too). Tags are cached in the data folder.
   const music = new MusicLibrary({ cacheFile: path.join(dataDir(), "music-library.json"), onChange: (version) => app.broadcast({ type: "music-changed", version }) });
+  // The podcast player (desktop only too): follows, positions and downloads in the data folder.
+  // NOTES_PODCAST_DIRECTORY (tests) points the directory search and charts at a stand-in.
+  const podcasts = new Podcasts({
+    dir: path.join(dataDir(), "podcasts"),
+    directory: process.env.NOTES_PODCAST_DIRECTORY || undefined,
+    userAgent: `Notes/${VERSION} (podcast player)`,
+    onChange: (version) => app.broadcast({ type: "podcasts-changed", version }),
+    onDownload: (id, got, size) => app.broadcast({ type: "podcast-download", id, got, size }),
+    onProgress: (id, state) => app.broadcast({ type: "podcast-progress", id, state }),
+  });
   // Its keys system-wide (Windows): the helper is built beside the window exe, like the terminal's.
   // NOTES_HOTKEYS_HELPER (tests): "off", or a .mjs stand-in run with this Node, so a test
   // run never takes F8 and friends from the rest of the PC.
@@ -406,6 +418,7 @@ async function serve(cli: Cli, initialFileCfg: Partial<Config>): Promise<void> {
     controlToken,
     terminals: () => (exposed() ? null : terminals),
     music: () => (exposed() ? null : music),
+    podcasts: () => (exposed() ? null : podcasts),
     globalKeys: () => (exposed() ? null : globalKeys),
     jama: () => jama,
     jamaUrl: () => cfg.jamaUrl ?? "",
@@ -452,6 +465,7 @@ async function serve(cli: Cli, initialFileCfg: Partial<Config>): Promise<void> {
   fs.writeFileSync(tokenFile, controlToken, { mode: 0o600 });
   await startRuntime();
   if (!exposed() && cfg.musicFolders.length) music.setFolders(cfg.musicFolders);
+  if (!exposed()) void podcasts.start();
   if (!exposed()) outside.open(Array.isArray(cfg.outsideFolders) ? cfg.outsideFolders.filter((p) => typeof p === "string") : []);
   starting = false;
   if (!runtime && !setupError) console.log("  No notes folder yet: open the app to set one up.");
@@ -475,6 +489,7 @@ async function serve(cli: Cli, initialFileCfg: Partial<Config>): Promise<void> {
     outside.stopAll();
     terminals.stopAll();
     globalKeys.stop();
+    await podcasts.stop().catch(() => undefined);
     await switching;
     await runtime?.stop(10_000);
     fs.rmSync(tokenFile, { force: true });

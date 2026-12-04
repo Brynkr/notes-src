@@ -19,12 +19,15 @@ import type { GlobalKeys } from "../../server/hotkeys.ts";
 import { PNG, wav } from "../musicfiles.ts";
 import { tempDir } from "../helpers.ts";
 import { JamaClient } from "../../server/jama.ts";
+import { Podcasts } from "../../server/podcasts.ts";
 // @ts-expect-error: plain JS helper shared with the UI tests
 import { CLIENT_ID, CLIENT_SECRET, startFakeJama } from "../fakejama.mjs";
+// @ts-expect-error: plain JS helper shared with the UI tests
+import { startFakePodcasts } from "../fakepodcasts.mjs";
 
 const status: SyncStatusDto = { state: "synced", lastSyncMs: 0, lastAttemptMs: 0, message: null, conflicts: [], ahead: 0, skipped: [] };
 
-async function start(passwordHash?: string, opts: { allowedHosts?: string[]; noRuntime?: boolean; onShutdown?: () => void; outside?: OutsideFolders | null; starting?: () => boolean; terminals?: Terminals | null; music?: MusicLibrary | null; jama?: JamaClient; jamaUrl?: string; globalKeys?: GlobalKeys | null; pageError?: (line: string) => void } = {}) {
+async function start(passwordHash?: string, opts: { allowedHosts?: string[]; noRuntime?: boolean; onShutdown?: () => void; outside?: OutsideFolders | null; starting?: () => boolean; terminals?: Terminals | null; music?: MusicLibrary | null; podcasts?: Podcasts | null; jama?: JamaClient; jamaUrl?: string; globalKeys?: GlobalKeys | null; pageError?: (line: string) => void } = {}) {
   const dir = await tempDir("notes-http-");
   const store = new NoteStore({ root: dir, worktreeLock: new Queue(), machineName: "t" });
   const saved: string[][] = [];
@@ -66,6 +69,7 @@ async function start(passwordHash?: string, opts: { allowedHosts?: string[]; noR
     outside: () => opts.outside ?? null,
     terminals: () => opts.terminals ?? null,
     music: () => opts.music ?? null,
+    podcasts: () => opts.podcasts ?? null,
     globalKeys: () => opts.globalKeys ?? null,
     jama: () => opts.jama ?? null,
     jamaUrl: () => opts.jamaUrl ?? "",
@@ -873,4 +877,98 @@ test("POST /api/log: page errors reach the event log, trimmed and rate-limited; 
     await s.close();
     fs.rmSync(s.dir, { recursive: true, force: true });
   }
+});
+
+describe("HTTP API: podcasts", () => {
+  const H = { "Content-Type": "application/json", "X-Notes-App": "1" };
+
+  test("not available (a server other machines reach): every route says so", async () => {
+    const s = await start(undefined, { podcasts: null });
+    try {
+      for (const u of ["/api/podcasts", "/api/podcasts/file?id=x", "/api/podcasts/search?q=x", "/api/podcasts/export"]) assert.equal((await fetch(s.base + u)).status, 403, u);
+      const r = await fetch(`${s.base}/api/podcasts/subscribe`, { method: "POST", headers: H, body: JSON.stringify({ url: "https://example.com/feed" }) });
+      assert.equal(r.status, 403);
+    } finally {
+      await s.close();
+      fs.rmSync(s.dir, { recursive: true, force: true });
+    }
+  });
+
+  test("follow, the list with its ETag, progress and the playlist, a download played in parts, OPML out", async () => {
+    const fake = await startFakePodcasts();
+    const dir = await tempDir("notes-podcasts-http-");
+    const podcasts = new Podcasts({ dir, directory: fake.base, refreshEvery: 0 });
+    await podcasts.ready();
+    const s = await start(undefined, { podcasts });
+    const json = (r: Response) => r.json();
+    try {
+      // Needs the app's header, like every change.
+      assert.equal((await fetch(`${s.base}/api/podcasts/subscribe`, { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" })).status, 403);
+      assert.equal((await fetch(`${s.base}/api/podcasts/subscribe`, { method: "POST", headers: H, body: "{}" })).status, 400);
+      const followed = await json(await fetch(`${s.base}/api/podcasts/subscribe`, { method: "POST", headers: H, body: JSON.stringify({ url: fake.feedUrl("kiwi") }) }));
+      assert.equal(followed.podcast.title, "Kiwi Birds Weekly");
+      const [first, second] = followed.episodes;
+
+      const r1 = await fetch(`${s.base}/api/podcasts`);
+      const etag = r1.headers.get("etag");
+      const lib = await r1.json();
+      assert.equal(etag, `"podcasts-${lib.version}"`);
+      assert.equal(lib.podcasts.length, 1);
+      assert.equal((await fetch(`${s.base}/api/podcasts`, { headers: { "If-None-Match": etag! } })).status, 304);
+
+      // Where you're up to, and the playlist: the list changes.
+      assert.equal((await fetch(`${s.base}/api/podcasts/progress`, { method: "PUT", headers: H, body: JSON.stringify({ id: first.id, pos: 2, dur: 4, played: false }) })).status, 200);
+      const q = await json(await fetch(`${s.base}/api/podcasts/queue`, { method: "PUT", headers: H, body: JSON.stringify({ ids: [second.id, "nope"] }) }));
+      assert.deepEqual(q.queue, [second.id], "unknown episodes are dropped");
+      const r2 = await fetch(`${s.base}/api/podcasts`, { headers: { "If-None-Match": etag! } });
+      assert.equal(r2.status, 200);
+      const lib2 = await r2.json();
+      assert.equal(lib2.state[first.id].pos, 2);
+
+      // Show notes, then the feed again (the followed copy).
+      const notes = await json(await fetch(`${s.base}/api/podcasts/notes?id=${first.id}`));
+      assert.match(notes.notes, /<b>Big<\/b>/);
+      const feed = await json(await fetch(`${s.base}/api/podcasts/feed?url=${encodeURIComponent(fake.feedUrl("kiwi"))}`));
+      assert.equal(feed.subscribed, true);
+
+      // Not downloaded: 404. Downloaded: the whole file, or a part of it.
+      assert.equal((await fetch(`${s.base}/api/podcasts/file?id=${first.id}`)).status, 404);
+      await fetch(`${s.base}/api/podcasts/download`, { method: "POST", headers: H, body: JSON.stringify({ id: first.id }) });
+      await podcasts.downloadsIdle();
+      const whole = await fetch(`${s.base}/api/podcasts/file?id=${first.id}`);
+      assert.equal(whole.status, 200);
+      assert.equal(whole.headers.get("content-type"), "audio/wav");
+      const size = (await whole.arrayBuffer()).byteLength;
+      assert.ok(size > 100);
+      const part = await fetch(`${s.base}/api/podcasts/file?id=${first.id}`, { headers: { Range: "bytes=10-19" } });
+      assert.equal(part.status, 206);
+      assert.equal((await part.arrayBuffer()).byteLength, 10);
+      assert.equal((await fetch(`${s.base}/api/podcasts/download?id=${first.id}`, { method: "DELETE", headers: H })).status, 200);
+      assert.equal((await fetch(`${s.base}/api/podcasts/file?id=${first.id}`)).status, 404);
+
+      // The directory through the server; a picture it didn't hand out is refused.
+      const found = await json(await fetch(`${s.base}/api/podcasts/search?q=kiwi&country=nz`));
+      assert.equal(found[0].title, "Kiwi Birds Weekly");
+      assert.equal((await fetch(`${s.base}/api/podcasts/art?u=${encodeURIComponent("http://127.0.0.1:1/x.png")}`)).status, 404);
+      const art = await fetch(`${s.base}/api/podcasts/art?u=${encodeURIComponent(found[0].image)}&s=100`);
+      assert.equal(art.status, 200);
+      assert.equal(art.headers.get("content-type"), "image/png");
+
+      // OPML out (as a file to save), and back in on another library.
+      const out = await fetch(`${s.base}/api/podcasts/export`);
+      assert.match(out.headers.get("content-disposition") ?? "", /attachment; filename="podcasts.opml"/);
+      const opml = await out.text();
+      assert.ok(opml.includes(fake.feedUrl("kiwi").replace(/&/g, "&amp;")));
+      await fetch(`${s.base}/api/podcasts/unsubscribe`, { method: "POST", headers: H, body: JSON.stringify({ url: fake.feedUrl("kiwi") }) });
+      assert.equal((await json(await fetch(`${s.base}/api/podcasts`))).podcasts.length, 0);
+      const imported = await json(await fetch(`${s.base}/api/podcasts/import`, { method: "POST", headers: H, body: JSON.stringify({ opml }) }));
+      assert.equal(imported.added, 1);
+    } finally {
+      await s.close();
+      await podcasts.stop();
+      await fake.close();
+      fs.rmSync(s.dir, { recursive: true, force: true });
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
 });

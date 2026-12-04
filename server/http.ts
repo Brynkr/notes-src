@@ -46,6 +46,7 @@ import type { SearchIndex } from "./search.ts";
 import { SettingsError } from "./settings.ts";
 import { terminalCwd, type Terminals } from "./terminal.ts";
 import { audioType, type MusicLibrary } from "./music.ts";
+import { PodcastError, type Podcasts } from "./podcasts.ts";
 import { MUSIC_KEY_COMMANDS, type GlobalKeys } from "./hotkeys.ts";
 import { JamaError, type JamaClient } from "./jama.ts";
 import { validateJamaUrl } from "./settings.ts";
@@ -86,6 +87,8 @@ export interface AppContext {
   terminals?(): Terminals | null;
   /** The music library, or null when other machines can reach this server. */
   music?(): MusicLibrary | null;
+  /** The podcast player, or null when other machines can reach this server. */
+  podcasts?(): Podcasts | null;
   /** System-wide music keys (Windows desktop only); null elsewhere. */
   globalKeys?(): GlobalKeys | null;
   /** Jama lookups for hover previews. */
@@ -277,13 +280,19 @@ export function createApp(ctx: AppContext) {
     return m;
   }
 
+  function podcasts(): Podcasts {
+    const p = ctx.podcasts?.();
+    if (!p) throw new HttpError(403, "The podcast player is only available in Notes on your own computer, not over the network.");
+    return p;
+  }
+
   /** Send a file, honouring a Range request (audio seeking needs it). */
-  async function sendFile(req: http.IncomingMessage, res: http.ServerResponse, file: string, type: string): Promise<void> {
+  async function sendFile(req: http.IncomingMessage, res: http.ServerResponse, file: string, type: string, gone = "That file is gone. Rescan the music folder."): Promise<void> {
     let st: fs.Stats;
     try {
       st = await fs.promises.stat(file);
     } catch {
-      throw new HttpError(404, "That file is gone. Rescan the music folder.");
+      throw new HttpError(404, gone);
     }
     const size = st.size;
     const range = /^bytes=(\d*)-(\d*)$/.exec(String(req.headers.range ?? ""));
@@ -550,6 +559,112 @@ export function createApp(ctx: AppContext) {
         if (!cover) throw new HttpError(404, "No picture for that track.");
         res.writeHead(200, { "Content-Type": cover.mime, "Cache-Control": "private, max-age=3600", "X-Content-Type-Options": "nosniff" });
         res.end(cover.data);
+        return;
+      }
+      // --- podcasts (desktop only) ---
+      case "GET /api/podcasts": {
+        const { version, body } = podcasts().listJson();
+        const etag = `"podcasts-${version}"`;
+        if (req.headers["if-none-match"] === etag) {
+          res.writeHead(304, { ETag: etag, "Cache-Control": "no-cache" });
+          res.end();
+          return;
+        }
+        res.writeHead(200, { "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-cache", ETag: etag });
+        res.end(body);
+        return;
+      }
+      case "GET /api/podcasts/feed":
+        return send(res, 200, await podcasts().feed(url.searchParams.get("url") ?? ""));
+      case "GET /api/podcasts/notes":
+        return send(res, 200, await podcasts().notes(url.searchParams.get("id") ?? ""));
+      case "POST /api/podcasts/subscribe": {
+        const body = await readJson<{ url?: unknown; image?: unknown }>(req);
+        if (typeof body.url !== "string") throw new HttpError(400, "url is required");
+        return send(res, 200, await podcasts().subscribe(body.url, typeof body.image === "string" ? body.image : undefined));
+      }
+      case "POST /api/podcasts/unsubscribe": {
+        const body = await readJson<{ url?: unknown }>(req);
+        if (typeof body.url !== "string") throw new HttpError(400, "url is required");
+        await podcasts().unsubscribe(body.url);
+        return send(res, 200, { ok: true });
+      }
+      case "POST /api/podcasts/auto-download": {
+        const body = await readJson<{ url?: unknown; on?: unknown }>(req);
+        if (typeof body.url !== "string") throw new HttpError(400, "url is required");
+        await podcasts().setAutoDownload(body.url, body.on === true);
+        return send(res, 200, { ok: true });
+      }
+      case "POST /api/podcasts/refresh": {
+        const body = await readJson<{ url?: unknown }>(req);
+        const p = podcasts();
+        // One podcast: answered once it's read. All of them: at once (podcasts-changed says when they're done).
+        if (typeof body.url === "string" && body.url) await p.refresh(body.url);
+        else void p.refresh();
+        return send(res, 200, { ok: true });
+      }
+      case "PUT /api/podcasts/progress": {
+        const body = await readJson<{ id?: unknown; pos?: unknown; dur?: unknown; played?: unknown }>(req);
+        if (typeof body.id !== "string" || !body.id) throw new HttpError(400, "id is required");
+        return send(
+          res,
+          200,
+          podcasts().setProgress(body.id, {
+            pos: typeof body.pos === "number" ? body.pos : undefined,
+            dur: typeof body.dur === "number" ? body.dur : undefined,
+            played: typeof body.played === "boolean" ? body.played : undefined,
+          }),
+        );
+      }
+      case "POST /api/podcasts/played": {
+        const body = await readJson<{ ids?: unknown; played?: unknown }>(req);
+        if (!Array.isArray(body.ids)) throw new HttpError(400, "ids is required");
+        podcasts().markPlayed(body.ids.filter((x): x is string => typeof x === "string").slice(0, 10_000), body.played !== false);
+        return send(res, 200, { ok: true });
+      }
+      case "PUT /api/podcasts/queue": {
+        const body = await readJson<{ ids?: unknown }>(req);
+        if (!Array.isArray(body.ids)) throw new HttpError(400, "ids is required");
+        return send(res, 200, { queue: podcasts().setQueue(body.ids.filter((x): x is string => typeof x === "string").slice(0, 5000)) });
+      }
+      case "POST /api/podcasts/download": {
+        const body = await readJson<{ id?: unknown }>(req);
+        if (typeof body.id !== "string") throw new HttpError(400, "id is required");
+        await podcasts().download(body.id);
+        return send(res, 200, { ok: true });
+      }
+      case "DELETE /api/podcasts/download": {
+        await podcasts().deleteDownload(url.searchParams.get("id") ?? "");
+        return send(res, 200, { ok: true });
+      }
+      case "GET /api/podcasts/file":
+      case "HEAD /api/podcasts/file": {
+        const d = podcasts().downloaded(url.searchParams.get("id") ?? "");
+        if (!d) throw new HttpError(404, "That episode isn't downloaded.");
+        return await sendFile(req, res, d.file, d.type, "That download is gone. Download the episode again.");
+      }
+      case "GET /api/podcasts/search":
+        return send(res, 200, await podcasts().search(url.searchParams.get("q") ?? "", url.searchParams.get("country") ?? ""));
+      case "GET /api/podcasts/top": {
+        const g = Number(url.searchParams.get("genre") ?? 0);
+        return send(res, 200, await podcasts().top(Number.isInteger(g) && g > 0 ? g : null, url.searchParams.get("country") ?? ""));
+      }
+      case "GET /api/podcasts/art": {
+        const s = Number(url.searchParams.get("s") ?? 0);
+        const art = await podcasts().art(url.searchParams.get("u") ?? "", [100, 200, 300, 600].includes(s) ? s : 0);
+        res.writeHead(200, { "Content-Type": art.mime, "Cache-Control": "private, max-age=86400", "X-Content-Type-Options": "nosniff" });
+        res.end(art.data);
+        return;
+      }
+      case "POST /api/podcasts/import": {
+        const body = await readJson<{ opml?: unknown }>(req);
+        if (typeof body.opml !== "string") throw new HttpError(400, "opml is required");
+        return send(res, 200, await podcasts().importOpml(body.opml));
+      }
+      case "GET /api/podcasts/export": {
+        const xml = podcasts().exportOpml();
+        res.writeHead(200, { "Content-Type": "text/x-opml; charset=utf-8", "Content-Disposition": 'attachment; filename="podcasts.opml"', "Cache-Control": "no-store" });
+        res.end(xml);
         return;
       }
       case "GET /api/jama/item": {
@@ -1002,7 +1117,7 @@ export function createApp(ctx: AppContext) {
       ...(abs.endsWith(".html")
         ? {
             "Content-Security-Policy":
-              "default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'",
+              "default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; media-src 'self' https: http:; connect-src 'self'; frame-ancestors 'none'",
             "X-Frame-Options": "DENY",
             "Referrer-Policy": "no-referrer",
           }
@@ -1063,7 +1178,7 @@ export function createApp(ctx: AppContext) {
         res.end();
         return;
       }
-      if (err instanceof HttpError) return send(res, err.status, { error: err.message });
+      if (err instanceof HttpError || err instanceof PodcastError) return send(res, err.status, { error: err.message });
       if (err instanceof BadPath || err instanceof SettingsError || err instanceof FolderError || err instanceof ProjectGitError) return send(res, 400, { error: err.message });
       if (err instanceof NotFound) return send(res, 404, { error: err.message });
       if (err instanceof Changed || err instanceof Exists) return send(res, 409, { error: err.message });

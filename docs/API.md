@@ -33,7 +33,7 @@ Raspberry Pi (web UI + API) ──────git───┘
 
 | Method and path | Body / query | Returns |
 | --- | --- | --- |
-| `GET /api/info` | | `{ machineName, repoPath, notesDir, remote, branch, version, build, local, jamaUrl, jamaPreview, terminal, music, globalKeys }` (`jamaUrl` is the Jama address from Settings, `""` when not set; `jamaPreview` says an API client is set up for hover previews; `terminal` and `music` say whether those desktop-only features can be used; `globalKeys` whether the music keys can be made system-wide here: Windows, with `notes-hotkeys.exe` built) |
+| `GET /api/info` | | `{ machineName, repoPath, notesDir, remote, branch, version, build, local, jamaUrl, jamaPreview, terminal, music, podcasts, globalKeys }` (`jamaUrl` is the Jama address from Settings, `""` when not set; `jamaPreview` says an API client is set up for hover previews; `terminal`, `music` and `podcasts` say whether those desktop-only features can be used; `globalKeys` whether the music keys can be made system-wide here: Windows, with `notes-hotkeys.exe` built) |
 | `GET /api/status` | | sync status (see below) |
 | `GET /api/notes[?mode=home\|work]` | | `NoteMeta[]`, newest first; optionally only one mode |
 | `GET /api/note?path=P` | | `{ path, text, hash, indent? }` (`path` is where the note is now; see Home and Work). Code files only: `indent: { style: "tab"\|"space", size, tabWidth }` when an `.editorconfig` in the file's folder or above it (up to the notes or outside folder, or one with `root = true`) sets `indent_style`, `indent_size` or `tab_width` |
@@ -88,6 +88,24 @@ Raspberry Pi (web UI + API) ──────git───┘
 | `POST /api/music/rescan` | | read the music folders again; answers at once with the library as it is (`scanning: true`) |
 | `GET`/`HEAD /api/music/file?id=X` | | the audio file, with `Range` support (`206`/`416`) so players can seek |
 | `GET /api/music/cover?id=X` | | the track's picture: embedded, else `cover`/`folder`/`front` `.jpg`/`.png`/`.webp` beside it; `404` if none |
+| `GET /api/podcasts` | | `{ version, refreshing, podcasts: [PodcastDto], episodes: [EpisodeDto], state: { [episodeId]: { pos, dur, played, at } }, downloads: { [episodeId]: { done, got, size, error } }, queue: [episodeId] }`: the podcast player's library (desktop only, see below). `ETag` is `"podcasts-<version>"`; `If-None-Match` with it gets `304` |
+| `GET /api/podcasts/feed?url=U` | | `{ podcast, subscribed, episodes }`: a podcast's page, followed or not (a feed not followed is read and kept 30 minutes) |
+| `GET /api/podcasts/notes?id=E` | | `{ notes, link }`: an episode's show notes as the feed had them (HTML, not cleaned: the page cleans it) |
+| `POST /api/podcasts/subscribe` | `{ url, image? }` | `{ podcast, subscribed: true, episodes }`: follow a feed. `url` may be a feed address (`feed:`, `pcast:`, `itpc:` and no scheme are accepted) or an Apple Podcasts page address |
+| `POST /api/podcasts/unsubscribe` | `{ url }` | `{ ok }`: stop following (its downloads stay, under Downloads, until deleted) |
+| `POST /api/podcasts/auto-download` | `{ url, on }` | `{ ok }`: download new episodes of a followed podcast |
+| `POST /api/podcasts/refresh` | `{ url? }` | `{ ok }`: read the feeds again: one (answers once it is read) or all (answers at once; `podcasts-changed` follows) |
+| `PUT /api/podcasts/progress` | `{ id, pos, dur, played }` | `{ ok }`: where you're up to in an episode (seconds) |
+| `POST /api/podcasts/played` | `{ ids, played }` | `{ ok }`: mark episodes played or not |
+| `PUT /api/podcasts/queue` | `{ ids }` | `{ queue }`: the playlist, in order (unknown ids are dropped) |
+| `POST /api/podcasts/download` | `{ id }` | `{ ok }`: download an episode to this computer (2 at a time; `podcast-download` events report progress) |
+| `DELETE /api/podcasts/download?id=E` | | `{ ok }`: delete a download |
+| `GET`/`HEAD /api/podcasts/file?id=E` | | a downloaded episode, with `Range` support; `404` if not downloaded |
+| `GET /api/podcasts/search?q=Q&country=CC` | | `[{ id, title, author, image, feedUrl, genre, episodes }]`: Apple's podcast directory |
+| `GET /api/podcasts/top?genre=N&country=CC` | | the same shape: the directory's top podcasts, all or one genre (kept 6 hours) |
+| `GET /api/podcasts/art?u=URL&s=100\|200\|300\|600` | | a podcast's picture, fetched and cached by the server; only pictures the server has handed out (`404` otherwise) |
+| `POST /api/podcasts/import` | `{ opml }` | `{ added, already }`: follow every feed in an OPML file (what other podcast apps export) |
+| `GET /api/podcasts/export` | | the followed podcasts as OPML (`Content-Disposition: attachment`) |
 
 The web UI also uses `GET/PUT /api/settings`, `POST /api/settings/test-remote`, `POST /api/settings/password` and `POST /api/setup`; other clients shouldn't need them. Until a notes folder is set up, note endpoints return `409` and `GET /api/info` has `configured: false`.
 
@@ -135,6 +153,9 @@ Line endings: send `\n`. If the file on disk uses CRLF, the server writes CRLF.
 - `{ "type": "reconfigured" }`: settings switched folder or sync setup; start over
 - `{ "type": "music-changed", "version": 1764767000123 }`: the music library changed (scan progress, a rescan, other folders); re-fetch `/api/music` unless you already have that `version`
 - `{ "type": "music-key", "command": "musicPlay" }`: a system-wide music key was pressed. Sent only to the window that has the keys (`GET /api/events?client=<id>`, the same id as in `POST /api/music/keys`)
+- `{ "type": "podcasts-changed", "version": 1764767000123 }`: the podcast library changed (followed, refreshed, a download finished, progress from another window); re-fetch `/api/podcasts` unless you already have that `version`
+- `{ "type": "podcast-download", "id": "E", "got": 1048576, "size": 29000000 }`: a download's progress (`size` is `0` when unknown)
+- `{ "type": "podcast-progress", "id": "E", "state": { "pos", "dur", "played", "at" } }`: where a window is up to in an episode was saved (other windows move their progress bars)
 
 Offline-first clients don't need events. Polling `/api/notes` when you sync is enough.
 
@@ -160,6 +181,10 @@ Optional. With the Jama address plus an API client (`jamaClientId` and the write
 ### Music (desktop only)
 
 The web UI's music player add-on. Same guard as the terminal: every `/api/music` request gets `403` when other machines can reach the server. The folders are `musicFolders` in `GET`/`PUT /api/settings` (a list, `[]` for none; repeats are dropped). A folder new to the list must exist on this computer; one already saved may be gone (moved, renamed, a drive unplugged) and stays, so a missing folder never blocks adding, removing or replacing another. `missing` in `GET /api/music` lists the folders in `folders` that aren't there now: none of their songs are listed until they're back (a rescan finds them), and their cached tags are kept. `error` is `null` from the server (a missing folder isn't an error). `musicFolder` (one folder, `""` for none) is still accepted by `PUT` and replaces the list. A track's `root` is its folder's index in `folders`, and `path`/`folder` are inside that folder; a file reachable through two folders (one inside the other) is listed once. The server reads tags itself (ID3v1/v2, MP3 length from Xing/VBRI or the bit rate, FLAC, Ogg Vorbis/Opus, MP4/M4A, WAV INFO) and caches them in the data folder (`music-library.json`, per folder), so later starts only read new or changed files. Missing tags come from the names: `Artist/Album/03 - Title.mp3`. Track ids are stable for a file (a hash of its full path), whichever folders are listed. `version` changes whenever the library does. Hidden folders are skipped; at most 100,000 files in all.
+
+### Podcasts (desktop only)
+
+The web UI's podcast player add-on. Same guard as music: every `/api/podcasts` request gets `403` when other machines can reach the server. Podcasts come from the internet: the server reads RSS and Atom feeds itself (no npm parser), with `ETag`/`If-Modified-Since` so unchanged feeds cost little, and looks podcasts up in Apple's public directory (`itunes.apple.com` search, lookup and the top charts; no key). The page plays episodes straight from the podcast's own server unless they are downloaded. Followed podcasts are read again every hour while Notes runs. Everything is kept in the data folder under `podcasts/`: `state.json` (followed, progress, playlist, downloads), `feeds/` (each feed as read), `downloads/` and `art/`. An episode's `id` is a hash of its feed and its `guid` (else its audio address), so it stays the same across refreshes. Following a podcast with "download new episodes" on downloads at most 3 new ones per refresh. `NOTES_PODCAST_DIRECTORY` points the directory at another address (the tests use a stand-in).
 
 ## Sync recipe for an offline client (KindleHub)
 
