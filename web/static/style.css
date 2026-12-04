@@ -1294,6 +1294,12 @@ body.term-window .term-view { padding: 6px 0 0 10px; }
 .music-folder-chip { display: inline-flex; align-items: center; gap: 2px; max-width: 220px; padding: 1px 2px 1px 8px; border: 1px solid var(--divider); border-radius: var(--r-sm); background: var(--panel); color: var(--ink); }
 .music-folder-chip .icon-btn { width: 20px; height: 20px; color: var(--faint); }
 .music-folder-chip .icon-btn svg { width: 11px; height: 11px; }
+/* A folder that isn't there any more: says so, with Find… to point it at its new place. */
+.music-folder-chip.missing { max-width: 320px; border-style: dashed; background: var(--warn-bg); }
+.music-folder-chip.missing .music-folder { color: var(--muted); text-decoration: line-through; }
+.music-folder-missing { flex: none; margin-left: 4px; color: var(--warn); }
+.music-folder-find { flex: none; margin-left: 4px; padding: 0 4px; border: 0; background: none; font: inherit; color: var(--accent); cursor: pointer; text-decoration: underline; }
+.music-folder-find:hover { color: var(--ink); }
 .music-count { white-space: nowrap; }
 /* Where a long list makes more rows as it scrolls near. */
 .music-more { grid-column: 1 / -1; height: 1px; }

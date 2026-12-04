@@ -39,6 +39,17 @@ describe("validation", () => {
       assert.throws(() => validateMusicFolders(a), /list/);
       assert.throws(() => validateMusicFolders([path.join(a, "missing")]), /isn't a folder/);
       assert.throws(() => validateMusicFolders(["relative/music"]), /full folder path/);
+      // A saved folder that's since been moved stays in the list (shown as missing), so adding
+      // another folder or taking one out still works; a new folder still has to exist.
+      const gone = path.join(a, "Tyler The Creator - DON'T TAP THE GLASS (2025) [24Bit-44.1kHz] FLAC [PMEDIA] ⭐️");
+      const moved = path.join(a, "Tyler the Creator", path.basename(gone));
+      fs.mkdirSync(moved, { recursive: true });
+      assert.deepEqual(validateMusicFolders([moved]), [path.resolve(moved)], "emoji and brackets in a folder name");
+      assert.deepEqual(validateMusicFolders([a, gone, b], [a, gone]), [path.resolve(a), path.resolve(gone), path.resolve(b)], "add next to a missing saved folder");
+      assert.deepEqual(validateMusicFolders([gone], [a, gone]), [path.resolve(gone)], "take the others out");
+      assert.deepEqual(validateMusicFolders([a, moved], [a, gone]), [path.resolve(a), path.resolve(moved)], "point it at its new place");
+      assert.throws(() => validateMusicFolders([a, gone], [a]), /isn't a folder/, "a new folder must exist");
+      if (process.platform === "win32") assert.deepEqual(validateMusicFolders([gone.toUpperCase()], [gone]), [path.resolve(gone)], "Windows paths ignore case");
     } finally {
       fs.rmSync(a, { recursive: true, force: true });
     }

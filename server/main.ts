@@ -247,7 +247,7 @@ async function serve(cli: Cli, initialFileCfg: Partial<Config>): Promise<void> {
       if (patch.jamaUrl !== undefined) set("jamaUrl", validateJamaUrl(patch.jamaUrl));
       if (patch.musicFolders !== undefined || patch.musicFolder !== undefined) {
         const one = patch.musicFolders === undefined ? validateMusicFolder(patch.musicFolder) : "";
-        set("musicFolders", patch.musicFolders !== undefined ? validateMusicFolders(patch.musicFolders) : one ? [one] : []);
+        set("musicFolders", patch.musicFolders !== undefined ? validateMusicFolders(patch.musicFolders, cfg.musicFolders) : one ? [one] : []);
         saved.musicFolder = undefined; // the old one-folder setting, now in the list
       }
       if (patch.jamaClientId !== undefined) set("jamaClientId", validateJamaClientId(patch.jamaClientId));

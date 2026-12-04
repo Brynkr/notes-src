@@ -290,7 +290,10 @@ export interface MusicLibraryDto {
   /** Changes whenever anything here does; the music-changed event carries it too. */
   version: number;
   scanning: boolean;
+  /** Couldn't get the library at all (the page sets this when the fetch fails); null from the server. */
   error: string | null;
+  /** Folders in `folders` that aren't on this computer now (moved, renamed, a drive unplugged): no songs from them until they're back. */
+  missing: string[];
   tracks: MusicTrackDto[];
 }
 

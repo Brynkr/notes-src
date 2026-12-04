@@ -103,14 +103,30 @@ export function validateMusicFolder(raw: unknown): string {
   return path.resolve(s);
 }
 
-/** The music folders: existing folders, each once. */
-export function validateMusicFolders(raw: unknown): string[] {
+/** The same folder? (Windows paths ignore case.) */
+const samePath = (a: string, b: string) => a === b || (process.platform === "win32" && a.toLowerCase() === b.toLowerCase());
+
+/**
+ * The music folders, each once. New ones must exist; ones in `saved` (the list
+ * as it is now) may be gone (moved, renamed, a drive unplugged) and stay, so a
+ * missing folder never stops adding another or taking one out. The library
+ * shows them as missing (MusicLibraryDto.missing).
+ */
+export function validateMusicFolders(raw: unknown, saved: readonly string[] = []): string[] {
   if (!Array.isArray(raw)) throw new SettingsError("Music folders: expected a list of folders.");
   if (raw.length > 50) throw new SettingsError("Music folders: at most 50.");
   const out: string[] = [];
   for (const f of raw) {
-    const v = validateMusicFolder(f);
-    if (v && !out.some((o) => o.toLowerCase() === v.toLowerCase() && (process.platform === "win32" || o === v))) out.push(v);
+    let v: string;
+    try {
+      v = validateMusicFolder(f);
+    } catch (err) {
+      const s = String(f ?? "").trim();
+      const kept = path.isAbsolute(s) ? saved.find((o) => samePath(path.resolve(o), path.resolve(s))) : undefined;
+      if (kept === undefined) throw err;
+      v = path.resolve(kept);
+    }
+    if (v && !out.some((o) => samePath(o, v))) out.push(v);
   }
   return out;
 }

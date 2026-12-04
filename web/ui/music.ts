@@ -101,7 +101,7 @@ const haystack = (t: MusicTrackDto) => `${t.title} ${t.artist} ${t.album} ${t.al
 const FIRST_ROWS = 150;
 const MORE_ROWS = 400;
 
-const EMPTY_LIBRARY: MusicLibraryDto = { folders: [], folder: "", version: 0, scanning: false, error: null, tracks: [] };
+const EMPTY_LIBRARY: MusicLibraryDto = { folders: [], folder: "", version: 0, scanning: false, error: null, missing: [], tracks: [] };
 
 /** A music folder's last part, to tell several apart ("D:\Music" → "Music"). */
 const baseName = (folder: string) => folder.replace(/[\\/]+$/, "").split(/[\\/]/).pop() || folder;
@@ -729,7 +729,7 @@ export class LibraryView {
   private searchTimer: ReturnType<typeof setTimeout> | null = null;
   private loaded = false;
   private loading: Promise<void> | null = null;
-  private readonly choosers = new Map<"change" | "add", import("./folderpicker.ts").FolderPicker>();
+  private readonly choosers = new Map<"change" | "add" | "find", import("./folderpicker.ts").FolderPicker>();
   private readonly onClosed: () => void;
   /** Grouping, sorting and search results for this library, made once (a big library has tens of thousands of songs). */
   private memo: { tracks: MusicTrackDto[]; hay: string[] | null; made: Map<string, unknown> } = { tracks: [], hay: null, made: new Map() };
@@ -902,8 +902,11 @@ export class LibraryView {
     this.render();
   }
 
-  /** "change": play only the chosen folder; "add": add it to the folders already in the library. */
-  private async chooseFolder(how: "change" | "add"): Promise<void> {
+  /**
+   * "change": play only the chosen folder; "add": add it to the folders already in the library;
+   * "find": where `missing` (a folder that isn't there any more) went, in its place in the list.
+   */
+  private async chooseFolder(how: "change" | "add" | "find", missing?: string): Promise<void> {
     let picked: string | null;
     if (hasNativeFolderPicker()) picked = await pickFolderNatively();
     else {
@@ -913,14 +916,24 @@ export class LibraryView {
         chooser =
           how === "add"
             ? new FolderPicker({ title: "Add a music folder", choose: "Add this folder", status: "Its songs join the library. Notes plays them on this computer only." })
-            : new FolderPicker({ title: "Choose your music folder", choose: "Use this folder", status: "Notes plays music from here, on this computer only." });
+            : how === "find"
+              ? new FolderPicker({ title: "Where is this music folder now?", choose: "Use this folder", status: "Choose where the folder went. Its songs come back to the library." })
+              : new FolderPicker({ title: "Choose your music folder", choose: "Use this folder", status: "Notes plays music from here, on this computer only." });
         document.body.append(chooser.el);
         this.choosers.set(how, chooser);
       }
-      picked = await chooser.pick(this.lib.folders[this.lib.folders.length - 1] || undefined);
+      // Start at the last folder that's still there (a missing one can't be opened).
+      const there = this.lib.folders.filter((f) => !this.lib.missing.includes(f));
+      picked = await chooser.pick(there[there.length - 1] || undefined);
     }
     if (!picked) return;
     const folders = this.lib.folders;
+    if (how === "find" && missing !== undefined) {
+      // Already listed elsewhere: just drop the missing one.
+      const dup = folders.some((f) => f !== missing && samePath(f, picked));
+      await this.saveFolders(dup ? folders.filter((f) => f !== missing) : folders.map((f) => (f === missing ? picked : f)));
+      return;
+    }
     if (how === "add" && folders.some((f) => samePath(f, picked))) {
       toast("That folder is already in the library.", "info", [], 2500);
       return;
@@ -946,21 +959,25 @@ export class LibraryView {
     const l = this.lib;
     const n = l.tracks.length;
     const parts: (Node | string)[] = [];
-    if (l.folders.length === 1) parts.push(h("span", { class: "music-folder", title: l.folders[0] }, l.folders[0]));
-    else if (l.folders.length > 1) {
-      // Several: each one by name, with a × to take it out of the library.
+    if (l.folders.length === 1 && !l.missing.length) parts.push(h("span", { class: "music-folder", title: l.folders[0] }, l.folders[0]));
+    else if (l.folders.length) {
+      // Several (or one that's gone): each one by name, with a × to take it out of the library.
+      // One that isn't there any more (moved, renamed, a drive unplugged) says so, with Find… to point it at its new place.
       parts.push(
         h(
           "span",
           { class: "music-folders" },
-          ...l.folders.map((f) =>
-            h(
+          ...l.folders.map((f) => {
+            const gone = l.missing.includes(f);
+            return h(
               "span",
-              { class: "music-folder-chip", title: f },
+              { class: `music-folder-chip${gone ? " missing" : ""}`, title: gone ? `${f} isn't there any more (moved, renamed, or on a drive that isn't plugged in)` : f, "data-folder": f },
               h("span", { class: "music-folder" }, baseName(f)),
-              h("button", { class: "icon-btn", title: `Take ${f} out of the library`, "aria-label": `Remove the music folder ${f}`, html: ICONS.close, onclick: () => void this.removeFolder(f) }),
-            ),
-          ),
+              gone ? h("span", { class: "music-folder-missing" }, "missing") : null,
+              gone ? h("button", { class: "music-folder-find", title: `Show Notes where ${baseName(f)} is now`, onclick: () => void this.chooseFolder("find", f) }, "Find…") : null,
+              h("button", { class: "icon-btn music-folder-remove", title: `Take ${f} out of the library`, "aria-label": `Remove the music folder ${f}`, html: ICONS.close, onclick: () => void this.removeFolder(f) }),
+            );
+          }),
         ),
       );
     }
@@ -1048,7 +1065,22 @@ export class LibraryView {
         h("button", { class: "btn btn-primary", onclick: () => void this.chooseFolder("change") }, "Choose music folder…"),
       );
     }
-    if (!l.tracks.length) return h("div", { class: "music-empty" }, h("p", {}, l.scanning ? "Reading your music…" : `No music found in ${l.folders.length > 1 ? "these folders" : "this folder"} (MP3, M4A, FLAC, Ogg, Opus or WAV).`));
+    if (!l.tracks.length) {
+      const allGone = !l.scanning && l.folders.every((f) => l.missing.includes(f));
+      return h(
+        "div",
+        { class: "music-empty" },
+        h(
+          "p",
+          {},
+          l.scanning
+            ? "Reading your music…"
+            : allGone
+              ? `${l.folders.length > 1 ? "These folders aren't" : "This folder isn't"} on this computer any more. Use Find… to show Notes where it went, or choose another folder.`
+              : `No music found in ${l.folders.length > 1 ? "these folders" : "this folder"} (MP3, M4A, FLAC, Ogg, Opus or WAV).`,
+        ),
+      );
+    }
     const d = this.detail;
     if (d?.kind === "album") {
       const a = this.allAlbums().find((x) => x.key === d.key);

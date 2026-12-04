@@ -566,6 +566,49 @@ try {
     await page.click(`.music-folder-chip[title=${JSON.stringify(MUSIC2)}] button`);
     await waitFor(async () => (await page.$$eval(".music-folder-chip", (els) => els.length)) === 0 && (await page.$eval(".music-count", (e) => e.textContent)).includes("3 songs"), "folder taken out");
 
+    // A folder moved away on disk (emoji and brackets in its name): shown as missing on its chip, not an
+    // error; Add folder still works next to it, and Find… points it at its new place.
+    const putFolders = (folders) =>
+      page.evaluate((f) => fetch("/api/settings", { method: "PUT", headers: { "Content-Type": "application/json", "X-Notes-App": "1" }, body: JSON.stringify({ musicFolders: f }) }).then(async (r) => [r.status, await r.text()]), folders);
+    const STAR = path.join(root, "Tyler - GLASS (2025) [24Bit-44.1kHz] FLAC [PMEDIA] ⭐️");
+    fs.mkdirSync(STAR);
+    fs.writeFileSync(path.join(STAR, "01. Big Poe.wav"), wav(1, { title: "Big Poe", artist: "Tyler", album: "Glass", track: 1 }));
+    assert.equal((await putFolders([MUSIC, STAR]))[0], 200);
+    await waitFor(async () => (await page.$eval(".music-count", (e) => e.textContent)).includes("4 songs"), "the emoji folder's song in the library");
+    const MOVED = path.join(root, "moved", path.basename(STAR));
+    fs.mkdirSync(path.dirname(MOVED));
+    fs.renameSync(STAR, MOVED);
+    await page.evaluate(() => fetch("/api/music/rescan", { method: "POST", headers: { "X-Notes-App": "1" } }));
+    await waitFor(async () => (await page.$$eval(".music-folder-chip.missing", (els) => els.map((e) => e.dataset.folder))).join() === STAR, "the moved folder's chip says it's missing");
+    await waitFor(async () => (await page.$eval(".music-count", (e) => e.textContent)).includes("3 songs"), "the others still play");
+    assert.equal(await page.$$eval(".music-status .bad, .toast.error, .toast-error", (els) => els.length), 0, "no error for a missing folder");
+    await shot("44-music-missing-folder");
+    // Add folder with a missing one in the list.
+    await page.click(".music-add-folder");
+    const picker2 = await page.waitForSelector(".dialog-backdrop:not([hidden]) .picker-dialog");
+    const input2 = await picker2.$(".picker-bar .text-input");
+    await input2.evaluate((e) => (e.value = ""));
+    await input2.type(MUSIC2);
+    await input2.press("Enter");
+    await sleep(300);
+    await picker2.$eval(".picker-choose", (e) => e.click());
+    await waitFor(async () => (await page.$$eval(".music-folder-chip", (els) => els.length)) === 3 && (await page.$eval(".music-count", (e) => e.textContent)).includes("4 songs"), "a folder added next to the missing one");
+    assert.deepEqual((await page.evaluate(() => fetch("/api/settings").then((r) => r.json()))).musicFolders, [MUSIC, STAR, MUSIC2], "saved, the missing one kept in its place");
+    // Find…: where it went.
+    await page.click(".music-folder-chip.missing .music-folder-find");
+    const finder = await page.waitForSelector(".dialog-backdrop:not([hidden]) .picker-dialog");
+    assert.match(await finder.$eval("h2", (e) => e.textContent), /Where is this music folder now/);
+    const input3 = await finder.$(".picker-bar .text-input");
+    await input3.evaluate((e) => (e.value = ""));
+    await input3.type(MOVED);
+    await input3.press("Enter");
+    await sleep(300);
+    await finder.$eval(".picker-choose", (e) => e.click());
+    await waitFor(async () => (await page.$$eval(".music-folder-chip.missing", (els) => els.length)) === 0 && (await page.$eval(".music-count", (e) => e.textContent)).includes("5 songs"), "found again: its song is back");
+    assert.deepEqual((await page.evaluate(() => fetch("/api/settings").then((r) => r.json()))).musicFolders, [MUSIC, MOVED, MUSIC2], "the new place saved where the old one was");
+    assert.equal((await putFolders([MUSIC]))[0], 200);
+    await waitFor(async () => (await page.$$eval(".music-folder-chip", (els) => els.length)) === 0 && (await page.$eval(".music-count", (e) => e.textContent)).includes("3 songs"), "back to one folder");
+
     // Picking a note in the sidebar closes the library and shows the note.
     const tasks = "Home/20261128-100000-tasks.md";
     await page.click(`.note-item[data-path="${tasks}"]`);

@@ -213,23 +213,61 @@ describe("music library", () => {
         await only.idle();
         assert.equal(only.list().tracks[0].id, hoot.id);
         assert.equal(only.list().tracks[0].root, 0);
-        // One of them unreadable: the others still play, with an error for that one.
+        // One of them gone: the others still play, and that one is listed as missing (not an error).
         versions = [];
         lib.setFolders([path.join(dir, "gone"), b]);
         await lib.idle();
-        assert.match(lib.list().error ?? "", /gone.*can't be read/);
+        assert.equal(lib.list().error, null);
+        assert.deepEqual(lib.list().missing, [path.resolve(dir, "gone")]);
         assert.equal(lib.list().tracks.length, 1);
       },
     );
   });
 
-  test("a folder that doesn't exist reports an error instead of tracks", async () => {
+  test("a folder that doesn't exist is listed as missing, with no tracks", async () => {
     const dir = await tempDir("notes-music-");
     fs.rmSync(dir, { recursive: true, force: true });
     const lib = new MusicLibrary({ cacheFile: dir + "-cache.json" });
     lib.setFolder(dir);
     await lib.idle();
-    assert.match(lib.list().error ?? "", /can't be read/);
+    assert.deepEqual(lib.list().missing, [path.resolve(dir)]);
+    assert.equal(lib.list().error, null);
     assert.deepEqual(lib.list().tracks, []);
+  });
+
+  test("a folder moved away (emoji and brackets in its name): listed as missing, its tags kept; found again after a rescan", async () => {
+    const name = "Tyler The Creator - DON'T TAP THE GLASS (2025) [24Bit-44.1kHz] FLAC [PMEDIA] ⭐️";
+    await withFiles(
+      {
+        [`Desktop/${name}/01. Big Poe.flac`]: wav(1, { title: "Big Poe" }),
+        "Desktop/Other/01 - Hoot.wav": wav(1, { title: "Hoot" }),
+      },
+      async (dir) => {
+        const desk = path.join(dir, "Desktop");
+        const [album, other] = [path.join(desk, name), path.join(desk, "Other")];
+        const cacheFile = path.join(dir, "cache.json");
+        const lib = new MusicLibrary({ cacheFile });
+        lib.setFolders([other, album]);
+        await lib.idle();
+        assert.deepEqual(lib.list().tracks.map((t) => t.title).sort(), ["Big Poe", "Hoot"]);
+        const poe = lib.list().tracks.find((t) => t.title === "Big Poe")!;
+        assert.equal(lib.file(poe.id), path.join(album, "01. Big Poe.flac"), "the path survives the emoji and brackets");
+        // Moved into a folder of its own: the library still lists it, as missing; the other folder plays on.
+        const moved = path.join(desk, "Tyler the Creator", name);
+        fs.mkdirSync(path.dirname(moved));
+        fs.renameSync(album, moved);
+        await lib.rescan();
+        assert.deepEqual(lib.list().folders, [other, album].map((f) => path.resolve(f)));
+        assert.deepEqual(lib.list().missing, [path.resolve(album)]);
+        assert.equal(lib.list().error, null);
+        assert.deepEqual(lib.list().tracks.map((t) => t.title), ["Hoot"]);
+        assert.ok(path.resolve(album) in JSON.parse(fs.readFileSync(cacheFile, "utf8")).roots, "its cached tags stay for when it's back");
+        // Pointed at its new place: its songs are back.
+        lib.setFolders([other, moved]);
+        await lib.idle();
+        assert.deepEqual(lib.list().missing, []);
+        assert.deepEqual(lib.list().tracks.map((t) => t.title).sort(), ["Big Poe", "Hoot"]);
+      },
+    );
   });
 });

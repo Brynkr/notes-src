@@ -67,7 +67,8 @@ export class MusicLibrary {
   private byId = new Map<string, MusicTrackDto>();
   private scanning: Promise<void> | null = null;
   private generation = 0;
-  private error: string | null = null;
+  /** Folders in the list that aren't there (moved, renamed, a drive unplugged). */
+  private missing: string[] = [];
   /** Bumped whenever what list() returns changes. Starts at the clock, so a restarted server never reuses one. */
   private version = Date.now();
   private json: { version: number; body: string } | null = null;
@@ -87,7 +88,7 @@ export class MusicLibrary {
     this.folders = next;
     this.tracks = [];
     this.byId.clear();
-    this.error = null;
+    this.missing = [];
     this.version++;
     void this.rescan();
   }
@@ -102,7 +103,7 @@ export class MusicLibrary {
   }
 
   list(): MusicLibraryDto {
-    return { folders: this.folders, folder: this.folders[0] ?? "", scanning: this.scanning !== null, error: this.error, version: this.version, tracks: this.tracks };
+    return { folders: this.folders, folder: this.folders[0] ?? "", scanning: this.scanning !== null, error: null, missing: this.missing, version: this.version, tracks: this.tracks };
   }
 
   /** list() as JSON, made once per version (a big library is megabytes). */
@@ -233,7 +234,7 @@ export class MusicLibrary {
     if (!roots.length) return;
     const cache = this.readCache();
     const nextCache: Record<string, Record<string, CacheEntry>> = {};
-    const errors: string[] = [];
+    const missing: string[] = [];
     const found: (MusicTrackDto | undefined)[] = [];
     const seen = new Set<string>();
     let dirty = false;
@@ -245,7 +246,9 @@ export class MusicLibrary {
         const st = await fsp.stat(root);
         if (!st.isDirectory()) throw new Error("not a folder");
       } catch {
-        errors.push(`The music folder ${root} can't be read.`);
+        // Gone, maybe for now (a drive unplugged): its songs aren't listed, but its tags stay cached for when it's back.
+        missing.push(root);
+        if (cache[root]) nextCache[root] = cache[root];
         continue;
       }
       const files = await this.walk(root, gen, MAX_FILES - found.length);
@@ -295,7 +298,7 @@ export class MusicLibrary {
       });
     }
     if (this.generation !== gen) return;
-    this.error = errors.length ? errors.join(" ") : null;
+    this.missing = missing;
     this.publish(found);
     if (dirty || Object.keys(cache).some((k) => !(k in nextCache))) this.writeCache(nextCache);
   }
