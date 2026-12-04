@@ -87,10 +87,10 @@ try {
   check((await Promise.race([second.done, sleep(20_000).then(() => "running")])) === 0, "a second launch hands over to the open window");
 
   // Appearance → App icon: the window's icon follows.
-  const kereru = windowIcon(child);
+  const initial = windowIcon(child);
   await w.page.click(".appearance-btn");
   await w.page.click('.ap-icon-choice[data-icon="fantail"]');
-  const fantail = await waitFor(() => (windowIcon(child) !== kereru ? windowIcon(child) : null), 10_000);
+  const fantail = await waitFor(() => (windowIcon(child) !== initial ? windowIcon(child) : null), 10_000);
   check(fantail && fantail !== "none", "choosing the fantail icon changes the window's icon");
   await w.page.keyboard.press("Escape");
   await w.page.keyboard.down("Control");
