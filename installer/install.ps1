@@ -159,6 +159,12 @@ Copy-Item -Recurse -Force (Join-Path $Source '*') $Dest
 if ($FromSource) { Get-ChildItem $Dest -Recurse -Filter '*.map' | Remove-Item -Force }
 Copy-Item -Force (Join-Path $Here 'uninstall.ps1') $Dest
 Copy-Item -Force (Join-Path $Here 'assets\icon.ico') $Dest
+# Windows caches icons by path, through restarts and reinstalls, so shortcuts point
+# at a copy named after the picture: a new icon is a new path. (icon.ico stays for
+# anything still pointing at it.)
+$IconHash = (Get-FileHash (Join-Path $Dest 'icon.ico') -Algorithm SHA256).Hash.Substring(0, 8).ToLower()
+$Icon = Join-Path $Dest "icon-$IconHash.ico"
+Copy-Item -Force (Join-Path $Dest 'icon.ico') $Icon
 Say "Installed to $Dest"
 
 # The window is its own program: it needs to be told how to start the server.
@@ -178,7 +184,7 @@ function Make-Shortcut($path, $arguments) {
   $lnk.TargetPath = $Node
   $lnk.Arguments = "`"$Dest\server.js`" $arguments"
   $lnk.WorkingDirectory = $Dest
-  $lnk.IconLocation = "$Dest\icon.ico"
+  $lnk.IconLocation = $Icon
   $lnk.WindowStyle = 7
   $lnk.Description = 'Git-backed Markdown notes'
   $lnk.Save()
@@ -188,7 +194,7 @@ if ($HasWindow) {
   $lnk.TargetPath = $WindowExe
   $lnk.Arguments = ''
   $lnk.WorkingDirectory = Split-Path -Parent $WindowExe
-  $lnk.IconLocation = "$Dest\icon.ico"
+  $lnk.IconLocation = $Icon
   $lnk.WindowStyle = 1
   $lnk.Description = 'Git-backed Markdown notes'
   $lnk.Save()
@@ -203,7 +209,7 @@ if ($FromSource -and (Test-Path $Update)) {
   $lnk = $shell.CreateShortcut((Join-Path ([Environment]::GetFolderPath('Desktop')) 'Update Notes.lnk'))
   $lnk.TargetPath = $Update
   $lnk.WorkingDirectory = Split-Path -Parent $Update
-  $lnk.IconLocation = "$Dest\icon.ico"
+  $lnk.IconLocation = $Icon
   $lnk.Description = 'Install and launch the latest version of Notes'
   $lnk.Save()
   Say 'Added "Update Notes" to the desktop: double-click it to get and open the latest version.'
@@ -215,13 +221,23 @@ if ($NoStartup) {
   Say 'Notes will sync in the background from login.'
 }
 
+# A pinned taskbar button is a copy of a shortcut, made when it was pinned.
+$Pinned = Join-Path $env:APPDATA 'Microsoft\Internet Explorer\Quick Launch\User Pinned\TaskBar'
+Get-ChildItem $Pinned -Filter '*.lnk' -ErrorAction SilentlyContinue | ForEach-Object {
+  $lnk = $shell.CreateShortcut($_.FullName)
+  if ($lnk.IconLocation.StartsWith("$Dest\icon", [StringComparison]::OrdinalIgnoreCase)) {
+    $lnk.IconLocation = $Icon
+    $lnk.Save()
+  }
+}
+
 # 4. Settings > Apps entry
 New-Item -Path $UninstallKey -Force | Out-Null
 $version = (& $Node (Join-Path $Dest 'server.js') version)
 Set-ItemProperty $UninstallKey -Name DisplayName -Value 'Notes'
 Set-ItemProperty $UninstallKey -Name DisplayVersion -Value $version
 Set-ItemProperty $UninstallKey -Name Publisher -Value 'notes-app'
-Set-ItemProperty $UninstallKey -Name DisplayIcon -Value "$Dest\icon.ico"
+Set-ItemProperty $UninstallKey -Name DisplayIcon -Value $Icon
 Set-ItemProperty $UninstallKey -Name InstallLocation -Value $Dest
 Set-ItemProperty $UninstallKey -Name UninstallString -Value "powershell.exe -NoProfile -ExecutionPolicy Bypass -File `"$Dest\uninstall.ps1`""
 Set-ItemProperty $UninstallKey -Name NoModify -Value 1 -Type DWord
