@@ -1116,6 +1116,10 @@ html[data-perf="on"] *, html[data-perf="on"] *::before, html[data-perf="on"] *::
 .picker-list { height: min(46vh, 380px); overflow-y: auto; border: 1px solid var(--divider); border-radius: var(--r-md); padding: 4px; }
 .picker-row { display: flex; align-items: center; gap: 8px; width: 100%; border: 0; background: none; text-align: left; padding: 5px 8px; border-radius: var(--r-sm); font: inherit; color: var(--ink); cursor: pointer; }
 .picker-row:hover, .picker-row:focus-visible { background: var(--panel-2); }
+/* Several at once (Music → Add folder): a tick box beside each folder. */
+.picker-tick-row { display: flex; align-items: center; gap: 2px; padding-left: 6px; }
+.picker-tick-row .picker-row { flex: 1; min-width: 0; }
+.picker-tick { flex: none; }
 .picker-icon svg { width: 15px; height: 15px; color: var(--muted); }
 .picker-error { margin: 0 0 8px; font-size: 13px; }
 

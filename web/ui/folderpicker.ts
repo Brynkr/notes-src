@@ -1,5 +1,6 @@
 // IDE → Add folder, in a plain browser tab (Notes' own windows show the OS
 // chooser instead, web/native.ts): browse this computer's folders and pick one.
+// With `many` (Music → Add folder), tick boxes beside the folders choose several.
 // The server lists folder names only, and only to this computer.
 
 import { api } from "../api.ts";
@@ -19,10 +20,18 @@ export class FolderPicker {
   private readonly placesEl: HTMLElement;
   private readonly error: HTMLElement;
   private current: BrowseResult | null = null;
-  private resolve: ((path: string | null) => void) | null = null;
+  private resolve: ((paths: string[] | null) => void) | null = null;
   private seq = 0;
+  private readonly many: boolean;
+  /** Ticked folders (with `many`), kept while moving around. */
+  private readonly ticked = new Set<string>();
+  private readonly chooseBtn: HTMLButtonElement;
+  private readonly chooseLabel: string;
 
-  constructor(text: { title?: string; choose?: string; status?: string } = {}) {
+  constructor(text: { title?: string; choose?: string; status?: string; many?: boolean } = {}) {
+    this.many = text.many === true;
+    this.chooseLabel = text.choose ?? "Add this folder";
+    this.chooseBtn = h("button", { type: "button", class: "btn btn-primary picker-choose", onclick: () => void this.choose() }, this.chooseLabel) as HTMLButtonElement;
     this.pathInput = h("input", {
       class: "text-input",
       spellcheck: "false",
@@ -55,7 +64,7 @@ export class FolderPicker {
         h("span", { class: "dialog-status" }, text.status ?? "Shown in the tree on this computer only; never synced."),
         h("span", { class: "spacer" }),
         h("button", { type: "button", class: "btn", onclick: () => this.finish(null) }, "Cancel"),
-        h("button", { type: "button", class: "btn btn-primary picker-choose", onclick: () => void this.choose() }, text.choose ?? "Add this folder"),
+        this.chooseBtn,
       ),
     );
     this.el = h("div", { class: "dialog-backdrop", hidden: true, onmousedown: (e: MouseEvent) => e.target === this.el && this.finish(null) }, panel);
@@ -70,9 +79,16 @@ export class FolderPicker {
   }
 
   /** Show the chooser; resolves with the chosen folder, or null. */
-  pick(start?: string): Promise<string | null> {
+  async pick(start?: string): Promise<string | null> {
+    return (await this.pickMany(start))?.[0] ?? null;
+  }
+
+  /** Show the chooser; resolves with the chosen folders (the ticked ones, else the one shown), or null. */
+  pickMany(start?: string): Promise<string[] | null> {
     // Opened again: nothing from last time shows while the first listing loads.
     this.current = null;
+    this.ticked.clear();
+    this.updateChoose();
     this.pathInput.value = "";
     this.list.replaceChildren();
     this.placesEl.replaceChildren();
@@ -83,15 +99,25 @@ export class FolderPicker {
   }
 
   private finish(path: string | null): void {
+    this.finishMany(path === null ? null : [path]);
+  }
+
+  private finishMany(paths: string[] | null): void {
     if (this.el.hidden) return;
     this.el.hidden = true;
     const r = this.resolve;
     this.resolve = null;
-    r?.(path);
+    r?.(paths);
   }
 
-  /** "Add this folder": the folder shown, or the one typed in the box if it was changed. */
+  private updateChoose(): void {
+    const n = this.ticked.size;
+    this.chooseBtn.textContent = n ? `Add ${n} folder${n === 1 ? "" : "s"}` : this.chooseLabel;
+  }
+
+  /** "Add this folder": the ticked folders, else the folder shown, or the one typed in the box if it was changed. */
   private async choose(): Promise<void> {
+    if (this.ticked.size) return this.finishMany([...this.ticked]);
     const typed = this.pathInput.value.trim();
     if (!this.current || (typed && typed !== this.current.path)) {
       if (!(await this.go(typed))) return;
@@ -124,16 +150,29 @@ export class FolderPicker {
     this.placesEl.replaceChildren(...c.places.map((p) => h("button", { type: "button", class: "chip", onclick: () => void this.go(p.path) }, p.name)));
     const sep = c.path.includes("\\") ? "\\" : "/";
     const join = (name: string) => (c.path.endsWith(sep) ? c.path + name : c.path + sep + name);
-    this.list.replaceChildren(
-      ...c.dirs.map((d) =>
-        h(
-          "button",
-          { type: "button", class: "picker-row", role: "option", "data-name": d, ondblclick: () => this.finish(join(d)), onclick: () => void this.go(join(d)) },
-          h("span", { class: "picker-icon", html: icons.folder }),
-          d,
-        ),
-      ),
-    );
+    const row = (d: string) =>
+      h(
+        "button",
+        { type: "button", class: "picker-row", role: "option", "data-name": d, ondblclick: () => this.finish(join(d)), onclick: () => void this.go(join(d)) },
+        h("span", { class: "picker-icon", html: icons.folder }),
+        d,
+      );
+    const tickable = (d: string) => {
+      const full = join(d);
+      const box = h("input", {
+        type: "checkbox",
+        class: "check picker-tick",
+        "aria-label": `Choose ${d}`,
+        onchange: () => {
+          if (box.checked) this.ticked.add(full);
+          else this.ticked.delete(full);
+          this.updateChoose();
+        },
+      }) as HTMLInputElement;
+      box.checked = this.ticked.has(full);
+      return h("div", { class: "picker-tick-row" }, box, row(d));
+    };
+    this.list.replaceChildren(...c.dirs.map((d) => (this.many ? tickable(d) : row(d))));
     if (!c.dirs.length) this.list.append(h("p", { class: "list-empty" }, "No folders inside this one."));
     this.list.scrollTop = 0;
   }

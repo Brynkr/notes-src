@@ -9,7 +9,7 @@
 import type { MusicLibraryDto, MusicTrackDto } from "../../shared/types.ts";
 import type { Appearance } from "../appearance/prefs.ts";
 import { api } from "../api.ts";
-import { hasNativeFolderPicker, pickFolderNatively } from "../native.ts";
+import { hasNativeFolderPicker, pickFolderNatively, pickFoldersNatively } from "../native.ts";
 import { h, icons, toast } from "./dom.ts";
 
 const STORE = "notes-app:music:v1";
@@ -326,11 +326,11 @@ export class Player {
     if (v > 0) this.audio.muted = false;
   }
 
-  /** Volume up or down by `by` (0.05 = 5%), from 0 when muted; the new volume in percent. */
+  /** Volume up or down by `by` (0.025 = 2.5%), from 0 when muted; the new volume in percent (to half a percent). */
   nudgeVolume(by: number): number {
     const from = this.audio.muted ? 0 : this.audio.volume;
-    this.setVolume(Math.round((from + by) * 100) / 100);
-    return Math.round((this.audio.muted ? 0 : this.audio.volume) * 100);
+    this.setVolume(Math.round((from + by) * 200) / 200);
+    return Math.round((this.audio.muted ? 0 : this.audio.volume) * 200) / 2;
   }
 
   toggleMute(): void {
@@ -606,11 +606,11 @@ export class NowPlaying {
     }
     // Volume in every layout: a mute button and a slider (the mouse wheel over either turns it up or down).
     mute = this.btn("mute", "Mute", ICONS.volume, () => p.toggleMute());
-    volume = h("input", { type: "range", class: "np-volume", min: "0", max: "100", step: "1", "aria-label": "Volume", title: "Volume" }) as HTMLInputElement;
+    volume = h("input", { type: "range", class: "np-volume", min: "0", max: "100", step: "0.5", "aria-label": "Volume", title: "Volume" }) as HTMLInputElement;
     volume.addEventListener("input", () => p.setVolume(Number(volume!.value) / 100));
     const wheel = (e: WheelEvent) => {
       e.preventDefault();
-      p.nudgeVolume(e.deltaY < 0 ? 0.05 : -0.05);
+      p.nudgeVolume(e.deltaY < 0 ? 0.025 : -0.025);
     };
     volume.addEventListener("wheel", wheel, { passive: false });
     mute.addEventListener("wheel", wheel, { passive: false });
@@ -696,7 +696,7 @@ export class NowPlaying {
       });
     }
     if (r.volume && document.activeElement !== r.volume) {
-      const v = String(Math.round((p.audio.muted ? 0 : p.audio.volume) * 100));
+      const v = String(Math.round((p.audio.muted ? 0 : p.audio.volume) * 200) / 2);
       set("volume", v, () => (r.volume!.value = v));
     }
     set("hidden", p.hidden, () => this.onHidden(p.hidden));
@@ -903,19 +903,22 @@ export class LibraryView {
   }
 
   /**
-   * "change": play only the chosen folder; "add": add it to the folders already in the library;
+   * "change": play only the chosen folder; "add": add the chosen ones (several at once) to the folders already in the library;
    * "find": where `missing` (a folder that isn't there any more) went, in its place in the list.
    */
   private async chooseFolder(how: "change" | "add" | "find", missing?: string): Promise<void> {
-    let picked: string | null;
-    if (hasNativeFolderPicker()) picked = await pickFolderNatively();
-    else {
+    let picked: string | null = null;
+    let pickedMany: string[] | null = null;
+    if (hasNativeFolderPicker()) {
+      if (how === "add") pickedMany = await pickFoldersNatively();
+      else picked = await pickFolderNatively();
+    } else {
       let chooser = this.choosers.get(how);
       if (!chooser) {
         const { FolderPicker } = await import("./folderpicker.ts");
         chooser =
           how === "add"
-            ? new FolderPicker({ title: "Add a music folder", choose: "Add this folder", status: "Its songs join the library. Notes plays them on this computer only." })
+            ? new FolderPicker({ title: "Add music folders", choose: "Add this folder", status: "Tick several to add them all. Their songs join the library; Notes plays them on this computer only.", many: true })
             : how === "find"
               ? new FolderPicker({ title: "Where is this music folder now?", choose: "Use this folder", status: "Choose where the folder went. Its songs come back to the library." })
               : new FolderPicker({ title: "Choose your music folder", choose: "Use this folder", status: "Notes plays music from here, on this computer only." });
@@ -924,21 +927,31 @@ export class LibraryView {
       }
       // Start at the last folder that's still there (a missing one can't be opened).
       const there = this.lib.folders.filter((f) => !this.lib.missing.includes(f));
-      picked = await chooser.pick(there[there.length - 1] || undefined);
+      const start = there[there.length - 1] || undefined;
+      if (how === "add") pickedMany = await chooser.pickMany(start);
+      else picked = await chooser.pick(start);
+    }
+    const folders = this.lib.folders;
+    if (how === "add") {
+      if (!pickedMany?.length) return;
+      // Each new one once; ones already in the library are skipped (and said so when that's all of them).
+      const fresh: string[] = [];
+      for (const f of pickedMany) if (!folders.some((o) => samePath(o, f)) && !fresh.some((o) => samePath(o, f))) fresh.push(f);
+      if (!fresh.length) {
+        toast(pickedMany.length > 1 ? "Those folders are already in the library." : "That folder is already in the library.", "info", [], 2500);
+        return;
+      }
+      await this.saveFolders([...folders, ...fresh]);
+      return;
     }
     if (!picked) return;
-    const folders = this.lib.folders;
     if (how === "find" && missing !== undefined) {
       // Already listed elsewhere: just drop the missing one.
       const dup = folders.some((f) => f !== missing && samePath(f, picked));
       await this.saveFolders(dup ? folders.filter((f) => f !== missing) : folders.map((f) => (f === missing ? picked : f)));
       return;
     }
-    if (how === "add" && folders.some((f) => samePath(f, picked))) {
-      toast("That folder is already in the library.", "info", [], 2500);
-      return;
-    }
-    await this.saveFolders(how === "add" ? [...folders, picked] : [picked]);
+    await this.saveFolders([picked]);
   }
 
   private async removeFolder(folder: string): Promise<void> {

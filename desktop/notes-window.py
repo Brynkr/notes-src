@@ -101,7 +101,7 @@ class NotesWindow(Gtk.Application):
             context.set_spell_checking_languages(list(dict.fromkeys(languages)))
             context.set_spell_checking_enabled(True)
 
-        # The page asks for native things by name (IDE -> Add folder): "pickFolder:<id>".
+        # The page asks for native things by name: "pickFolder:<id>" / "pickFolders:<id>" (on_message).
         content = WebKit2.UserContentManager()
         content.register_script_message_handler("notes")
         content.connect("script-message-received::notes", self.on_message)
@@ -172,12 +172,19 @@ class NotesWindow(Gtk.Application):
             message = value.to_string() if value.is_string() else ""
         except (AttributeError, GLib.Error):
             return
-        if not message.startswith("pickFolder:") or origin(self.view.get_uri() or "") != origin(self.url):
+        # "pickFolder:<id>" (IDE -> Add folder) answers with one path, "pickFolders:<id>" (Music -> Add folder) with a list.
+        many = message.startswith("pickFolders:")
+        if not (many or message.startswith("pickFolder:")) or origin(self.view.get_uri() or "") != origin(self.url):
             return
-        request = "".join(ch for ch in message[len("pickFolder:"):] if ch.isalnum())[:32]
-        dialog = Gtk.FileChooserNative.new("Choose a project folder to show in Notes", self.window, Gtk.FileChooserAction.SELECT_FOLDER, "Add folder", "Cancel")
+        request = "".join(ch for ch in message.split(":", 1)[1] if ch.isalnum())[:32]
+        title = "Add music folders (Ctrl+click to choose several)" if many else "Choose a project folder to show in Notes"
+        dialog = Gtk.FileChooserNative.new(title, self.window, Gtk.FileChooserAction.SELECT_FOLDER, "Add folders" if many else "Add folder", "Cancel")
         dialog.set_create_folders(True)
-        picked = dialog.get_filename() if dialog.run() == Gtk.ResponseType.ACCEPT else None
+        dialog.set_select_multiple(many)
+        if dialog.run() == Gtk.ResponseType.ACCEPT:
+            picked = list(dialog.get_filenames()) if many else dialog.get_filename()
+        else:
+            picked = None
         dialog.destroy()
         script = f"window.__notesNative && window.__notesNative.reply({json.dumps(request)}, {json.dumps(picked)})"
         if hasattr(self.view, "evaluate_javascript"):

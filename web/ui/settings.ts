@@ -83,8 +83,6 @@ function remoteTester(urlInput: HTMLInputElement): { button: HTMLButtonElement; 
 export interface DeviceOptions {
   performance(): boolean;
   setPerformance(on: boolean): void;
-  smoothScroll(): boolean;
-  setSmoothScroll(on: boolean): void;
   jamaPreview(): boolean;
   setJamaPreview(on: boolean): void;
   openDiagnostics(): void;
@@ -213,16 +211,6 @@ export class SettingsDialog {
           " Performance mode",
         ),
         h("p", { class: "field-hint" }, "Keeps typing as light as possible: no image previews, code-block colours in notes, Jama links, matching-word or current-line highlights, spell check, minimap, animations or shadows. Applies at once. Also the ⚡ button in the top bar."),
-        h("label", { class: "check-row" },
-          h("input", {
-            type: "checkbox",
-            class: "check smooth-toggle",
-            checked: this.device.smoothScroll(),
-            onchange: (e: Event) => this.device.setSmoothScroll((e.target as HTMLInputElement).checked),
-          }),
-          " Smooth scrolling",
-        ),
-        h("p", { class: "field-hint" }, "Off: each turn of the mouse wheel moves the text at once, with no glide."),
         h("button", { type: "button", class: "btn btn-small", onclick: () => this.device.openDiagnostics() }, "Diagnostics…"),
       ),
       h("section", {}, h("h3", {}, "Keyboard"),

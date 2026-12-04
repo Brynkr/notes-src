@@ -204,7 +204,7 @@ export const editorCommands: KeyCommand[] = [
   ed("selectAll", "Select all", "Selection and cursors", ["Mod-a"], selectAll),
   ed("softUndo", "Undo last selection change", "Selection and cursors", ["Mod-u"], undoSelection),
   ed("softRedo", "Redo selection change", "Selection and cursors", ["Mod-Shift-u"], redoSelection),
-  ed("matchingBracket", "Go to matching bracket", "Selection and cursors", ["Mod-m"], cursorMatchingBracket, { mac: ["Ctrl-m"] }),
+  ed("matchingBracket", "Go to matching bracket", "Selection and cursors", ["Mod-Shift-\\"], cursorMatchingBracket), // Ctrl+M is the music library (main.ts)
 
   // Lines
   ed("duplicate", "Duplicate line or selection", "Lines", ["Mod-Shift-d"], duplicate),

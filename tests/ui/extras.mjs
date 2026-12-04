@@ -369,7 +369,7 @@ try {
     await page.waitForSelector(".pane.active .cm-image img");
   });
 
-  await step("Settings → Smooth scrolling off: a wheel step scrolls at once", async () => {
+  await step("Appearance → Smooth scrolling off: a wheel step scrolls at once", async () => {
     await page.click(`.note-item[data-path="${LONG}"]`);
     await waitFor(async () => (await page.$eval(".pane.active .pane-title", (e) => e.textContent)) === "Long", "long note open");
     const box = await (await page.$(".pane.active .cm-scroller")).boundingBox();
@@ -383,8 +383,10 @@ try {
     await page.mouse.wheel({ deltaY: 120 });
     await sleep(200);
     assert.deepEqual(await page.evaluate(() => window.__wheelCancelled), [false], "smooth (browser) scrolling by default");
-    await combo(["Control"], "Comma");
+    // In Appearance (it was in Settings), under Layout.
+    await page.click(".appearance-btn");
     await page.waitForSelector(".smooth-toggle");
+    assert.equal(await page.$eval(".smooth-toggle", (e) => e.closest(".ap-section")?.getAttribute("aria-label")), "Layout", "in Appearance → Layout");
     assert.equal(await page.$eval(".smooth-toggle", (e) => e.checked), true, "on by default");
     await page.click(".smooth-toggle");
     await page.keyboard.press("Escape");
@@ -402,7 +404,7 @@ try {
     await page.keyboard.up("Control");
     assert.deepEqual(await page.evaluate(() => window.__wheelCancelled), [true, false]);
     // Back on: the browser scrolls again.
-    await combo(["Control"], "Comma");
+    await page.click(".appearance-btn");
     await page.waitForSelector(".smooth-toggle");
     await page.click(".smooth-toggle");
     await page.keyboard.press("Escape");
@@ -544,7 +546,7 @@ try {
     // Add folder: a second folder's songs join the library; its × takes them out again.
     await page.click(".music-add-folder");
     const picker = await page.waitForSelector(".dialog-backdrop:not([hidden]) .picker-dialog");
-    assert.match(await picker.$eval("h2", (e) => e.textContent), /Add a music folder/);
+    assert.match(await picker.$eval("h2", (e) => e.textContent), /Add music folders/);
     const input = await picker.$(".picker-bar .text-input");
     await waitFor(() => input.evaluate((e) => e.value !== ""), "the picker starts at the music folder");
     await input.evaluate((e) => (e.value = ""));
@@ -587,6 +589,7 @@ try {
     await page.click(".music-add-folder");
     const picker2 = await page.waitForSelector(".dialog-backdrop:not([hidden]) .picker-dialog");
     const input2 = await picker2.$(".picker-bar .text-input");
+    await waitFor(() => input2.evaluate((e) => e.value !== ""), "the picker's first listing");
     await input2.evaluate((e) => (e.value = ""));
     await input2.type(MUSIC2);
     await input2.press("Enter");
@@ -599,6 +602,7 @@ try {
     const finder = await page.waitForSelector(".dialog-backdrop:not([hidden]) .picker-dialog");
     assert.match(await finder.$eval("h2", (e) => e.textContent), /Where is this music folder now/);
     const input3 = await finder.$(".picker-bar .text-input");
+    await waitFor(() => input3.evaluate((e) => e.value !== ""), "the picker's first listing");
     await input3.evaluate((e) => (e.value = ""));
     await input3.type(MOVED);
     await input3.press("Enter");
@@ -609,11 +613,39 @@ try {
     assert.equal((await putFolders([MUSIC]))[0], 200);
     await waitFor(async () => (await page.$$eval(".music-folder-chip", (els) => els.length)) === 0 && (await page.$eval(".music-count", (e) => e.textContent)).includes("3 songs"), "back to one folder");
 
+    // Several folders at once: tick them in the picker.
+    await page.click(".music-add-folder");
+    const multi = await page.waitForSelector(".dialog-backdrop:not([hidden]) .picker-dialog");
+    const input4 = await multi.$(".picker-bar .text-input");
+    await waitFor(() => input4.evaluate((e) => e.value !== ""), "the picker's first listing");
+    await input4.evaluate((e) => (e.value = ""));
+    await input4.type(root);
+    await input4.press("Enter");
+    await multi.waitForSelector('.picker-tick-row:has([data-name="music2"]) .picker-tick');
+    await multi.$eval('.picker-tick-row:has([data-name="music2"]) .picker-tick', (e) => e.click());
+    await multi.$eval('.picker-tick-row:has([data-name="moved"]) .picker-tick', (e) => e.click());
+    assert.equal(await multi.$eval(".picker-choose", (e) => e.textContent), "Add 2 folders");
+    await multi.$eval(".picker-choose", (e) => e.click());
+    await waitFor(async () => (await page.$$eval(".music-folder-chip", (els) => els.length)) === 3 && (await page.$eval(".music-count", (e) => e.textContent)).includes("5 songs"), "both ticked folders added");
+    assert.deepEqual((await page.evaluate(() => fetch("/api/settings").then((r) => r.json()))).musicFolders, [MUSIC, MUSIC2, path.dirname(MOVED)], "saved in one go");
+    assert.equal((await putFolders([MUSIC]))[0], 200);
+    await waitFor(async () => (await page.$$eval(".music-folder-chip", (els) => els.length)) === 0, "back to one folder again");
+
     // Picking a note in the sidebar closes the library and shows the note.
     const tasks = "Home/20261128-100000-tasks.md";
     await page.click(`.note-item[data-path="${tasks}"]`);
     await page.waitForSelector(".music-view[hidden]");
     await waitFor(() => page.$eval(".pane.active .pane-title", (e, p) => e.title === p, tasks).catch(() => false), "the note opens");
+
+    // Ctrl+M opens the library from a note (it was Go to matching bracket there), and leaves it open when it already is.
+    await page.click(".pane.active .cm-content");
+    await combo(["Control"], "KeyM");
+    await page.waitForSelector(".music-view:not([hidden])");
+    await combo(["Control"], "KeyM");
+    await sleep(200);
+    assert.equal(await page.$eval(".music-view", (e) => e.hidden), false, "Ctrl+M again keeps it open");
+    await page.click('.music-view [aria-label="Close the music library"]');
+    await page.waitForSelector(".music-view[hidden]");
 
     // Keys: F8 play/pause, F9 next, F7 previous, Ctrl+F9/Ctrl+F7 volume; in a note too
     // (F9 is also Sort lines there, which it stays while the player is off).
@@ -634,8 +666,8 @@ try {
     await page.keyboard.down("Control");
     await page.keyboard.press("F7");
     await page.keyboard.up("Control");
-    await waitFor(async () => (await vol()) === v0 - 5, "Ctrl+F7: quieter");
-    assert.match(await page.$eval(".key-hint", (e) => e.textContent), /Volume \d+%/);
+    await waitFor(async () => (await vol()) === v0 - 2.5, "Ctrl+F7: quieter, by 2.5%");
+    assert.match(await page.$eval(".key-hint", (e) => e.textContent), /Volume \d+(\.5)?%/);
     await page.keyboard.down("Control");
     await page.keyboard.press("F9");
     await page.keyboard.up("Control");

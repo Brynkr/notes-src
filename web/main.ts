@@ -590,8 +590,6 @@ const makeSettings = (SettingsDialog: typeof import("./ui/settings.ts").Settings
   device: {
     performance: () => appearance.value.performance,
     setPerformance: (on) => appearance.set({ performance: on }),
-    smoothScroll: () => appearance.value.smoothScroll,
-    setSmoothScroll: (on) => appearance.set({ smoothScroll: on }),
     jamaPreview: () => appearance.value.jamaPreview,
     setJamaPreview: (on) => appearance.set({ jamaPreview: on }),
     openDiagnostics: () => void openDiagnostics(),
@@ -720,6 +718,13 @@ function loadMusic(): Promise<import("./ui/music.ts").MusicAddon> {
 }
 async function toggleMusic(): Promise<void> {
   if (musicOn()) (await loadMusic()).toggleView();
+}
+/** Ctrl+M: the music library, whatever is showing; the add-on is switched on first if it's off. */
+function openMusic(): boolean {
+  if (!musicAvailable) return false;
+  if (!appearance.value.music) appearance.set({ music: true }); // applyMusic() runs and loads it
+  void loadMusic().then((m) => m.view.open());
+  return true;
 }
 /** The add-on was switched on or off (or the server says it can't be used here). */
 function applyMusic(): void {
@@ -982,13 +987,14 @@ registerCommands([
   }),
   app("diagnostics", "Diagnostics", [], () => void openDiagnostics()),
   app("music", "Show or hide the music library", [], () => (musicOn() ? void toggleMusic() : false)),
+  { ...app("musicOpen", "Music: open the library", ["Ctrl-m"], openMusic), beforeEditor: true },
   // Music keys work everywhere but the terminal, editors included (F9 is also Sort lines there,
   // which it still is while the player is off).
   { ...app("musicPlay", "Music: play or pause", ["F8"], () => (musicAddon ? musicAddon.player.toggle() : false)), beforeEditor: true },
   { ...app("musicNext", "Music: next song", ["F9"], () => (musicAddon ? musicAddon.player.next() : false)), beforeEditor: true },
   { ...app("musicPrev", "Music: previous song", ["F7"], () => (musicAddon ? musicAddon.player.prev() : false)), beforeEditor: true },
-  { ...app("musicVolumeDown", "Music: volume down", ["Ctrl-F7"], () => musicVolume(-0.05)), beforeEditor: true },
-  { ...app("musicVolumeUp", "Music: volume up", ["Ctrl-F9"], () => musicVolume(0.05)), beforeEditor: true },
+  { ...app("musicVolumeDown", "Music: volume down", ["Ctrl-F7"], () => musicVolume(-0.025)), beforeEditor: true },
+  { ...app("musicVolumeUp", "Music: volume up", ["Ctrl-F9"], () => musicVolume(0.025)), beforeEditor: true },
   { ...app("terminal", "Show or hide the terminal", ["Ctrl-`"], () => (terminalAvailable ? void toggleTerminal() : false), ["Ctrl-`"]), inTerminal: true },
   app("zoomIn", "Zoom in (note text)", ["Mod-=", "Mod-+", "Mod-Shift-="], () => appearance.zoomBy(0.1)),
   app("zoomOut", "Zoom out (note text)", ["Mod--"], () => appearance.zoomBy(-0.1)),

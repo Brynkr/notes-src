@@ -300,6 +300,8 @@ export class AppearancePanel {
           { value: "system", label: "System" },
           { value: "thin", label: "Thin" },
         ], (v) => this.store.set({ scrollbars: v })),
+        this.switchRow("Smooth scrolling", a.smoothScroll, (v) => this.store.set({ smoothScroll: v }), "smooth-toggle"),
+        h("p", { class: "ap-hint" }, "Off: each turn of the mouse wheel moves the text at once, with no glide."),
         this.switchRow("Dates under note titles", a.noteDates, (v) => this.store.set({ noteDates: v })),
       ),
       this.section(
@@ -500,8 +502,8 @@ export class AppearancePanel {
     return h("label", { class: "ap-row" }, h("span", { class: "ap-label" }, label), input);
   }
 
-  private switchRow(label: string, on: boolean, set: (v: boolean) => void): HTMLElement {
-    const box = h("input", { type: "checkbox", class: "check", onchange: () => set(box.checked) }) as HTMLInputElement;
+  private switchRow(label: string, on: boolean, set: (v: boolean) => void, cls = ""): HTMLElement {
+    const box = h("input", { type: "checkbox", class: cls ? `check ${cls}` : "check", onchange: () => set(box.checked) }) as HTMLInputElement;
     box.checked = on;
     return h("label", { class: "ap-toggle" }, box, label);
   }

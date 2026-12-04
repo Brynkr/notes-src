@@ -201,20 +201,29 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
     }
 
     /// Messages from the page: "pickFolder:<id>" shows the folder chooser and
-    /// answers through window.__notesNative.reply(id, path or null).
+    /// answers through window.__notesNative.reply(id, path or null);
+    /// "pickFolders:<id>" lets several be chosen and answers with a list of paths (or null).
     func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage) {
-        guard let body = message.body as? String, body.hasPrefix("pickFolder:"),
+        guard let body = message.body as? String, body.hasPrefix("pickFolder:") || body.hasPrefix("pickFolders:"),
               let url = message.frameInfo.request.url, isApp(url) else { return }
-        let id = String(body.dropFirst("pickFolder:".count)).filter { $0.isLetter || $0.isNumber }
+        let many = body.hasPrefix("pickFolders:")
+        let id = String(body.drop(while: { $0 != ":" }).dropFirst()).filter { $0.isLetter || $0.isNumber }
         let panel = NSOpenPanel()
         panel.canChooseDirectories = true
         panel.canChooseFiles = false
         panel.canCreateDirectories = true
-        panel.allowsMultipleSelection = false
-        panel.prompt = "Add folder"
+        panel.allowsMultipleSelection = many
+        panel.prompt = many ? "Add folders" : "Add folder"
         panel.beginSheetModal(for: window) { response in
-            let path = response == .OK ? panel.url?.path : nil
-            let value = path.flatMap { try? String(data: JSONSerialization.data(withJSONObject: [$0]), encoding: .utf8) }.map { String($0.dropFirst().dropLast()) } ?? "null"
+            var value = "null"
+            if response == .OK {
+                if many {
+                    let paths = panel.urls.map { $0.path }
+                    value = (try? JSONSerialization.data(withJSONObject: paths)).flatMap { String(data: $0, encoding: .utf8) } ?? "null"
+                } else if let path = panel.url?.path {
+                    value = (try? JSONSerialization.data(withJSONObject: [path])).flatMap { String(data: $0, encoding: .utf8) }.map { String($0.dropFirst().dropLast()) } ?? "null"
+                }
+            }
             self.web.evaluateJavaScript("window.__notesNative && window.__notesNative.reply(\"\(id)\", \(value))", completionHandler: nil)
         }
     }
