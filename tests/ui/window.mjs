@@ -61,6 +61,19 @@ async function page() {
   return { browser, page: found };
 }
 const closeWindow = (child) => execFileSync("powershell", ["-NoProfile", "-Command", `[void](Get-Process -Id ${child.pid}).CloseMainWindow()`]);
+// A hash of the window's own icon (WM_GETICON, ICON_BIG), to see it change.
+const windowIcon = (child) =>
+  execFileSync("powershell", [
+    "-NoProfile",
+    "-Command",
+    `Add-Type -AssemblyName System.Drawing
+Add-Type -TypeDefinition 'using System; using System.Runtime.InteropServices; public static class W { [DllImport("user32.dll")] public static extern IntPtr SendMessage(IntPtr h, int m, IntPtr w, IntPtr l); }'
+$h = [W]::SendMessage((Get-Process -Id ${child.pid}).MainWindowHandle, 0x7F, [IntPtr]1, [IntPtr]0)
+if ($h -eq [IntPtr]::Zero) { 'none'; exit }
+$ms = New-Object IO.MemoryStream
+[System.Drawing.Icon]::FromHandle($h).ToBitmap().Save($ms, [System.Drawing.Imaging.ImageFormat]::Png)
+[Convert]::ToBase64String([Security.Cryptography.MD5]::Create().ComputeHash($ms.ToArray()))`,
+  ], { encoding: "utf8" }).trim();
 const allNotes = () => fs.readdirSync(path.join(notes, "Home")).map((f) => fs.readFileSync(path.join(notes, "Home", f), "utf8")).join("\n");
 
 let child;
@@ -73,6 +86,13 @@ try {
   const second = start();
   check((await Promise.race([second.done, sleep(20_000).then(() => "running")])) === 0, "a second launch hands over to the open window");
 
+  // Appearance → App icon: the window's icon follows.
+  const kereru = windowIcon(child);
+  await w.page.click(".appearance-btn");
+  await w.page.click('.ap-icon-choice[data-icon="fantail"]');
+  const fantail = await waitFor(() => (windowIcon(child) !== kereru ? windowIcon(child) : null), 10_000);
+  check(fantail && fantail !== "none", "choosing the fantail icon changes the window's icon");
+  await w.page.keyboard.press("Escape");
   await w.page.keyboard.down("Control");
   await w.page.keyboard.press("n");
   await w.page.keyboard.up("Control");
@@ -97,6 +117,7 @@ try {
   child = start();
   w = await page();
   check((await w.page.evaluate(() => localStorage.getItem("window-test"))) === "kept", "the window's settings survive a restart");
+  check(await waitFor(() => windowIcon(child) === fantail, 10_000), "the chosen icon comes back after a restart");
   w.browser.disconnect();
   closeWindow(child);
   await child.done;

@@ -13,7 +13,9 @@ import os
 import signal
 import sys
 import time
+import threading
 import traceback
+import urllib.request
 from urllib.parse import urlsplit
 
 try:
@@ -21,11 +23,12 @@ try:
 
     gi.require_version("Gtk", "3.0")
     gi.require_version("Gdk", "3.0")
+    gi.require_version("GdkPixbuf", "2.0")
     try:
         gi.require_version("WebKit2", "4.1")
     except ValueError:
         gi.require_version("WebKit2", "4.0")  # older distributions
-    from gi.repository import Gdk, Gio, GLib, Gtk, WebKit2
+    from gi.repository import Gdk, GdkPixbuf, Gio, GLib, Gtk, WebKit2
 except (ImportError, ValueError) as err:
     print(f"notes-window: {err}", file=sys.stderr)
     sys.exit(3)
@@ -172,9 +175,17 @@ class NotesWindow(Gtk.Application):
             message = value.to_string() if value.is_string() else ""
         except (AttributeError, GLib.Error):
             return
+        if origin(self.view.get_uri() or "") != origin(self.url):
+            return
+        # "setIcon:<name>" (Appearance -> App icon): the window's icon from the server's /icons/<name>-256.png.
+        if message.startswith("setIcon:"):
+            name = message[len("setIcon:"):]
+            if name.isalpha() and name.isascii() and len(name) <= 20:
+                self.set_app_icon(name)
+            return
         # "pickFolder:<id>" (IDE -> Add folder) answers with one path, "pickFolders:<id>" (Music -> Add folder) with a list.
         many = message.startswith("pickFolders:")
-        if not (many or message.startswith("pickFolder:")) or origin(self.view.get_uri() or "") != origin(self.url):
+        if not (many or message.startswith("pickFolder:")):
             return
         request = "".join(ch for ch in message.split(":", 1)[1] if ch.isalnum())[:32]
         title = "Add music folders (Ctrl+click to choose several)" if many else "Choose a project folder to show in Notes"
@@ -191,6 +202,30 @@ class NotesWindow(Gtk.Application):
             self.view.evaluate_javascript(script, -1, None, None, None, None, None)
         else:
             self.view.run_javascript(script, None, None, None)
+
+    def set_app_icon(self, name):
+        scheme, host = origin(self.url)
+        url = f"{scheme}://{host}/icons/{name}-256.png"
+
+        def fetch():
+            try:
+                with urllib.request.urlopen(url, timeout=5) as res:
+                    data = res.read()
+            except OSError:
+                return  # keep the icon it has
+            GLib.idle_add(apply, data)
+
+        def apply(data):
+            try:
+                loader = GdkPixbuf.PixbufLoader()
+                loader.write(data)
+                loader.close()
+                self.window.set_icon(loader.get_pixbuf())
+            except GLib.Error:
+                pass
+            return False
+
+        threading.Thread(target=fetch, daemon=True).start()
 
     # --- keys and closing --------------------------------------------------------
 

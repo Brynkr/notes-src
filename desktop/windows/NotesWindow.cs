@@ -276,13 +276,20 @@ namespace NotesApp
             };
             core.WindowCloseRequested += delegate { Close(); };
             // The page asks for native things by name: "pickFolder:<id>" (IDE -> Add folder) answers
-            // with one path; "pickFolders:<id>" (Music -> Add folder) with a list of them.
+            // with one path; "pickFolders:<id>" (Music -> Add folder) with a list of them;
+            // "setIcon:<name>" (Appearance -> App icon) takes the server's /icons/<name>.ico, no answer.
             core.WebMessageReceived += delegate(object s, CoreWebView2WebMessageReceivedEventArgs e)
             {
                 if (!SameOrigin(e.Source)) return;
                 string message;
                 try { message = e.TryGetWebMessageAsString(); }
                 catch (ArgumentException) { return; }
+                Match icon = Regex.Match(message ?? "", "^setIcon:([a-z]{1,20})$");
+                if (icon.Success)
+                {
+                    SetAppIcon(icon.Groups[1].Value);
+                    return;
+                }
                 Match m = Regex.Match(message ?? "", "^pickFolder(s?):([A-Za-z0-9]{1,32})$");
                 if (!m.Success) return;
                 string id = m.Groups[2].Value;
@@ -325,6 +332,22 @@ namespace NotesApp
                 view.Visible = true;
                 view.Focus();
             };
+        }
+
+        /// The window's (and its taskbar button's) icon, from the server; a failure keeps the one it has.
+        async void SetAppIcon(string name)
+        {
+            try
+            {
+                byte[] bytes;
+                using (System.Net.WebClient web = new System.Net.WebClient())
+                    bytes = await web.DownloadDataTaskAsync(new Uri(url, "/icons/" + name + ".ico"));
+                Icon = new Icon(new MemoryStream(bytes));
+            }
+            catch (Exception)
+            {
+                /* keep the icon it has */
+            }
         }
 
         string PickFolder()

@@ -2,7 +2,7 @@
 // pop-out panel: themes first, then fonts, text, layout and editor options.
 // Every change applies immediately and is remembered on this device.
 
-import { cleanFontName, CURSORS, DEFAULTS, FONTS, LOOK_KEYS, PLAIN_LOOK, HOVERS, type HoverLevel, type Appearance, type CursorStyle, type AppearanceStore, type EditorFont } from "../appearance/prefs.ts";
+import { APP_ICON_NAMES, APP_ICONS, cleanFontName, CURSORS, DEFAULTS, FONTS, LOOK_KEYS, PLAIN_LOOK, HOVERS, type HoverLevel, type Appearance, type CursorStyle, type AppearanceStore, type EditorFont } from "../appearance/prefs.ts";
 import { SYNTAX_PALETTES, syntaxColors, SYSTEM_THEME, THEMES, type SyntaxPalette, type Theme } from "../appearance/themes.ts";
 import { h, icons, isMac, modKey } from "./dom.ts";
 
@@ -303,6 +303,22 @@ export class AppearancePanel {
         this.switchRow("Smooth scrolling", a.smoothScroll, (v) => this.store.set({ smoothScroll: v }), "smooth-toggle"),
         h("p", { class: "ap-hint" }, "Off: each turn of the mouse wheel moves the text at once, with no glide."),
         this.switchRow("Dates under note titles", a.noteDates, (v) => this.store.set({ noteDates: v })),
+      ),
+      this.section(
+        "App icon",
+        h(
+          "div",
+          { class: "ap-icons", role: "radiogroup", "aria-label": "App icon" },
+          ...APP_ICONS.map((icon) =>
+            h(
+              "button",
+              { class: "ap-icon-choice", role: "radio", "aria-checked": String(a.appIcon === icon), "aria-pressed": String(a.appIcon === icon), "data-icon": icon, onclick: () => this.store.set({ appIcon: icon }) },
+              h("img", { src: `/icons/${icon}-192.webp`, alt: "", width: "40", height: "40", loading: "lazy" }),
+              APP_ICON_NAMES[icon],
+            ),
+          ),
+        ),
+        h("p", { class: "ap-hint" }, "The tab, the app window and its taskbar button. A shortcut pinned to the taskbar or Start keeps the icon it was made with."),
       ),
       this.section(
         "Look",

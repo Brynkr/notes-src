@@ -203,9 +203,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
     /// Messages from the page: "pickFolder:<id>" shows the folder chooser and
     /// answers through window.__notesNative.reply(id, path or null);
     /// "pickFolders:<id>" lets several be chosen and answers with a list of paths (or null).
+    /// "setIcon:<name>" (Appearance -> App icon) sets the Dock icon from the server's /icons/<name>-256.png.
     func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage) {
-        guard let body = message.body as? String, body.hasPrefix("pickFolder:") || body.hasPrefix("pickFolders:"),
-              let url = message.frameInfo.request.url, isApp(url) else { return }
+        guard let body = message.body as? String, let url = message.frameInfo.request.url, isApp(url) else { return }
+        if body.hasPrefix("setIcon:") {
+            let name = String(body.dropFirst("setIcon:".count))
+            guard !name.isEmpty, name.count <= 20, name.allSatisfy({ $0.isASCII && $0.isLetter }),
+                  let app = appURL, let icon = URL(string: "/icons/\(name)-256.png", relativeTo: app) else { return }
+            URLSession.shared.dataTask(with: icon) { data, _, _ in
+                guard let data = data, let image = NSImage(data: data) else { return } // keep the icon it has
+                DispatchQueue.main.async { NSApp.applicationIconImage = image }
+            }.resume()
+            return
+        }
+        guard body.hasPrefix("pickFolder:") || body.hasPrefix("pickFolders:") else { return }
         let many = body.hasPrefix("pickFolders:")
         let id = String(body.drop(while: { $0 != ":" }).dropFirst()).filter { $0.isLetter || $0.isNumber }
         let panel = NSOpenPanel()

@@ -25,7 +25,8 @@ import { setJamaPreview, setJamaUrl } from "./editor/jama.ts";
 import { Sidebar } from "./ui/sidebar.ts";
 import { ConflictBanner, originalOf, StatusBar } from "./ui/statusbar.ts";
 import { QuickSwitcher } from "./ui/switcher.ts";
-import { AppearanceStore } from "./appearance/prefs.ts";
+import { APP_ICONS, AppearanceStore } from "./appearance/prefs.ts";
+import { setWindowIcon } from "./native.ts";
 import { explainGitProblem } from "../shared/gitproblems.ts";
 import { setMusicAvailable, TopBar } from "./ui/appearance.ts";
 import { setSmoothScrolling } from "./ui/scrolling.ts";
@@ -804,8 +805,17 @@ const scrim = h("div", { class: "scrim", onclick: () => setSidebarOpen(false) })
 const topbar = new TopBar(appearance, { goto: () => switcher.show(), ide });
 topbar.el.prepend(sidebarToggle);
 setSmoothScrolling(appearance.value.smoothScroll);
+/** Appearance → App icon: the tab's icon, and the app window's (taskbar, title bar, dock). */
+function applyAppIcon(icon: string, changed: boolean): void {
+  const link = document.querySelector<HTMLLinkElement>('link[rel="icon"]');
+  if (link) link.href = icon === APP_ICONS[0] ? "/icon-32.png" : `/icons/${icon}-32.png`;
+  // The window starts with the default icon (its own): only another one needs saying at start.
+  if (changed || icon !== APP_ICONS[0]) setWindowIcon(icon);
+}
+if (appearance.value.appIcon !== APP_ICONS[0]) applyAppIcon(appearance.value.appIcon, false);
 appearance.onChange((a, changed) => {
   if (changed.includes("smoothScroll")) setSmoothScrolling(a.smoothScroll);
+  if (changed.includes("appIcon")) applyAppIcon(a.appIcon, true);
   if (changed.includes("jamaPreview")) {
     applyJamaPreview();
     grid.notesChanged();

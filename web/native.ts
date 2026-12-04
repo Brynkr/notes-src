@@ -65,6 +65,11 @@ function ask(kind: "pickFolder" | "pickFolders"): Promise<Picked> {
   });
 }
 
+/** Tell the app window to use this icon (taskbar, title bar, dock); it fetches /icons/<name>.ico or -256.png. No answer. */
+export function setWindowIcon(name: string): void {
+  if (hasNativeFolderPicker()) send(`setIcon:${name}`);
+}
+
 /** The OS folder chooser: the chosen folder's full path, or null if cancelled. */
 export async function pickFolderNatively(): Promise<string | null> {
   const p = await ask("pickFolder");

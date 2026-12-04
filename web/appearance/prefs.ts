@@ -113,6 +113,8 @@ export interface Appearance {
   customMono: string;
   /** Performance mode: drop the heavier extras (see EditorPrefs.performance, [data-perf] in style.css). */
   performance: boolean;
+  /** The app's icon (tab, window, taskbar): one of the bird photos, scripts/icons.mjs. */
+  appIcon: (typeof APP_ICONS)[number];
   /** Smooth (animated) wheel scrolling, the browser's default. Off = each wheel step scrolls at once (web/ui/scrolling.ts). */
   smoothScroll: boolean;
   /** Show a Jama preview card when hovering an ID (once an API client is set up in Settings). */
@@ -132,6 +134,10 @@ export interface Appearance {
 }
 
 /** "Plain look" in Appearance: everything that makes the app look generated, turned down at once. */
+/** The app icons to choose from (web/static/icons/<name>-*); the first is the default, also icon-32.png etc. */
+export const APP_ICONS = ["kereru", "fantail"] as const;
+export const APP_ICON_NAMES: Record<(typeof APP_ICONS)[number], string> = { kereru: "Kererū", fantail: "Pīwakawaka" };
+
 export const PLAIN_LOOK: Partial<Appearance> = {
   accent: "ink",
   buttons: "outline",
@@ -186,6 +192,7 @@ export const DEFAULTS: Appearance = {
   customMono: "",
   performance: false,
   smoothScroll: true,
+  appIcon: "kereru",
   jamaPreview: true,
   accent: "theme",
   buttons: "filled",
@@ -265,6 +272,7 @@ export function validate(raw: unknown): Appearance {
     customMono: cleanFontName(r.customMono),
     performance: typeof r.performance === "boolean" ? r.performance : d.performance,
     smoothScroll: typeof r.smoothScroll === "boolean" ? r.smoothScroll : d.smoothScroll,
+    appIcon: oneOf(r.appIcon, APP_ICONS, d.appIcon),
     jamaPreview: typeof r.jamaPreview === "boolean" ? r.jamaPreview : d.jamaPreview,
     music: typeof r.music === "boolean" ? r.music : d.music,
     musicBar: oneOf(r.musicBar, MUSIC_BARS, d.musicBar),
