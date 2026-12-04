@@ -8,7 +8,7 @@
 // every file of the app, including the parts loaded only on demand (IDE mode,
 // code languages), so they also work offline.
 const CACHE = "notes-app-__BUILD__";
-const SHELL = ["/", "/app.js", "/style.css", "/manifest.webmanifest", "/icon.svg", "/icon-maskable.svg" /* __CHUNKS__ */];
+const SHELL = ["/", "/app.js", "/style.css", "/manifest.webmanifest", "/icon-32.png", "/icon-192.webp" /* __CHUNKS__ */];
 const CACHED_API = ["/api/info", "/api/notes", "/api/note", "/api/status", "/api/backlinks", "/api/file", "/api/order"];
 const NETWORK_TIMEOUT_MS = 4000;
 

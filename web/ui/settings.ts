@@ -435,7 +435,7 @@ export function renderSetup(root: HTMLElement, info: AppInfo, sshKey: string | n
             }
           },
         },
-        h("img", { src: "/icon.svg", alt: "", class: "setup-icon", width: "56", height: "56" }),
+        h("img", { src: "/icon-192.webp", alt: "", class: "setup-icon", width: "56", height: "56" }),
         h("h1", {}, "Set up your notes"),
         h("p", { class: "muted" }, "Notes are plain Markdown files in a folder. Sync keeps that folder the same on all your devices through a private GitHub repository."),
         h(
