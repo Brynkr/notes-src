@@ -1073,10 +1073,13 @@ export function createApp(ctx: AppContext) {
     }
   }
 
-  function serveStatic(req: http.IncomingMessage, res: http.ServerResponse, url: URL): void {
+  async function serveStatic(req: http.IncomingMessage, res: http.ServerResponse, url: URL): Promise<void> {
     if (req.method !== "GET" && req.method !== "HEAD") throw new HttpError(405, "Method not allowed");
     let rel = decodeURIComponent(url.pathname);
     if (rel === "/" || !path.posix.extname(rel)) rel = "/index.html"; // single-page app
+    // A drawn bird in another colour is made from the plain one's file.
+    const recoloured = /^\/icons\/(violet|indigo|green)-hue(\d{1,3})(\.ico|-32\.png|-256\.png)$/.exec(rel);
+    if (recoloured) rel = `/icons/${recoloured[1]}${recoloured[3]}`;
     const abs = path.resolve(ctx.webDir, "." + path.posix.normalize(rel));
     if (!abs.startsWith(path.resolve(ctx.webDir) + path.sep)) throw new HttpError(404, "Not found");
     let data: Buffer;
@@ -1090,6 +1093,10 @@ export function createApp(ctx: AppContext) {
       } catch {
         throw new HttpError(404, "Not found");
       }
+    }
+    if (recoloured) {
+      const { recolourIco, recolourPng } = await import("./iconcolour.ts");
+      data = (recoloured[3] === ".ico" ? recolourIco : recolourPng)(data, Number(recoloured[2]) % 360);
     }
     const etag = `"${createHash("sha1").update(data).digest("base64url")}"`;
     if (req.headers["if-none-match"] === etag) {
@@ -1172,7 +1179,7 @@ export function createApp(ctx: AppContext) {
           if (url.pathname !== "/api/events") timings.record(`${req.method ?? "GET"} ${url.pathname}`, performance.now() - t0);
         }
       }
-      else serveStatic(req, res, url);
+      else await serveStatic(req, res, url);
     } catch (err) {
       if (res.headersSent) {
         res.end();

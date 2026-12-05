@@ -2,7 +2,7 @@
 // pop-out panel: themes first, then fonts, text, layout and editor options.
 // Every change applies immediately and is remembered on this device.
 
-import { PODCAST_BACK, PODCAST_FORWARD, APP_ICON_NAMES, APP_ICONS, cleanFontName, CURSORS, DEFAULTS, FONTS, LOOK_KEYS, PLAIN_LOOK, HOVERS, type HoverLevel, type Appearance, type CursorStyle, type AppearanceStore, type EditorFont } from "../appearance/prefs.ts";
+import { PODCAST_BACK, PODCAST_FORWARD, APP_ICON_NAMES, APP_ICONS, CARTOON_ICONS, ICON_HUE_STEP, iconFile, cleanFontName, CURSORS, DEFAULTS, FONTS, LOOK_KEYS, PLAIN_LOOK, HOVERS, type HoverLevel, type Appearance, type CursorStyle, type AppearanceStore, type EditorFont } from "../appearance/prefs.ts";
 import { SYNTAX_PALETTES, syntaxColors, SYSTEM_THEME, THEMES, type SyntaxPalette, type Theme } from "../appearance/themes.ts";
 import { h, icons, isMac, modKey } from "./dom.ts";
 
@@ -318,11 +318,18 @@ export class AppearancePanel {
             h(
               "button",
               { class: "ap-icon-choice", role: "radio", "aria-checked": String(a.appIcon === icon), "aria-pressed": String(a.appIcon === icon), "data-icon": icon, onclick: () => this.store.set({ appIcon: icon }) },
-              h("img", { src: `/icons/${icon}-192.webp`, alt: "", width: "40", height: "40", loading: "lazy" }),
+              h("img", { src: iconPicture(icon, a.iconHue), alt: "", width: "40", height: "40", loading: "lazy" }),
               APP_ICON_NAMES[icon],
             ),
           ),
         ),
+        ...(CARTOON_ICONS.includes(a.appIcon)
+          ? [
+              this.slider("Icon colour", a.iconHue, 0, 360 - ICON_HUE_STEP, ICON_HUE_STEP, (v) => (v ? `+${v}°` : "As drawn"), (v) => this.store.set({ iconHue: v }), (v) => {
+                for (const icon of CARTOON_ICONS) this.el.querySelector(`.ap-icon-choice[data-icon="${icon}"] img`)?.setAttribute("src", iconPicture(icon, v));
+              }),
+            ]
+          : []),
         h("p", { class: "ap-hint" }, "The tab, the app window and its taskbar button. A shortcut pinned to the taskbar or Start keeps the icon it was made with."),
       ),
       this.section(
@@ -506,9 +513,9 @@ export class AppearancePanel {
 
   /**
    * A range slider with its value shown. While dragging it previews through its
-   * CSS variable (`cssVar`, `unit`); it's saved on release (saving redraws the panel).
+   * CSS variable (`preview`, `unit`) or a function; it's saved on release (saving redraws the panel).
    */
-  private slider(label: string, value: number, min: number, max: number, step: number, show: (v: number) => string, set: (v: number) => void, cssVar: string, unit = ""): HTMLElement {
+  private slider(label: string, value: number, min: number, max: number, step: number, show: (v: number) => string, set: (v: number) => void, preview: string | ((v: number) => void), unit = ""): HTMLElement {
     const out = h("span", { class: "ap-slider-value" }, show(value));
     const input = h("input", {
       type: "range",
@@ -521,7 +528,8 @@ export class AppearancePanel {
       oninput: () => {
         const v = Number(input.value);
         out.textContent = show(v);
-        document.documentElement.style.setProperty(cssVar, `${v}${unit}`);
+        if (typeof preview === "string") document.documentElement.style.setProperty(preview, `${v}${unit}`);
+        else preview(v);
       },
       onchange: () => set(Number(input.value)),
     }) as HTMLInputElement;
@@ -549,6 +557,12 @@ export class AppearancePanel {
     box.checked = on;
     return h("label", { class: "ap-toggle" }, box, label);
   }
+}
+
+/** An app icon's picture for its choice button; a recoloured drawing only comes as PNG. */
+function iconPicture(icon: string, hue: number): string {
+  const file = iconFile(icon, hue);
+  return file === icon ? `/icons/${icon}-192.webp` : `/icons/${file}-256.png`;
 }
 
 /** A tiny picture of a theme: page, sidebar, text lines and accent. */

@@ -92,6 +92,16 @@ try {
   await w.page.click('.ap-icon-choice[data-icon="fantail"]');
   const fantail = await waitFor(() => (windowIcon(child) !== initial ? windowIcon(child) : null), 10_000);
   check(fantail && fantail !== "none", "choosing the fantail icon changes the window's icon");
+  // A recoloured drawing reaches the window too.
+  await w.page.click('.ap-icon-choice[data-icon="violet"]');
+  const violet = await waitFor(() => (windowIcon(child) !== fantail ? windowIcon(child) : null), 10_000);
+  await w.page.$eval('[aria-label="Icon colour"]', (e) => {
+    e.value = "120";
+    e.dispatchEvent(new Event("change", { bubbles: true }));
+  });
+  check(await waitFor(() => ![violet, fantail].includes(windowIcon(child)), 10_000), "changing the icon's colour changes the window's icon");
+  await w.page.click('.ap-icon-choice[data-icon="fantail"]');
+  await waitFor(() => windowIcon(child) === fantail, 10_000);
   await w.page.keyboard.press("Escape");
   await w.page.keyboard.down("Control");
   await w.page.keyboard.press("n");

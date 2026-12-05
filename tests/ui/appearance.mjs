@@ -371,6 +371,25 @@ try {
     await openPanel();
     await page.click('.ap-icon-choice[data-icon="violet"]');
     await waitFor(async () => (await favicon()) === "/icon-32.png", "back to the default");
+    // The drawings can be recoloured; the photos have no slider.
+    await page.$eval('[aria-label="Icon colour"]', (e) => {
+      e.value = "120";
+      e.dispatchEvent(new Event("input", { bubbles: true }));
+      e.dispatchEvent(new Event("change", { bubbles: true }));
+    });
+    await waitFor(async () => (await favicon()) === "/icons/violet-hue120-32.png", "the recoloured tab icon");
+    await page.waitForFunction(() => [...document.querySelectorAll(".ap-icon-choice img")].every((i) => i.complete && i.naturalWidth > 0));
+    await page.$eval('.ap-section[aria-label="App icon"]', (e) => e.scrollIntoView());
+    await page.screenshot({ path: path.join(SHOTS, "29b-appearance-icon-colour.png") });
+    await page.click('.ap-icon-choice[data-icon="fantail"]');
+    await waitFor(async () => (await favicon()) === "/icons/fantail-32.png", "a photo keeps its colours");
+    assert.equal(await page.$('[aria-label="Icon colour"]'), null);
+    await page.click('.ap-icon-choice[data-icon="violet"]');
+    await page.$eval('[aria-label="Icon colour"]', (e) => {
+      e.value = "0";
+      e.dispatchEvent(new Event("change", { bubbles: true }));
+    });
+    await waitFor(async () => (await favicon()) === "/icon-32.png", "as drawn again");
   });
 
   await step("clicking outside closes the panel; Reset restores defaults", async () => {

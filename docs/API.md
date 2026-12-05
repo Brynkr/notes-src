@@ -188,6 +188,10 @@ The web UI's podcast player add-on. Same guard as music: every `/api/podcasts` r
 
 Follows, positions, played marks and the playlist are also kept in the notes folder, so sync takes them to the owner's other computers: each computer writes only `.podcasts/<machine name>.json` (one line of JSON, `shared/podcastsync.ts`) and reads every computer's file after a sync brings changes. The latest change to each thing wins (each follow or unfollow, each episode, the playlist as a whole). Downloads and "download new episodes" stay on each computer. `synced` in `GET /api/podcasts` is `true` when the notes folder is synced. Changes reach the file about 3 s after a follow, mark or playlist change; positions about 20 s after playing stops, and at least every 5 minutes while it goes on. A client that isn't the podcast player (KindleHub, the Pi) can ignore the folder; the Pi only carries it.
 
+## App icons
+
+Static files, not part of `/api/`: `/icons/<name>-32.png`, `-192.webp`, `-256.png` and `<name>.ico` for `violet`, `indigo`, `green`, `photo` and `fantail`. The drawings (`violet`, `indigo`, `green`) also come with their hue turned, as `/icons/<name>-hue<degrees>-32.png`, `-256.png` and `.ico`.
+
 ## Sync recipe for an offline client (KindleHub)
 
 Keep, for each note: `path`, `text`, `baseHash` (hash of the server version the local text came from), and a `dirty` flag. Keep a list of local deletions with their `baseHash`.
