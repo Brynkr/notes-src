@@ -90,7 +90,7 @@ Still open (current behaviour in brackets):
 5. **Subfolders:** partly answered 28 Nov: top-level `Home/` and `Work/` folders are the two modes (Section 17). [folders inside a mode are listed with a folder prefix; new notes go to the mode's folder; no folder UI]
 7. **Default branch and remote name** [`main` and `origin`, configurable in Settings]
 10. **Which Pi?** The owner has a Raspberry Pi 2 (armv7, 1 GB) that already runs other services. If that's the notes host, Node must stay on 22 (Node 24 has no armv7 build); the installer handles this. [supported]
-11. **Link renames:** should changing a note's title rewrite `[[links]]` to it in other notes? [no; old links show as missing]
+11. ~~**Link renames:**~~ Answered 6 Dec 2026: with Obsidian extras on, the app offers to update them after a title changes (Section 17). Off: old links show as missing.
 12. ~~**Podcasts and the Google account:**~~ Answered 5 Dec 2026: (a), kept in the notes repo (Section 17). Was: the owner wants the podcast player to sync with their Google account (5 Dec 2026, a bonus). Not built: it needs an OAuth client in a Google Cloud project, which only the owner can create. Options to put to them: (a) keep podcast state in the notes repo so git sync carries it to every machine (no Google needed); (b) Google Drive's hidden app folder with the owner's own OAuth client ID; (c) OPML export/import only. [OPML import/export; state is per computer]
 
 ## 6. Architecture overview
@@ -747,3 +747,6 @@ otes-exe-test-*` copies.
 
 **5 Dec 2026: stronger playing-song highlight, and editing song tags.** Both asked for by the owner. `musicBoldPlaying` (off by default) fills the playing row. **Edit details…** (song ✎/F2, album, folder) and **Rename artist…** write into the files, so other players see it (not a Notes-only override).
 Rule for `server/musicwrite.ts` (the owner's own files): change only the edited fields, write beside, read back, then swap; refuse what doesn't parse cleanly. No dependency added. Tests: `tests/server/musicwrite.test.ts`.
+
+**6 Dec 2026: Obsidian extras.** Asked for by the owner, all behind one Appearance switch (`obsidian`, off by default) with a switch each: link hover preview, `[[Note#Heading]]` completion and jump, #tags (inline tags join `NoteMeta.tags`; `tag:x` search; chips over the list), unlinked mentions, offer to update links after a title change (answers open question 11), templates (`<Mode>/Templates/`, "Daily" for today's note), callouts, word count, heading folding, random note.
+Off = no extra code loads: `web/editor/obsidian.ts` and `web/obsidianapp.ts` are on-demand chunks (~5 KB each). Link rewrites go through `NoteStore.write` on the server (`POST /api/links/rename`, `/api/unlinked/link`); the page flushes its buffers first. Tests: `tests/shared/obsidian.test.ts`, the "Obsidian extras' routes" test in `tests/server/http.test.ts`.

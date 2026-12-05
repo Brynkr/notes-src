@@ -88,3 +88,61 @@ export function resolveLink<T extends Linkable>(target: string, notes: T[]): T |
   }
   return best;
 }
+
+// --- Obsidian extras: renaming links, unlinked mentions --------------------------
+
+/** Point every [[link]] to `from` at `to` instead, keeping any #heading and |alias. */
+export function renameLinks(text: string, from: string, to: string): { text: string; count: number } {
+  const key = linkKey(from);
+  const clean = to.replace(/[\[\]|#\n]/g, " ").replace(/\s+/g, " ").trim();
+  if (!key || !clean) return { text, count: 0 };
+  let count = 0;
+  let out = "";
+  let last = 0;
+  for (const link of parseWikiLinks(text)) {
+    if (linkKey(link.target) !== key) continue;
+    out += text.slice(last, link.from) + `[[${clean}${link.heading !== null ? `#${link.heading}` : ""}${link.alias !== null ? `|${link.alias}` : ""}]]`;
+    last = link.to;
+    count++;
+  }
+  return count ? { text: out + text.slice(last), count } : { text, count: 0 };
+}
+
+function escapeRe(s: string): string {
+  return s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+/**
+ * Where `title` is written in `text` without being linked: whole words, any
+ * case, any spacing, outside code, front matter, headings and [[links]].
+ * Returns [from, to) offsets.
+ */
+export function findMentions(text: string, title: string): [number, number][] {
+  const words = title.normalize("NFKC").trim().split(/\s+/).filter(Boolean);
+  if (!words.length || title.trim().length < 3) return [];
+  const re = new RegExp(`(?<![\\p{L}\\p{N}_])${words.map(escapeRe).join("\\s+")}(?![\\p{L}\\p{N}_])`, "giu");
+  const skip = codeRanges(text);
+  for (const l of parseWikiLinks(text)) skip.push([l.from, l.to]);
+  const fm = /^\uFEFF?---[ \t]*\r?\n[\s\S]*?\r?\n(?:---|\.\.\.)[ \t]*(?:\r?\n|$)/.exec(text);
+  if (fm) skip.push([0, fm[0].length]);
+  // Markdown links and bare URLs: "[shown](url)", "https://…".
+  for (const m of text.matchAll(/\]\([^)\n]*\)|https?:\/\/\S+/g)) skip.push([m.index, m.index + m[0].length]);
+  const out: [number, number][] = [];
+  for (const m of text.matchAll(re)) {
+    const from = m.index;
+    if (skip.some(([a, b]) => from < b && from + m[0].length > a)) continue;
+    const lineStart = text.lastIndexOf("\n", from - 1) + 1;
+    if (/^\s{0,3}#{1,6}\s/.test(text.slice(lineStart, from + 1))) continue; // a heading
+    out.push([from, from + m[0].length]);
+  }
+  return out;
+}
+
+/** Turn the first unlinked mention of `title` into a link: [[Title]], or [[Title|words]] when written differently. */
+export function linkFirstMention(text: string, title: string): string | null {
+  const hit = findMentions(text, title)[0];
+  if (!hit) return null;
+  const written = text.slice(hit[0], hit[1]);
+  const link = written === title ? `[[${title}]]` : `[[${title}|${written}]]`;
+  return text.slice(0, hit[0]) + link + text.slice(hit[1]);
+}

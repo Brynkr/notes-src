@@ -305,3 +305,22 @@ export function showSymbols(view: EditorView): void {
     },
   });
 }
+
+// --- pick one thing (Obsidian extras: templates) -------------------------------------
+
+/** A plain pick list: `label` (and dim `detail`) per item; resolves to the one picked, or null. */
+export function pickOne<T>(placeholder: string, items: { label: string; detail?: string; value: T }[], empty: string, restoreFocus: () => void): Promise<T | null> {
+  return new Promise((resolve) => {
+    pickList().show<Entry & { value: T }>({
+      kind: "commands",
+      placeholder,
+      entries: items.map((i) => ({ label: i.label, detail: i.detail, value: i.value })),
+      empty,
+      onCancel: () => {
+        restoreFocus();
+        resolve(null);
+      },
+      onPick: (e) => resolve(e.value),
+    });
+  });
+}

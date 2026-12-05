@@ -14,6 +14,7 @@ import { crosshairCursor, drawSelection, EditorView, highlightActiveLine, highli
 import { tags as t } from "@lezer/highlight";
 import type { BufferStore, BufferView, NoteBuffer } from "../state/buffers.ts";
 import type { IndentStyle } from "../../shared/types.ts";
+import type { ObsidianEditorOpts, ObsidianHost } from "./obsidian.ts";
 import { api } from "../api.ts";
 import { isNotePath } from "../../shared/files.ts";
 import { codeHighlight, syn } from "./highlight.ts";
@@ -22,7 +23,7 @@ import { jamaAtCursor, jamaLinks, openJama } from "./jama.ts";
 import { noteImages } from "./images.ts";
 import { taskCheckboxes } from "./tasks.ts";
 import { underscoreRules } from "./rules.ts";
-import { linkAtCursor, wikiLinks, type LinkHost } from "./wikilinks.ts";
+import { linkAtCursor, setHeadingCompleter, wikiLinks, type LinkHost } from "./wikilinks.ts";
 
 /** Marks transactions that replay another pane's edit, so they aren't echoed back. */
 const fromOtherPane = Annotation.define<boolean>();
@@ -134,6 +135,8 @@ export interface EditorPrefs {
   closeBrackets: boolean;
   /** Notes: a line of three underscores is drawn as a rule. */
   underscoreRules: boolean;
+  /** Obsidian extras for notes' editors (web/editor/obsidian.ts, loaded on demand); null = off. */
+  obsidian: ObsidianEditorOpts | null;
   /**
    * Performance mode: no image previews, code-fence highlighting, Jama links,
    * matching-word highlights, current-line highlight or spell check.
@@ -240,6 +243,37 @@ function prefsExtension(p: EditorPrefs, code: boolean): Extension {
   ];
 }
 
+/** Obsidian extras in notes' editors: empty until turned on (their code loads then). */
+const obsSlot = new Compartment();
+let obsidianCode: Promise<typeof import("./obsidian.ts")> | null = null;
+const loadObsidian = () => (obsidianCode ??= import("./obsidian.ts"));
+let obsHost: ObsidianHost | null = null;
+/** What the extras ask of the app (resolve links, read notes, search a tag, word counts). */
+export function setObsidianHost(host: ObsidianHost): void {
+  obsHost = host;
+}
+/** The extras last applied to each editor (as JSON), so other option changes leave them be. */
+const obsApplied = new WeakMap<EditorView, string>();
+
+function setObsidian(view: EditorView, o: ObsidianEditorOpts | null): void {
+  if (view.state.facet(isCodeEditor)) return;
+  if (!o?.headings) setHeadingCompleter(null);
+  const key = JSON.stringify(o);
+  if ((obsApplied.get(view) ?? "null") === key) return;
+  obsApplied.set(view, key);
+  if (!o || !obsHost) {
+    view.dispatch({ effects: obsSlot.reconfigure([]) });
+    return;
+  }
+  const host = obsHost;
+  void loadObsidian().then(
+    (m) => {
+      if (obsApplied.get(view) === key && view.dom.isConnected) view.dispatch({ effects: obsSlot.reconfigure(m.obsidianExtension(o, host)) });
+    },
+    () => undefined, // offline before it was ever loaded: plain notes
+  );
+}
+
 /** Apply new editor options to an open editor (and re-measure after font changes). */
 export function applyEditorPrefs(view: EditorView, p: EditorPrefs): void {
   const code = view.state.facet(isCodeEditor);
@@ -253,6 +287,7 @@ export function applyEditorPrefs(view: EditorView, p: EditorPrefs): void {
   const buffer = bufferOfView.get(view);
   if (perfChanged && code && buffer) setCodeExtras(view, buffer, p.performance);
   setMinimap(view, p.minimap);
+  setObsidian(view, p.obsidian);
 }
 
 export interface PaneEditor extends BufferView {
@@ -288,6 +323,7 @@ export function createEditor(opts: {
         placeholder("Start writing…"),
         wikiLinks(opts.links),
         taskCheckboxes(),
+        obsSlot.of([]),
       ];
 
   let paneEditor!: PaneEditor;
@@ -315,9 +351,9 @@ export function createEditor(opts: {
             run: (v) => {
               const jama = jamaAtCursor(v);
               if (jama) return openJama(jama);
-              const target = linkAtCursor(v);
-              if (!target) return false;
-              opts.links.follow(target, false);
+              const link = linkAtCursor(v);
+              if (!link) return false;
+              opts.links.follow(link.target, false, link.heading);
               return true;
             },
           },
@@ -403,6 +439,7 @@ export function createEditor(opts: {
   store.attach(buffer, paneEditor);
   perfApplied.set(view, opts.prefs.performance);
   if (opts.prefs.minimap) setMinimap(view, true);
+  if (!code) setObsidian(view, opts.prefs.obsidian);
   bufferOfView.set(view, buffer);
   if (code) {
     codeViews.add(view);

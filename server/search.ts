@@ -6,7 +6,7 @@ import fs from "node:fs";
 import path from "node:path";
 import type { DatabaseSync as DatabaseSyncType } from "node:sqlite";
 import { MARK_END, MARK_START, type SearchHit } from "../shared/types.ts";
-import { linkKey, parseWikiLinks } from "../shared/links.ts";
+import { findMentions, linkKey, parseWikiLinks } from "../shared/links.ts";
 import { extractTitle, splitFrontMatter } from "./notes.ts";
 
 const SCHEMA_VERSION = 2;
@@ -180,6 +180,34 @@ export class SearchIndex {
       .all(...keys) as { path: string; context: string }[];
     const seen = new Set<string>();
     return rows.filter((r) => !seen.has(r.path) && (seen.add(r.path), true)).map((r) => ({ ...r }));
+  }
+
+  /**
+   * Notes that write `title` without linking it (Obsidian's "unlinked mentions"):
+   * FTS finds candidates by the title's words, then findMentions checks each.
+   * `keep` narrows candidates by path (e.g. not the note itself).
+   */
+  mentions(title: string, keep: (path: string) => boolean, limit = 50): { path: string; context: string }[] {
+    const words = queryWords(title);
+    if (!words.length || title.trim().length < 3) return [];
+    const phrase = `"${words.map((w) => w.replace(/"/g, '""')).join(" ")}"`;
+    const rows = this.db
+      .prepare(
+        `SELECT files.path AS path, fts.body AS body
+         FROM fts JOIN files ON files.id = fts.rowid
+         WHERE fts MATCH ?
+         ORDER BY bm25(fts, 8.0, 1.0)
+         LIMIT 500`,
+      )
+      .all(`body : ${phrase}`) as { path: string; body: string }[];
+    const out: { path: string; context: string }[] = [];
+    for (const r of rows) {
+      if (out.length >= limit) break;
+      if (!keep(r.path)) continue;
+      const hit = findMentions(r.body, title)[0];
+      if (hit) out.push({ path: r.path, context: lineAround(r.body, hit[0]) });
+    }
+    return out.sort((a, b) => a.path.localeCompare(b.path));
   }
 
   close(): void {

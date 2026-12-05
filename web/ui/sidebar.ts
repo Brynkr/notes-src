@@ -38,6 +38,10 @@ export class Sidebar {
   private readonly modeButtons: HTMLButtonElement[];
   private readonly searchWrap: HTMLElement;
   private readonly footEl: HTMLElement;
+  /** Obsidian extras: the mode's tags, as chips that search for them. */
+  private readonly tagsEl: HTMLElement;
+  private tagChips = false;
+  private allTags = false;
   private ide = false;
   /** What the "new" box makes, and where (a full folder path ending in "/"). */
   private newKind: "note" | "file" | "folder" | "outside" = "note";
@@ -99,6 +103,7 @@ export class Sidebar {
       this.newInput,
     );
     this.list = h("div", { class: "note-list", role: "listbox", "aria-label": "Notes" });
+    this.tagsEl = h("div", { class: "tag-chips", role: "group", "aria-label": "Tags", hidden: true });
     this.countEl = h("span", { class: "note-count" });
     this.modeButtons = MODES.map((m) =>
       h("button", { type: "button", "data-mode": m, "aria-pressed": "false", title: `${MODE_LABEL[m]} notes (Alt+M switches)`, onclick: () => deps.setMode(m) }, MODE_LABEL[m]),
@@ -119,6 +124,7 @@ export class Sidebar {
       ),
       h("div", { class: "segmented mode-switch", role: "group", "aria-label": "Mode" }, ...this.modeButtons),
       (this.searchWrap = h("div", { class: "search-wrap" }, h("span", { class: "search-icon", html: icons.search }), this.searchInput)),
+      this.tagsEl,
       this.newForm,
       this.list,
       deps.explorer,
@@ -142,6 +148,7 @@ export class Sidebar {
     this.searchWrap.hidden = on;
     this.list.hidden = on;
     this.countEl.hidden = on;
+    this.renderTags();
     this.deps.explorer.hidden = !on;
     this.renderFoot();
   }
@@ -155,6 +162,7 @@ export class Sidebar {
 
   setNotes(notes: NoteMeta[]): void {
     this.notes = notes;
+    if (this.tagChips) this.renderTags();
     this.countEl.textContent = String(notes.length);
     if (this.hits === null) this.render();
     else this.runSearch(); // results may have changed
@@ -252,7 +260,73 @@ export class Sidebar {
     this.newForm.hidden = true;
   }
 
+  /** Obsidian extras: tag chips under the search box on or off. */
+  setTagChips(on: boolean): void {
+    this.tagChips = on;
+    this.renderTags();
+  }
+
+  /** Search for this (a tag: "tag:x"), showing the list. */
+  searchFor(q: string): void {
+    this.searchInput.value = q;
+    void this.runSearch();
+    if (this.tagChips) this.renderTags();
+  }
+
+  private static readonly FEW_TAGS = 12;
+
+  private renderTags(): void {
+    this.tagsEl.hidden = !this.tagChips || this.ide;
+    if (this.tagsEl.hidden) return this.tagsEl.replaceChildren();
+    const counts = new Map<string, { name: string; n: number }>();
+    for (const note of this.notes) {
+      for (const t of note.tags) {
+        const k = t.toLowerCase();
+        const c = counts.get(k);
+        if (c) c.n++;
+        else counts.set(k, { name: t, n: 1 });
+      }
+    }
+    const tags = [...counts.values()].sort((a, b) => b.n - a.n || a.name.localeCompare(b.name));
+    this.tagsEl.hidden = tags.length === 0;
+    const current = /^tag:(\S+)$/i.exec(this.searchInput.value.trim())?.[1]?.toLowerCase() ?? null;
+    const shown = this.allTags ? tags : tags.slice(0, Sidebar.FEW_TAGS);
+    this.tagsEl.replaceChildren(
+      ...shown.map((t) =>
+        h(
+          "button",
+          {
+            type: "button",
+            class: "tag-chip",
+            "aria-pressed": String(current === t.name.toLowerCase()),
+            title: `${t.n} note${t.n === 1 ? "" : "s"}`,
+            "aria-label": `#${t.name}, ${t.n} note${t.n === 1 ? "" : "s"}`,
+            onclick: () => this.searchFor(current === t.name.toLowerCase() ? "" : `tag:${t.name}`),
+          },
+          `#${t.name}`,
+        ),
+      ),
+      ...(tags.length > Sidebar.FEW_TAGS
+        ? [
+            h(
+              "button",
+              {
+                type: "button",
+                class: "tag-chip tag-chip-more",
+                onclick: () => {
+                  this.allTags = !this.allTags;
+                  this.renderTags();
+                },
+              },
+              this.allTags ? "Fewer" : `+${tags.length - Sidebar.FEW_TAGS} more`,
+            ),
+          ]
+        : []),
+    );
+  }
+
   private onSearchInput(): void {
+    if (this.tagChips) this.renderTags();
     if (this.searchTimer) clearTimeout(this.searchTimer);
     this.searchTimer = setTimeout(() => this.runSearch(), 60);
   }
@@ -292,6 +366,7 @@ export class Sidebar {
     } else if (e.key === "Escape") {
       this.searchInput.value = "";
       void this.runSearch();
+      if (this.tagChips) this.renderTags();
     }
   }
 

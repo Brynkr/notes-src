@@ -379,6 +379,25 @@ export class AppearancePanel {
         this.switchRow("Blinking cursor", a.cursorBlink, (v) => this.store.set({ cursorBlink: v })),
         this.switchRow("Animations", a.motion, (v) => this.store.set({ motion: v })),
       ),
+      this.section(
+        "Obsidian extras",
+        this.switchRow("Obsidian extras", a.obsidian, (v) => this.store.set({ obsidian: v }), "ap-obsidian"),
+        ...(a.obsidian
+          ? [
+              this.switchRow("Preview a [[link]] on hover", a.obsHover, (v) => this.store.set({ obsHover: v })),
+              this.switchRow("[[Note#Heading]] links", a.obsHeadings, (v) => this.store.set({ obsHeadings: v })),
+              this.switchRow("#tags (highlighted, and tags over the note list)", a.obsTags, (v) => this.store.set({ obsTags: v })),
+              this.switchRow("Unlinked mentions under the backlinks", a.obsUnlinked, (v) => this.store.set({ obsUnlinked: v })),
+              this.switchRow("Offer to update links after a title changes", a.obsRenameLinks, (v) => this.store.set({ obsRenameLinks: v })),
+              this.switchRow("Templates (a Templates folder in each mode)", a.obsTemplates, (v) => this.store.set({ obsTemplates: v })),
+              this.switchRow("Callouts (> [!note])", a.obsCallouts, (v) => this.store.set({ obsCallouts: v })),
+              this.switchRow("Word count in the status bar", a.obsWordCount, (v) => this.store.set({ obsWordCount: v })),
+              this.switchRow("Fold notes by heading", a.obsFolding, (v) => this.store.set({ obsFolding: v })),
+              this.switchRow("Random note command", a.obsRandom, (v) => this.store.set({ obsRandom: v })),
+              h("p", { class: "ap-hint" }, "Templates: notes in Home/Templates or Work/Templates. {{title}}, {{date}} and {{time}} are filled in; one titled “Daily” is used for today's note."),
+            ]
+          : []),
+      ),
       musicAvailable || podcastsAvailable
         ? this.section(
             musicAvailable && podcastsAvailable ? "Music and podcasts" : musicAvailable ? "Music player" : "Podcasts",

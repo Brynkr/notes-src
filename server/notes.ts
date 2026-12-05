@@ -10,7 +10,7 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import type { NoteContent, NoteMeta, SaveResponse, TrashItem } from "../shared/types.ts";
 import type { Queue } from "./git.ts";
-import { extractTitle, parseTags, splitFrontMatter } from "../shared/markdown.ts";
+import { extractTitle, noteTags, parseTags, splitFrontMatter } from "../shared/markdown.ts";
 import { conflictCopyName, isConflictCopy } from "./sync.ts";
 import { MODE_FOLDER, modeFolderOf, type Mode } from "../shared/modes.ts";
 import { formatOrder, normalizeOrder, ORDER_FILE, parseOrder, type NoteOrder } from "../shared/order.ts";
@@ -59,7 +59,8 @@ export function metaFor(relPath: string, text: string, modifiedMs: number, hash:
     // Code and text files are named by their filename, not their first line.
     title: note ? extractTitle(text, relPath) : baseName(relPath),
     modifiedMs,
-    tags: note ? parseTags(splitFrontMatter(text).yaml) : [],
+    // Front-matter tags and inline #tags (shared/markdown.ts).
+    tags: note ? noteTags(text) : [],
     conflict: isConflictCopy(relPath),
   };
 }
@@ -138,7 +139,7 @@ let textChars = 0;
 /** Bumped by every build: a new version may read titles or tags differently. */
 /** Files a scan reads at once. */
 const SCAN_PARALLEL = 16;
-const CACHE_TAG = `notes-cache 1 ${BUILD}`;
+const CACHE_TAG = `notes-cache 2 ${BUILD}`; // 2: tags include inline #tags
 
 interface Known {
   hash: string;
@@ -621,17 +622,20 @@ export class NoteStore extends EventEmitter<NoteStoreEvents> {
     });
   }
 
-  /** New note with a server-chosen filename, in a mode's folder (or the root when `mode` is null). */
-  async create(title: string, mode: Mode | null = null): Promise<NoteContent> {
+  /**
+   * New note with a server-chosen filename, in a mode's folder (or the root when `mode` is null).
+   * `text` (a filled-in template) replaces the plain "# title" start.
+   */
+  async create(title: string, mode: Mode | null = null, text?: string): Promise<NoteContent> {
     const clean = title.trim().replace(/\s+/g, " ").slice(0, 200) || "Untitled";
     const folder = mode ? MODE_FOLDER[mode] + "/" : "";
     let name = folder + noteFilename(clean, this.now());
     for (let i = 2; this.known.has(name) || (await exists(this.resolve(name))); i++) {
       name = name.replace(/(-\d+)?\.md$/, `-${i}.md`);
     }
-    const text = `# ${clean}\n\n`;
-    const { hash } = await this.write(name, text, null);
-    return { path: name, text, hash };
+    const body = typeof text === "string" && text.trim() ? text : `# ${clean}\n\n`;
+    const { hash } = await this.write(name, body, null);
+    return { path: name, text: body, hash };
   }
 
   /**

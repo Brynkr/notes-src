@@ -107,7 +107,8 @@ export const api = {
   list: () => call<NoteMeta[]>("GET", "/api/notes"),
   read: (path: string) => call<NoteContent>("GET", `/api/note?path=${q(path)}`),
   save: (req: SaveRequest, keepalive = false) => call<SaveResponse>("PUT", "/api/note", req, { keepalive }),
-  create: (title: string, mode: Mode) => call<NoteContent>("POST", "/api/notes", { title, mode }),
+  /** `text` (a filled-in template) replaces the plain "# title" start. */
+  create: (title: string, mode: Mode, text?: string) => call<NoteContent>("POST", "/api/notes", text === undefined ? { title, mode } : { title, mode, text }),
   /** Moves the note to the Trash. */
   remove: (path: string) => call<{ ok: true; trashPath: string }>("DELETE", `/api/note?path=${q(path)}`),
   history: (path: string) => call<HistoryEntry[]>("GET", `/api/history?path=${q(path)}`),
@@ -118,6 +119,14 @@ export const api = {
   purgeTrash: (path: string) => call<{ ok: true }>("DELETE", `/api/trash?path=${q(path)}`),
   emptyTrash: () => call<{ count: number }>("POST", "/api/trash/empty", {}),
   backlinks: (path: string) => call<Backlink[]>("GET", `/api/backlinks?path=${q(path)}`),
+  /** Notes that write this note's title without linking it. */
+  unlinked: (path: string) => call<Backlink[]>("GET", `/api/unlinked?path=${q(path)}`),
+  /** Link the first unlinked mention of `target`'s title in note `path`. */
+  linkMention: (path: string, target: string) => call<{ changed: number }>("POST", "/api/unlinked/link", { path, target }),
+  /** Notes linking to a title (`except` one note). */
+  linkCount: (title: string, except: string) => call<{ count: number }>("GET", `/api/links/count?title=${q(title)}&except=${q(except)}`),
+  /** Point [[links]] to `from` at `to`. */
+  renameLinks: (from: string, to: string) => call<{ notes: number; links: number }>("POST", "/api/links/rename", { from, to }),
   /** Notes and text/code files (IDE mode), sorted by path. */
   files: (mode: Mode) => call<(NoteMeta & { size: number })[]>("GET", `/api/files?mode=${mode}`),
   createFile: (path: string) => call<NoteContent>("POST", "/api/files", { path }),

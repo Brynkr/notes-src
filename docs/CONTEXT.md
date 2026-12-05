@@ -10,6 +10,7 @@ A Git-backed Markdown notes app for one owner on Windows, Linux, macOS and a Ras
 - The desktop opens a small native window (`desktop/`: WebView2, WebKitGTK, WKWebView). The phone uses the Pi's web UI over Tailscale. KindleHub (a KOReader plugin) talks to `docs/API.md`.
 - Two modes: notes in `Home/` and `Work/`. IDE mode turns the sidebar into a file tree for code, including "outside folders" that aren't in the repo.
 - Optional add-ons, all desktop only: terminal, music player, podcast player.
+- Obsidian extras (per device, off by default): link previews, heading links, #tags, unlinked mentions, link updates on rename, templates, callouts, word count, folding, random note.
 
 ## The running picture
 
@@ -62,6 +63,7 @@ The biggest files are marked ⚠. Search them with Grep and read line ranges rat
 - `editor/`: `cm.ts` (CodeMirror setup; panes sharing a buffer replay edits), `wikilinks.ts`, `images.ts`, `tasks.ts`, `jama.ts`, `commands.ts`, `symbols.ts`, `codeextras.ts`, `lazylang.ts` and `languages.ts` (parsers load on demand), `minimap.ts`.
 - `ui/`: `panes.ts`, `sidebar.ts`, `statusbar.ts`, `switcher.ts`, `palette.ts`, `settings.ts`, `appearance.ts` (the Appearance dialog, including the add-on switches), `keyboard.ts`, `history.ts`, `trash.ts`, `diagnostics.ts`, `explorer.ts` and `findinfiles.ts` and `diffview.ts` (IDE mode), `terminal.ts`, `music.ts` ⚠, `musicedit.ts` (the song details / rename artist dialog), `podcasts.ts` ⚠ (1.9k lines), `dom.ts` (the `h()` helper and icons).
 - `appearance/prefs.ts` (every per-device pref, with validation) and `themes.ts` (colours, contrast-checked). `keys/keys.ts` is the rebindable key table.
+- Obsidian extras (Appearance switch; both load on demand): `editor/obsidian.ts` (hover preview, heading completion, #tags, callouts, folding) and `obsidianapp.ts` (word count, link-rename offer, templates, random note). Pure helpers in `shared/markdown.ts` (tags, headings, templates) and `shared/links.ts` (`renameLinks`, `findMentions`).
 - `native.ts` (requests to the desktop window, such as folder pickers), `perfmon.ts`, `errorlog.ts`, `ide.ts` (the IDE chunk's entry).
 
 **Elsewhere**

@@ -37,9 +37,30 @@ export interface PaneDeps {
   reveal: (folder: string) => void;
   /** An outside folder's name, for breadcrumbs ("@ab12cd34/…"). */
   outsideName: (id: string) => string;
+  /** Obsidian extras: show "Unlinked mentions" under the backlinks. */
+  unlinkedOn: () => boolean;
+  /** Turn the first unlinked mention of note `target` in note `path` into a link. */
+  linkMention: (path: string, target: string) => Promise<void>;
 }
 
 const BACKLINKS_KEY = "notes-app:backlinks-open";
+const MENTIONS_KEY = "notes-app:mentions-open";
+
+function storedOpen(key: string, dflt: boolean): boolean {
+  try {
+    const v = localStorage.getItem(key);
+    return v === null ? dflt : v !== "0";
+  } catch {
+    return dflt;
+  }
+}
+function storeOpen(key: string, open: boolean): void {
+  try {
+    localStorage.setItem(key, open ? "1" : "0");
+  } catch {
+    /* ignore */
+  }
+}
 
 class Pane {
   readonly id: string;
@@ -249,6 +270,12 @@ class Pane {
     );
   }
 
+  /** "Linked from" for the open note (and its unlinked mentions, when those are shown). */
+  private links: Backlink[] = [];
+  /** null: not fetched for this note yet. */
+  private mentions: Backlink[] | null = null;
+  private mentionsTimer: ReturnType<typeof setTimeout> | null = null;
+
   /** Re-fetch "Linked from" for the open note. */
   async loadBacklinks(): Promise<void> {
     const path = this.notePath;
@@ -264,58 +291,128 @@ class Pane {
       return;
     }
     if (seq !== this.backlinkSeq) return;
-    this.renderBacklinks(links);
+    if (path !== this.mentionsFor) {
+      this.mentions = null;
+      this.mentionsFor = path;
+    }
+    this.links = links;
+    this.renderBacklinks();
+    // Mentions are only looked for while their list is open; after a change, once things settle.
+    if (this.deps.unlinkedOn() && storedOpen(MENTIONS_KEY, false)) {
+      if (this.mentions === null) void this.loadMentions();
+      else {
+        if (this.mentionsTimer) clearTimeout(this.mentionsTimer);
+        this.mentionsTimer = setTimeout(() => void this.loadMentions(), 1500);
+      }
+    }
+  }
+  private mentionsFor: string | null = null;
+
+  private async loadMentions(): Promise<void> {
+    const path = this.notePath;
+    if (!path || !isNotePath(path)) return;
+    try {
+      const m = await api.unlinked(path);
+      if (path !== this.notePath) return;
+      this.mentions = m;
+      this.mentionsFor = path;
+      this.renderBacklinks();
+    } catch {
+      /* offline: keep what's shown */
+    }
   }
 
-  private renderBacklinks(links: Backlink[]): void {
-    this.backlinksEl.hidden = links.length === 0;
-    if (!links.length) return;
-    const open = (() => {
-      try {
-        return localStorage.getItem(BACKLINKS_KEY) !== "0";
-      } catch {
-        return true;
+  private renderBacklinks(): void {
+    const links = this.links;
+    const unlinked = this.deps.unlinkedOn() && !!this.notePath && isNotePath(this.notePath);
+    this.backlinksEl.hidden = links.length === 0 && !unlinked;
+    if (this.backlinksEl.hidden) return this.backlinksEl.replaceChildren();
+    const parts: Node[] = [];
+    if (links.length) {
+      const open = storedOpen(BACKLINKS_KEY, true);
+      parts.push(
+        h(
+          "button",
+          {
+            class: "backlinks-toggle",
+            "aria-expanded": String(open),
+            onclick: () => {
+              storeOpen(BACKLINKS_KEY, !open);
+              this.renderBacklinks();
+            },
+          },
+          `Linked from ${links.length} note${links.length === 1 ? "" : "s"}`,
+          h("span", { class: "chev" }, open ? "▾" : "▸"),
+        ),
+      );
+      if (open) parts.push(h("div", { class: "backlinks-list" }, ...links.map((b) => this.backlinkRow(b))));
+    }
+    if (unlinked) {
+      const open = storedOpen(MENTIONS_KEY, false);
+      const m = this.mentions;
+      parts.push(
+        h(
+          "button",
+          {
+            class: "backlinks-toggle mentions-toggle",
+            "aria-expanded": String(open),
+            onclick: () => {
+              storeOpen(MENTIONS_KEY, !open);
+              if (!open && this.mentions === null) void this.loadMentions();
+              this.renderBacklinks();
+            },
+          },
+          m === null ? "Unlinked mentions" : `Unlinked mentions: ${m.length}`,
+          h("span", { class: "chev" }, open ? "▾" : "▸"),
+        ),
+      );
+      if (open) {
+        const target = this.notePath!;
+        parts.push(
+          m === null
+            ? h("p", { class: "mentions-empty" }, "Looking…")
+            : !m.length
+              ? h("p", { class: "mentions-empty" }, "No other note mentions this title without linking it.")
+              : h(
+                  "div",
+                  { class: "backlinks-list" },
+                  ...m.map((b) =>
+                    h(
+                      "div",
+                      { class: "mention" },
+                      this.backlinkRow(b),
+                      h(
+                        "button",
+                        {
+                          class: "btn btn-small mention-link",
+                          title: `Turn the first mention in “${b.title}” into a [[link]]`,
+                          onclick: async () => {
+                            await this.deps.linkMention(b.path, target);
+                            void this.loadBacklinks();
+                            void this.loadMentions();
+                          },
+                        },
+                        "Link",
+                      ),
+                    ),
+                  ),
+                ),
+        );
       }
-    })();
-    const toggle = h(
+    }
+    this.backlinksEl.replaceChildren(...parts);
+  }
+
+  private backlinkRow(b: Backlink): HTMLElement {
+    return h(
       "button",
       {
-        class: "backlinks-toggle",
-        "aria-expanded": String(open),
-        onclick: () => {
-          try {
-            localStorage.setItem(BACKLINKS_KEY, open ? "0" : "1");
-          } catch {
-            /* ignore */
-          }
-          this.renderBacklinks(links);
-        },
+        class: "backlink",
+        title: b.path,
+        onclick: (e: MouseEvent) => this.deps.openNote(b.path, e.metaKey || e.ctrlKey),
       },
-      `Linked from ${links.length} note${links.length === 1 ? "" : "s"}`,
-      h("span", { class: "chev" }, open ? "▾" : "▸"),
-    );
-    this.backlinksEl.replaceChildren(
-      toggle,
-      ...(open
-        ? [
-            h(
-              "div",
-              { class: "backlinks-list" },
-              ...links.map((b) =>
-                h(
-                  "button",
-                  {
-                    class: "backlink",
-                    title: b.path,
-                    onclick: (e: MouseEvent) => this.deps.openNote(b.path, e.metaKey || e.ctrlKey),
-                  },
-                  h("span", { class: "backlink-title" }, b.title),
-                  h("span", { class: "backlink-context" }, b.context),
-                ),
-              ),
-            ),
-          ]
-        : []),
+      h("span", { class: "backlink-title" }, b.title),
+      h("span", { class: "backlink-context" }, b.context),
     );
   }
 

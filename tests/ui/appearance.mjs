@@ -70,7 +70,7 @@ try {
     assert.equal(await page.$eval(".zoom-value", (e) => e.textContent), "100%");
     await openPanel();
     const sections = await page.$$eval(".ap-section h3", (els) => els.map((e) => e.textContent));
-    assert.deepEqual(sections, ["Theme", "Font", "Syntax colours", "Text", "Text styling", "Layout", "App icon", "Look", "Editor", "Music and podcasts"], "themes first, fonts next");
+    assert.deepEqual(sections, ["Theme", "Font", "Syntax colours", "Text", "Text styling", "Layout", "App icon", "Look", "Editor", "Obsidian extras", "Music and podcasts"], "themes first, fonts next");
     assert.equal((await page.$$(".ap-theme")).length, 32);
     await page.screenshot({ path: path.join(SHOTS, "20-appearance-panel.png") });
   });
@@ -304,6 +304,27 @@ try {
     await waitFor(async () => (await rules()).length === 0, "no rule lines when switched off");
     await page.$$eval(".ap-toggle", (els) => els.find((l) => l.textContent.includes("Draw ___ as a line")).querySelector("input").click());
     await waitFor(async () => (await rules()).length === 1, "back on");
+    await page.keyboard.press("Escape");
+  });
+
+  await step("Obsidian extras: off by default; on shows their switches, word count and fold arrows", async () => {
+    const state = () =>
+      page.evaluate(() => ({
+        switches: document.querySelectorAll('.ap-section[aria-label="Obsidian extras"] .ap-toggle').length,
+        words: document.querySelector(".word-count:not([hidden])")?.textContent ?? null,
+        folds: document.querySelectorAll(".pane .cm-foldGutter").length,
+        mentions: !!document.querySelector(".mentions-toggle"),
+      }));
+    await openPanel();
+    assert.deepEqual(await state(), { switches: 1, words: null, folds: 0, mentions: false }, "only the main switch while off");
+    await page.click("input.ap-obsidian");
+    await waitFor(async () => {
+      const s = await state();
+      return s.switches === 11 && s.folds > 0 && s.mentions && /\d+ words/.test(s.words ?? "");
+    }, "the extras on (their code loads on demand)");
+    await page.screenshot({ path: path.join(SHOTS, "38-obsidian-extras.png") });
+    await page.click("input.ap-obsidian");
+    await waitFor(async () => JSON.stringify(await state()) === JSON.stringify({ switches: 1, words: null, folds: 0, mentions: false }), "all gone when off");
     await page.keyboard.press("Escape");
   });
 

@@ -17,7 +17,8 @@ import fs from "node:fs";
 import http from "node:http";
 import path from "node:path";
 import zlib from "node:zlib";
-import { keysForNote } from "../shared/links.ts";
+import { keysForNote, linkFirstMention, linkKey, renameLinks } from "../shared/links.ts";
+import { hasTag } from "../shared/markdown.ts";
 import { inMode, isMode, MODE_FOLDER, MODES, modeOf, type Mode } from "../shared/modes.ts";
 import { isNotePath } from "../shared/files.ts";
 import { indentFor } from "./editorconfig.ts";
@@ -27,6 +28,7 @@ import type {
   CommitEntry,
   AppInfo,
   Backlink,
+  SearchHit,
   HistoryEntry,
   RemoteTestResult,
   SaveRequest,
@@ -952,9 +954,9 @@ export function createApp(ctx: AppContext) {
       }
       case "POST /api/notes": {
         const r = rt();
-        const body = await readJson<{ title?: string; mode?: string }>(req);
+        const body = await readJson<{ title?: string; mode?: string; text?: string }>(req);
         if (body.mode !== undefined && !isMode(body.mode)) throw new HttpError(400, 'mode must be "home" or "work"');
-        const note = await r.store.create(typeof body.title === "string" ? body.title : "", body.mode ?? "home");
+        const note = await r.store.create(typeof body.title === "string" ? body.title : "", body.mode ?? "home", typeof body.text === "string" ? body.text : undefined);
         r.saved([note.path]);
         broadcast({ type: "notes-changed" });
         return send(res, 201, note);
@@ -1000,7 +1002,23 @@ export function createApp(ctx: AppContext) {
         const mode = modeParam(url);
         const r = rt();
         r.flushIndex?.();
-        return send(res, 200, r.search.search(q, mode ? (p) => inMode(p, mode) : undefined));
+        // "tag:x" (or "#x") words narrow the results to notes with that tag; on their own they list those notes.
+        const tags: string[] = [];
+        const words = q.replace(/(^|\s)(?:tag:|#)([^\s#]+)/gi, (_m, sp: string, t: string) => (tags.push(t), sp)).trim();
+        const inScope = (p: string) => !mode || inMode(p, mode);
+        if (!tags.length) return send(res, 200, r.search.search(q, mode ? (p) => inMode(p, mode) : undefined));
+        const tagged = (p: string) => {
+          const meta = r.store.known.get(p)?.meta;
+          return !!meta && tags.every((t) => hasTag(meta.tags, t));
+        };
+        if (words) return send(res, 200, r.search.search(words, (p) => inScope(p) && tagged(p)));
+        const hits: SearchHit[] = [...r.store.known.values()]
+          .map((k) => k.meta)
+          .filter((m) => isNotePath(m.path) && inScope(m.path) && tagged(m.path))
+          .sort((a, b) => b.modifiedMs - a.modifiedMs)
+          .slice(0, 200)
+          .map((m) => ({ path: m.path, title: m.title, snippet: m.tags.map((t) => `#${t}`).join(" ") }));
+        return send(res, 200, hits);
       }
       case "GET /api/backlinks": {
         const p = url.searchParams.get("path") ?? "";
@@ -1014,6 +1032,70 @@ export function createApp(ctx: AppContext) {
           .filter((b) => b.path !== p)
           .map((b) => ({ ...b, title: r.store.known.get(b.path)?.meta.title ?? b.path }));
         return send(res, 200, hits satisfies Backlink[]);
+      }
+      case "GET /api/unlinked": {
+        // Notes that write this note's title without linking it (Obsidian extras).
+        const p = url.searchParams.get("path") ?? "";
+        if (parseOutsidePath(p)) return send(res, 200, []);
+        const r = rt();
+        r.store.resolve(p); // validates
+        r.flushIndex?.();
+        const title = r.store.known.get(p)?.meta.title ?? "";
+        const hits = r.search
+          .mentions(title, (q) => q !== p && isNotePath(q))
+          .map((b) => ({ ...b, title: r.store.known.get(b.path)?.meta.title ?? b.path }));
+        return send(res, 200, hits satisfies Backlink[]);
+      }
+      case "POST /api/unlinked/link": {
+        // Link the first unlinked mention of note `target`'s title in note `path`.
+        const body = await readJson<{ path?: string; target?: string }>(req);
+        const r = rt();
+        const p = String(body.path ?? "");
+        const title = r.store.known.get(String(body.target ?? ""))?.meta.title;
+        if (!title) throw new HttpError(404, "That note isn't there any more.");
+        const cur = await r.store.read(p);
+        const out = linkFirstMention(cur.text, title);
+        if (out === null) return send(res, 200, { changed: 0 });
+        const result = await r.store.write(p, out, cur.hash);
+        r.saved([result.path ?? p]);
+        broadcast({ type: "note-changed", path: result.path ?? p, hash: result.hash });
+        broadcast({ type: "notes-changed" });
+        return send(res, 200, { changed: 1 });
+      }
+      case "GET /api/links/count": {
+        // How many notes link to this title (before offering to update them after a rename).
+        const title = url.searchParams.get("title") ?? "";
+        const r = rt();
+        r.flushIndex?.();
+        const except = url.searchParams.get("except") ?? "";
+        return send(res, 200, { count: r.search.backlinks([linkKey(title)]).filter((b) => b.path !== except).length });
+      }
+      case "POST /api/links/rename": {
+        // A note's title changed: point [[links]] to the old title at the new one.
+        const body = await readJson<{ from?: string; to?: string }>(req);
+        const from = String(body.from ?? "");
+        const to = String(body.to ?? "");
+        if (!linkKey(from) || !linkKey(to)) throw new HttpError(400, "Both titles are needed.");
+        const r = rt();
+        r.flushIndex?.();
+        const changed: string[] = [];
+        let total = 0;
+        for (const b of r.search.backlinks([linkKey(from)])) {
+          const cur = await r.store.read(b.path).catch(() => null);
+          if (!cur) continue;
+          const out = renameLinks(cur.text, from, to);
+          if (!out.count) continue;
+          const result = await r.store.write(b.path, out.text, cur.hash);
+          const saved = result.path ?? b.path;
+          changed.push(saved);
+          total += out.count;
+          broadcast({ type: "note-changed", path: saved, hash: result.hash });
+        }
+        if (changed.length) {
+          r.saved(changed);
+          broadcast({ type: "notes-changed" });
+        }
+        return send(res, 200, { notes: changed.length, links: total });
       }
       case "GET /api/history": {
         if (parseOutsidePath(url.searchParams.get("path") ?? "")) return send(res, 200, []); // not in the notes repo

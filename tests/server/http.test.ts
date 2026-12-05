@@ -83,6 +83,7 @@ async function start(passwordHash?: string, opts: { allowedHosts?: string[]; noR
     base,
     saved,
     app,
+    runtime,
     close: () => new Promise<void>((r) => app.server.close(() => r())),
   };
 }
@@ -1005,6 +1006,63 @@ describe("HTTP API: podcasts", () => {
       await fake.close();
       fs.rmSync(s.dir, { recursive: true, force: true });
       fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("Obsidian extras' routes", () => {
+  const H = { "Content-Type": "application/json", "X-Notes-App": "1" };
+
+  test("tags, templates, unlinked mentions and renaming links", async () => {
+    const s = await start();
+    try {
+      const { store, search } = s.runtime;
+      const put = async (p: string, text: string) => {
+        const { hash } = await store.write(p, text, null);
+        search.upsert(p, hash, text);
+      };
+      await put("Home/a.md", "# Garden plan\n\nSeeds for #garden and #garden/beds.\n");
+      await put("Home/b.md", "---\ntags: [work]\n---\n# Beans\n\nThe garden plan says beans. See [[Garden plan#Seeds|seeds]] too.\n");
+      await put("Home/c.md", "# Other\n\nAlso the Garden Plan, and `garden plan` in code.\n");
+      await put("Work/d.md", "# Work thing\n\n#garden at work\n");
+
+      // Inline #tags are in the note list, after front matter's.
+      const list = (await (await fetch(`${s.base}/api/notes`)).json()) as { path: string; tags: string[] }[];
+      assert.deepEqual(list.find((n) => n.path === "Home/a.md")?.tags, ["garden", "garden/beds"]);
+      assert.deepEqual(list.find((n) => n.path === "Home/b.md")?.tags, ["work"]);
+
+      // tag: search, alone and with words; nested tags count; one mode only.
+      const find = async (q: string) => ((await (await fetch(`${s.base}/api/search?q=${encodeURIComponent(q)}&mode=home`)).json()) as { path: string }[]).map((h) => h.path);
+      assert.deepEqual(await find("tag:garden"), ["Home/a.md"]);
+      assert.deepEqual(await find("tag:garden/beds"), ["Home/a.md"]);
+      assert.deepEqual(await find("#work beans"), ["Home/b.md"]);
+      assert.deepEqual(await find("tag:garden beans"), []);
+
+      // Unlinked mentions: b (which also links with a heading) and c; not the code span, not a itself.
+      const um = (await (await fetch(`${s.base}/api/unlinked?path=Home/a.md`)).json()) as { path: string; context: string }[];
+      assert.deepEqual(um.map((m) => m.path), ["Home/b.md", "Home/c.md"]);
+      assert.match(um[1].context, /Garden Plan/);
+      const linked = await fetch(`${s.base}/api/unlinked/link`, { method: "POST", headers: H, body: JSON.stringify({ path: "Home/c.md", target: "Home/a.md" }) });
+      assert.deepEqual(await linked.json(), { changed: 1 });
+      assert.equal((await store.read("Home/c.md")).text, "# Other\n\nAlso the [[Garden plan|Garden Plan]], and `garden plan` in code.\n");
+
+      // Renaming: count the links to the old title, then rewrite them (heading and alias kept).
+      const c = await fetch(`${s.base}/api/links/count?title=${encodeURIComponent("Garden plan")}&except=Home/a.md`);
+      assert.deepEqual(await c.json(), { count: 1 }); // c.md's new link isn't indexed in this test (no runtime)
+      const r = await fetch(`${s.base}/api/links/rename`, { method: "POST", headers: H, body: JSON.stringify({ from: "Garden plan", to: "Vegetable plan" }) });
+      assert.deepEqual(await r.json(), { notes: 1, links: 1 });
+      assert.match((await store.read("Home/b.md")).text, /\[\[Vegetable plan#Seeds\|seeds\]\]/);
+      assert.equal((await fetch(`${s.base}/api/links/rename`, { method: "POST", headers: H, body: JSON.stringify({ from: "", to: "x" }) })).status, 400);
+
+      // A note made from a template keeps the template's text.
+      const made = await fetch(`${s.base}/api/notes`, { method: "POST", headers: H, body: JSON.stringify({ title: "Mon", mode: "work", text: "# Mon\n\n- [ ] plan\n" }) });
+      assert.equal(made.status, 201);
+      const note = (await made.json()) as { path: string; text: string };
+      assert.match(note.path, /^Work\/\d{8}-\d{6}-mon\.md$/);
+      assert.equal((await store.read(note.path)).text, "# Mon\n\n- [ ] plan\n");
+    } finally {
+      await s.close();
+      fs.rmSync(s.dir, { recursive: true, force: true });
     }
   });
 });

@@ -123,6 +123,28 @@ export interface Appearance {
   smoothScroll: boolean;
   /** Show a Jama preview card when hovering an ID (once an API client is set up in Settings). */
   jamaPreview: boolean;
+  /** Obsidian extras: off = none of their code is loaded. Each feature below also has its own switch. */
+  obsidian: boolean;
+  /** Hovering a [[link]] shows the start of that note. */
+  obsHover: boolean;
+  /** [[Note#Heading]]: headings complete after "#", and following one opens at that heading. */
+  obsHeadings: boolean;
+  /** #tags: highlighted (Ctrl+click searches), tag chips over the note list. */
+  obsTags: boolean;
+  /** "Mentioned in" under the backlinks: notes that write this title without linking it. */
+  obsUnlinked: boolean;
+  /** After a note's title changes, offer to update the [[links]] to it. */
+  obsRenameLinks: boolean;
+  /** New notes from a Templates folder; "Daily" there is used for today's note. */
+  obsTemplates: boolean;
+  /** "> [!note]" style callouts drawn as boxes. */
+  obsCallouts: boolean;
+  /** Word count in the status bar (the selection's, or the note's). */
+  obsWordCount: boolean;
+  /** A fold arrow beside each heading in notes. */
+  obsFolding: boolean;
+  /** The "Open a random note" command. */
+  obsRandom: boolean;
   /** The music player add-on (desktop only): off = none of its code is loaded. */
   music: boolean;
   /** Where the now-playing bar sits. */
@@ -230,6 +252,17 @@ export const DEFAULTS: Appearance = {
   appIcon: "violet",
   iconHue: 0,
   jamaPreview: true,
+  obsidian: false,
+  obsHover: true,
+  obsHeadings: true,
+  obsTags: true,
+  obsUnlinked: true,
+  obsRenameLinks: true,
+  obsTemplates: true,
+  obsCallouts: true,
+  obsWordCount: true,
+  obsFolding: true,
+  obsRandom: true,
   accent: "theme",
   buttons: "filled",
   panels: "shaded",
@@ -265,6 +298,14 @@ function oneOf<T extends string>(v: unknown, allowed: readonly T[], fallback: T)
 
 function num(v: unknown, min: number, max: number, fallback: number): number {
   return typeof v === "number" && Number.isFinite(v) ? Math.round(Math.min(max, Math.max(min, v)) * 1000) / 1000 : fallback;
+}
+
+/** The Obsidian extras' own switches. */
+export type ObsidianFeature = "obsHover" | "obsHeadings" | "obsTags" | "obsUnlinked" | "obsRenameLinks" | "obsTemplates" | "obsCallouts" | "obsWordCount" | "obsFolding" | "obsRandom";
+
+/** True when Obsidian extras are on and so is this one of them. */
+export function obsidianOn(a: Appearance, f: ObsidianFeature): boolean {
+  return a.obsidian && a[f];
 }
 
 export function clampZoom(z: number): number {
@@ -322,6 +363,17 @@ export function validate(raw: unknown): Appearance {
     appIcon: oneOf(r.appIcon, APP_ICONS, d.appIcon),
     iconHue: Math.round(num(r.iconHue, 0, 360 - ICON_HUE_STEP, d.iconHue)),
     jamaPreview: typeof r.jamaPreview === "boolean" ? r.jamaPreview : d.jamaPreview,
+    obsidian: typeof r.obsidian === "boolean" ? r.obsidian : d.obsidian,
+    obsHover: typeof r.obsHover === "boolean" ? r.obsHover : d.obsHover,
+    obsHeadings: typeof r.obsHeadings === "boolean" ? r.obsHeadings : d.obsHeadings,
+    obsTags: typeof r.obsTags === "boolean" ? r.obsTags : d.obsTags,
+    obsUnlinked: typeof r.obsUnlinked === "boolean" ? r.obsUnlinked : d.obsUnlinked,
+    obsRenameLinks: typeof r.obsRenameLinks === "boolean" ? r.obsRenameLinks : d.obsRenameLinks,
+    obsTemplates: typeof r.obsTemplates === "boolean" ? r.obsTemplates : d.obsTemplates,
+    obsCallouts: typeof r.obsCallouts === "boolean" ? r.obsCallouts : d.obsCallouts,
+    obsWordCount: typeof r.obsWordCount === "boolean" ? r.obsWordCount : d.obsWordCount,
+    obsFolding: typeof r.obsFolding === "boolean" ? r.obsFolding : d.obsFolding,
+    obsRandom: typeof r.obsRandom === "boolean" ? r.obsRandom : d.obsRandom,
     music: typeof r.music === "boolean" ? r.music : d.music,
     musicBar: oneOf(r.musicBar, MUSIC_BARS, d.musicBar),
     musicView: oneOf(r.musicView, MUSIC_VIEWS, d.musicView),

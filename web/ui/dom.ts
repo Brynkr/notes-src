@@ -92,7 +92,8 @@ export interface ToastAction {
 
 let toastRoot: HTMLElement | null = null;
 
-export function toast(message: string, kind: "info" | "warn" | "error" = "info", actions: ToastAction[] = [], ms = 7000): void {
+/** Show a toast; returns a function that takes it away. */
+export function toast(message: string, kind: "info" | "warn" | "error" = "info", actions: ToastAction[] = [], ms = 7000): () => void {
   if (!toastRoot) {
     toastRoot = h("div", { class: "toasts", role: "status", "aria-live": "polite" });
     document.body.append(toastRoot);
@@ -109,6 +110,7 @@ export function toast(message: string, kind: "info" | "warn" | "error" = "info",
   );
   toastRoot.append(el);
   if (ms > 0) setTimeout(close, ms);
+  return close;
 }
 
 /**

@@ -38,7 +38,7 @@ Raspberry Pi (web UI + API) ──────git───┘
 | `GET /api/notes[?mode=home\|work]` | | `NoteMeta[]`, newest first; optionally only one mode |
 | `GET /api/note?path=P` | | `{ path, text, hash, indent? }` (`path` is where the note is now; see Home and Work). Code files only: `indent: { style: "tab"\|"space", size, tabWidth }` when an `.editorconfig` in the file's folder or above it (up to the notes or outside folder, or one with `root = true`) sets `indent_style`, `indent_size` or `tab_width` |
 | `PUT /api/note` | `{ path, text, baseHash }` | `{ hash, conflictCopy?, path? }`; `path` is set when the note had moved into `Home/` and was saved there |
-| `POST /api/notes` | `{ title, mode? }` | `{ path, text, hash }` (server picks the filename, in `Home/` or `Work/`; `mode` defaults to `"home"`) |
+| `POST /api/notes` | `{ title, mode?, text? }` | `{ path, text, hash }` (server picks the filename, in `Home/` or `Work/`; `mode` defaults to `"home"`; `text`, e.g. a filled-in template, replaces the plain `# title` start) |
 | `DELETE /api/note?path=P[&hash=H]` | | moves the note to the Trash: `{ ok: true, trashPath }`, or `409` if `hash` given and the note changed |
 | `GET /api/trash` | | `[{ path, title, deletedMs, size }]`, most recently deleted first |
 | `GET /api/trash/note?path=P` | | `{ path, text }` of a note in the Trash |
@@ -73,8 +73,12 @@ Raspberry Pi (web UI + API) ──────git───┘
 | `GET /api/git/changes[?mode=home\|work]` | | `[{ path, status }]`: files changed since the last commit; `status` is `A`, `M` or `D` |
 | `GET /api/git/commits[?mode=home\|work&limit=N]` | | `[{ commit, parent, timeMs, machine, message, files: [{ path, status }] }]`: recent commits touching the notes folder, newest first (default 50) |
 | `GET /api/git/file?commit=C&path=P` | | `{ text }` of P at commit C (a hash or `HEAD`); `404` if it wasn't there |
-| `GET /api/search?q=Q[&mode=home\|work]` | | `[{ path, title, snippet }]`, optionally only one mode; `snippet` is plain text (Markdown stripped) with matches wrapped in `\u0001`…`\u0002` |
+| `GET /api/search?q=Q[&mode=home\|work]` | | `[{ path, title, snippet }]`, optionally only one mode; `snippet` is plain text (Markdown stripped) with matches wrapped in `\u0001`…`\u0002`. Words `tag:x` or `#x` keep only notes tagged `x` (or nested `x/…`); on their own they list those notes, newest first, with their tags as the snippet |
 | `GET /api/backlinks?path=P` | | `[{ path, title, context }]`: notes that `[[link]]` to P, with the linking line |
+| `GET /api/unlinked?path=P` | | `[{ path, title, context }]`: notes that write P's title without linking it ("unlinked mentions"), with the line |
+| `POST /api/unlinked/link` | `{ path, target }` | `{ changed: 0\|1 }`: in note `path`, turns the first unlinked mention of note `target`'s title into `[[Title]]` (`[[Title\|as written]]` if spelled differently) |
+| `GET /api/links/count?title=T[&except=P]` | | `{ count }`: notes (other than P) with a `[[link]]` to title T |
+| `POST /api/links/rename` | `{ from, to }` | `{ notes, links }`: rewrites every `[[from…]]` link to `[[to…]]`, keeping `#heading` and `\|alias` (after a note's title changed) |
 | `POST /api/sync` | `{}` | runs a git sync now (waits for it), returns sync status |
 | `GET /api/events` | | Server-Sent Events stream (see below) |
 | `GET /api/terminal` | | `{ shells: [{ id, label }], sessions: [{ id, label, exited }] }`: the terminal panel's shells and its running terminals (desktop only, see below) |
@@ -116,6 +120,8 @@ The web UI also uses `GET/PUT /api/settings`, `POST /api/settings/test-remote`, 
 { "path": "Home/20261127-091500-shopping.md", "title": "Shopping", "modifiedMs": 1795700000000,
   "tags": ["home"], "conflict": false, "hash": "3fd3…" }
 ```
+
+`tags` are the front matter's `tags:` followed by the note's inline `#tags` (outside code), without the `#`, no repeats.
 
 Sync status:
 

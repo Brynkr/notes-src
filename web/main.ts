@@ -13,7 +13,10 @@ import { BufferStore } from "./state/buffers.ts";
 import { Workspace } from "./state/workspace.ts";
 import { h, icons, isMac, toast } from "./ui/dom.ts";
 import { PaneGrid } from "./ui/panes.ts";
-import { editorForTarget, refreshGitMarks, type EditorPrefs } from "./editor/cm.ts";
+import { editorForTarget, refreshGitMarks, setObsidianHost, type EditorPrefs } from "./editor/cm.ts";
+import type { ObsidianEditorOpts } from "./editor/obsidian.ts";
+import type { ObsidianApp } from "./obsidianapp.ts";
+import { fillTemplate, findHeading, localDate } from "../shared/markdown.ts";
 import { editorCommands } from "./editor/commands.ts";
 import { allCommands, formatSequence, installKeys, keysFor, keysSuspended, onKeysChanged, onSuspend, registerCommands, type KeyCommand } from "./keys/keys.ts";
 import { startPerfMonitor } from "./perfmon.ts";
@@ -25,7 +28,7 @@ import { setJamaPreview, setJamaUrl } from "./editor/jama.ts";
 import { Sidebar } from "./ui/sidebar.ts";
 import { ConflictBanner, originalOf, StatusBar } from "./ui/statusbar.ts";
 import { QuickSwitcher } from "./ui/switcher.ts";
-import { APP_ICONS, AppearanceStore, iconFile, type Appearance } from "./appearance/prefs.ts";
+import { APP_ICONS, AppearanceStore, iconFile, obsidianOn, type Appearance } from "./appearance/prefs.ts";
 import { setWindowIcon } from "./native.ts";
 import { explainGitProblem } from "../shared/gitproblems.ts";
 import { setMusicAvailable, setPodcastsAvailable, TopBar } from "./ui/appearance.ts";
@@ -77,10 +80,13 @@ function isOrContains(skipped: string, note: string): boolean {
   return note.startsWith(skipped) || `/${skipped}`.endsWith(`/${note.slice(0, note.lastIndexOf("/") + 1)}`);
 }
 
-async function createNote(title: string, toSide = false): Promise<void> {
+/** `template`: a template note's path (Obsidian extras), filled in for the new note. */
+async function createNote(title: string, toSide = false, template: string | null = null): Promise<void> {
   try {
     const attempt = status?.lastAttemptMs ?? null;
-    const note = await api.create(title, mode.value);
+    const clean = title.trim() || "Untitled";
+    const text = template ? fillTemplate(await noteText(template), clean) : undefined;
+    const note = await api.create(title, mode.value, text);
     newNotes.set(note.path, { title: title.trim() || "Untitled", attempt });
     buffers.adopt(note.path, note.text, note.hash);
     // Cursor after the "# Title" line, ready to type.
@@ -250,6 +256,7 @@ function patchNotes(changed: NoteMeta[]): boolean {
   sidebar.setNotes(modeNotes());
   if (!ide.value) switcher.listChanged();
   grid.notesChanged();
+  obsidianApp?.notesChanged();
   sidebar.setActivePath(workspace.active.notePath);
   return true;
 }
@@ -284,6 +291,7 @@ async function refreshNotes(): Promise<void> {
       switcher.listChanged();
       if (first) performance.mark("notes:list-shown"); // after the list is drawn
       grid.notesChanged();
+      obsidianApp?.notesChanged();
       sidebar.setActivePath(workspace.active.notePath);
       explorer?.setActivePath(workspace.active.notePath);
     } catch {
@@ -373,7 +381,11 @@ const sidebar = new Sidebar({
   showTrash: () => void showTrash(),
   today: openDailyNote,
   open: openNote,
-  create: createNote,
+  create: (title) => {
+    const t = pendingTemplate;
+    pendingTemplate = null;
+    return createNote(title, false, t);
+  },
   collapse: () => setSidebarOpen(false),
   mode: () => mode.value,
   setMode: (m) => mode.set(m),
@@ -419,6 +431,7 @@ function editorPrefs(a = appearance.value): EditorPrefs {
     spellcheck: a.spellcheck,
     closeBrackets: a.closeBrackets,
     underscoreRules: a.underscoreRules,
+    obsidian: obsidianEditor(a),
     minimap: ide.value && a.minimap && !a.performance,
     performance: a.performance,
   };
@@ -447,21 +460,99 @@ async function applyIde(): Promise<void> {
 ide.onChange(() => void applyIde());
 sidebar.modeChanged();
 
-/** Today's note, titled YYYY-MM-DD (local date): open it, or create it. */
+/** Today's note, titled YYYY-MM-DD (local date): open it, or create it (from the "Daily" template, with Obsidian extras). */
 function openDailyNote(): void {
-  const d = new Date();
-  const title = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+  const title = localDate(new Date());
   const hit = modeNotes().find((n) => n.title === title && !n.conflict);
   if (hit) openNote(hit.path, false);
+  else if (obsidianOn(appearance.value, "obsTemplates")) void loadObsidianApp().then((m) => createNote(title, false, m.dailyTemplate()?.path ?? null), () => createNote(title));
   else void createNote(title);
 }
 
 /** Follow a wiki link: open the note, or create it if it doesn't exist yet. */
-function followLink(target: string, toSide: boolean): void {
+function followLink(target: string, toSide: boolean, heading: string | null = null): void {
   // Same mode first, so Home and Work can each have a note called "Ideas".
   const hit = resolveLink(target, modeNotes()) ?? resolveLink(target, notes);
-  if (hit) openNote(hit.path, toSide);
-  else void createNote(target, toSide);
+  if (!hit) return void createNote(target, toSide);
+  openNote(hit.path, toSide);
+  if (heading && obsidianOn(appearance.value, "obsHeadings")) void jumpToHeading(hit.path, heading);
+}
+
+// --- Obsidian extras (Appearance → Obsidian extras) ----------------------------------
+
+/** A note's text: its open buffer's, else the server's. */
+async function noteText(path: string): Promise<string> {
+  return buffers.get(path)?.doc.toString() ?? (await api.read(path)).text;
+}
+
+/** [[Note#Heading]]: once the note is open, put the cursor on that heading. */
+async function jumpToHeading(path: string, heading: string): Promise<void> {
+  const buffer = await buffers.open(path).catch(() => null);
+  const hit = buffer && findHeading(buffer.doc.toString(), heading);
+  if (hit) await grid.selectInActive(path, hit.line, 0, 0);
+  else toast(`No heading “${heading}” in that note.`, "info", [], 2500);
+}
+
+/** The editor side's switches (null: none on, nothing loads). */
+function obsidianEditor(a: Appearance): ObsidianEditorOpts | null {
+  if (!a.obsidian) return null;
+  const o = { hover: a.obsHover, headings: a.obsHeadings, tags: a.obsTags, callouts: a.obsCallouts, folding: a.obsFolding, wordCount: a.obsWordCount };
+  return Object.values(o).some(Boolean) ? o : null;
+}
+
+/** The template the next new note (from the sidebar's title box) is made from. */
+let pendingTemplate: string | null = null;
+let obsidianApp: ObsidianApp | null = null;
+let obsidianLoading: Promise<ObsidianApp> | null = null;
+function loadObsidianApp(): Promise<ObsidianApp> {
+  obsidianLoading ??= import("./obsidianapp.ts").then((m) => {
+    obsidianApp = new m.ObsidianApp({
+      prefs: () => appearance.value,
+      notes: () => notes,
+      modeNotes,
+      mode: () => mode.value,
+      buffers,
+      openPaths: () => workspace.state.panes.flatMap((p) => (p.notePath ? [p.notePath] : [])),
+      activeView: () => grid.activeView(),
+      activePath: () => workspace.active.notePath,
+      openNote,
+      askTitle: (t) => {
+        setSidebarOpen(true);
+        sidebar.showNew();
+        pendingTemplate = t.path; // after showNew, which starts a plain note
+        toast(`New note from “${t.title}”: type its title.`, "info", [], 2500);
+      },
+      openNew: (path, text, hash) => {
+        buffers.adopt(path, text, hash);
+        workspace.open(path, undefined, text.length);
+        void refreshNotes();
+        grid.focusActive();
+      },
+      restoreFocus: () => grid.focusActive(),
+    });
+    statusbar.el.querySelector(".spacer")?.after(obsidianApp.wordsEl);
+    obsidianApp.applyPrefs();
+    return obsidianApp;
+  });
+  obsidianLoading.catch(() => (obsidianLoading = null)); // offline before it was ever loaded: try again later
+  return obsidianLoading;
+}
+
+/** Turn Obsidian extras' app side on or off (the editor side follows editorPrefs). */
+function applyObsidian(): void {
+  const a = appearance.value;
+  sidebar.setTagChips(obsidianOn(a, "obsTags"));
+  if (a.obsidian) void loadObsidianApp().then(() => obsidianApp?.applyPrefs(), () => undefined);
+  else obsidianApp?.applyPrefs();
+}
+
+/** A command that needs one of the extras: run it, or say where to turn it on. */
+function withObsidian(f: Parameters<typeof obsidianOn>[1], name: string, run: (app: ObsidianApp) => void): void {
+  if (!obsidianOn(appearance.value, f)) {
+    toast(`${name} is one of the Obsidian extras: turn it on in Appearance.`, "info", [], 3500);
+    return;
+  }
+  void loadObsidianApp().then(run, () => toast(`${name} needs a connection the first time.`, "warn"));
 }
 
 let linkKeys = new Set<string>();
@@ -497,8 +588,28 @@ const grid = new PaneGrid({
     exists: (target) => linkKeys.has(linkKey(target)),
     follow: followLink,
   },
+  unlinkedOn: () => obsidianOn(appearance.value, "obsUnlinked"),
+  linkMention: async (path, target) => {
+    try {
+      await buffers.flushAll();
+      const r = await api.linkMention(path, target);
+      if (!r.changed) toast("That mention isn't there any more.", "info", [], 2500);
+    } catch (err) {
+      toast(`Couldn't link it: ${(err as Error).message}`, "error");
+    }
+  },
   newNote: () => showNewNote(),
   extraKeys: () => [],
+});
+
+setObsidianHost({
+  resolve: (target) => resolveLink(target, modeNotes()) ?? resolveLink(target, notes),
+  read: noteText,
+  searchTag: (tag) => {
+    setSidebarOpen(true);
+    sidebar.searchFor(`tag:${tag}`);
+  },
+  stats: (view) => obsidianApp?.countSoon(view),
 });
 
 /** IDE quick open: the mode's files by their path in the mode, outside folders' as "<folder name>/…". */
@@ -934,17 +1045,24 @@ appearance.onChange((a, changed) => {
   else if (musicAddon && changed.some((k) => k.startsWith("music"))) musicAddon.applyPrefs(a);
   if (changed.includes("podcasts")) applyPodcasts();
   else if (podcastAddon && changed.some((k) => k.startsWith("podcast"))) podcastAddon.applyPrefs(a);
-  if (changed.some((k) => k === "lineNumbers" || k === "activeLine" || k === "spellcheck" || k === "closeBrackets" || k === "underscoreRules" || k === "minimap" || k === "performance")) {
+  const obsidian = changed.some((k) => k === "obsidian" || k.startsWith("obs"));
+  if (obsidian || changed.some((k) => k === "lineNumbers" || k === "activeLine" || k === "spellcheck" || k === "closeBrackets" || k === "underscoreRules" || k === "minimap" || k === "performance")) {
     grid.applyEditorPrefs(editorPrefs(a));
+  }
+  if (obsidian) {
+    applyObsidian();
+    grid.notesChanged(); // unlinked mentions on or off
   }
   // Fonts and sizes change line heights: let the editors re-measure.
   requestAnimationFrame(() => grid.remeasure());
 });
+applyObsidian();
 const main = h("main", { class: "main" }, topbar.el, banner.el, grid.el, terminalHost, musicSlots.bottom, podcastSlots.bottom, statusbar.el);
 sidebar.el.querySelector(".sidebar-foot")?.before(musicSlots.sidebar, podcastSlots.sidebar);
 const root = h("div", { class: "app" }, sidebar.el, resizer, scrim, main, switcher.el);
 
 function showNewNote(): void {
+  pendingTemplate = null;
   setSidebarOpen(true);
   sidebar.showNew();
 }
@@ -982,6 +1100,8 @@ narrowQuery.addEventListener("change", () => {
 
 workspace.onChange((s, structural) => {
   applyChrome();
+  obsidianApp?.track();
+  obsidianApp?.countSoon(null);
   if (structural) {
     grid.render();
     sidebar.setActivePath(workspace.active.notePath);
@@ -1078,6 +1198,9 @@ registerCommands([
   }),
   app("toggleIde", "Switch IDE mode on or off", [], () => ide.set(!ide.value)),
   app("dailyNote", "Today's note", ["Alt-d"], () => openDailyNote()),
+  app("newFromTemplate", "New note from template", [], () => withObsidian("obsTemplates", "Templates", (o) => void o.newFromTemplate())),
+  app("newTemplate", "New template", [], () => withObsidian("obsTemplates", "Templates", (o) => void o.newTemplate())),
+  app("randomNote", "Open a random note", [], () => withObsidian("obsRandom", "Random note", (o) => o.randomNote())),
   app("togglePin", "Pin or unpin this note", ["Alt-p"], () => {
     const p = workspace.active.notePath;
     if (!p || !isNotePath(p)) return false;

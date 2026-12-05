@@ -12,7 +12,15 @@ import { isMac } from "../ui/dom.ts";
 export interface LinkHost {
   notes(): NoteMeta[];
   exists(target: string): boolean;
-  follow(target: string, toSide: boolean): void;
+  /** `heading`: a [[Note#Heading]] link's heading (used when Obsidian extras' heading links are on). */
+  follow(target: string, toSide: boolean, heading?: string | null): void;
+}
+
+type Completer = (ctx: CompletionContext) => CompletionResult | null | Promise<CompletionResult | null>;
+/** Obsidian extras: headings after "[[Note#" (web/editor/obsidian.ts); null when off. */
+let headingCompleter: Completer | null = null;
+export function setHeadingCompleter(f: Completer | null): void {
+  headingCompleter = f;
 }
 
 /** Dispatch to redraw link styling after the set of notes changes. */
@@ -43,13 +51,13 @@ export function wikiLinks(host: LinkHost): Extension {
       const el = (e.target as HTMLElement).closest<HTMLElement>(".cm-wikilink");
       if (!el?.dataset.target) return false;
       e.preventDefault();
-      host.follow(el.dataset.target, e.shiftKey || e.altKey);
+      host.follow(el.dataset.target, e.shiftKey || e.altKey, el.dataset.heading ?? null);
       view.focus();
       return true;
     },
   });
 
-  return [plugin, clicks, autocompletion({ override: [completeTitles(host)], activateOnTyping: true, icons: false })];
+  return [plugin, clicks, autocompletion({ override: [completeTitles(host), (ctx) => (headingCompleter ? headingCompleter(ctx) : null)], activateOnTyping: true, icons: false })];
 }
 
 function build(view: EditorView, host: LinkHost): DecorationSet {
@@ -63,7 +71,7 @@ function build(view: EditorView, host: LinkHost): DecorationSet {
       link.to,
       Decoration.mark({
         class: ok ? "cm-wikilink" : "cm-wikilink cm-wikilink-missing",
-        attributes: { "data-target": link.target, title: ok ? `${isMac ? "⌘" : "Ctrl"}+click to open` : `${isMac ? "⌘" : "Ctrl"}+click to create “${link.target}”` },
+        attributes: { "data-target": link.target, ...(link.heading ? { "data-heading": link.heading } : {}), title: ok ? `${isMac ? "⌘" : "Ctrl"}+click to open` : `${isMac ? "⌘" : "Ctrl"}+click to create “${link.target}”` },
       }),
     );
   }
@@ -71,11 +79,11 @@ function build(view: EditorView, host: LinkHost): DecorationSet {
 }
 
 /** The wiki link under the cursor, if any. */
-export function linkAtCursor(view: EditorView): string | null {
+export function linkAtCursor(view: EditorView): { target: string; heading: string | null } | null {
   const pos = view.state.selection.main.head;
   const line = view.state.doc.lineAt(pos);
   for (const link of parseWikiLinks(line.text)) {
-    if (pos >= line.from + link.from && pos <= line.from + link.to) return link.target;
+    if (pos >= line.from + link.from && pos <= line.from + link.to) return { target: link.target, heading: link.heading };
   }
   return null;
 }
