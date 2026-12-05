@@ -42,7 +42,7 @@ export function obsidianExtension(o: ObsidianEditorOpts, host: ObsidianHost): Ex
     o.hover ? linkHover(host) : [],
     o.tags ? [tagMarks, tagClicks(host)] : [],
     o.callouts ? callouts : [],
-    o.folding ? [foldGutter(), keymap.of(foldKeymap)] : [],
+    o.folding ? [foldGutter({ markerDOM: foldMarker }), keymap.of(foldKeymap)] : [],
     o.wordCount
       ? [
           EditorView.updateListener.of((u) => {
@@ -52,6 +52,17 @@ export function obsidianExtension(o: ObsidianEditorOpts, host: ObsidianHost): Ex
       : [],
     theme,
   ];
+}
+
+// --- fold arrows -----------------------------------------------------------------
+
+/** A chevron sized to the text (CodeMirror's default "⌄" is tiny): pointing down when open, right when folded. */
+function foldMarker(open: boolean): HTMLElement {
+  const el = document.createElement("span");
+  el.className = open ? "cm-fold-marker" : "cm-fold-marker cm-fold-marker-closed";
+  el.title = open ? "Fold" : "Unfold";
+  el.innerHTML = '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 6l4 4 4-4"/></svg>';
+  return el;
 }
 
 // --- reading other notes (hover and heading completion), cached briefly ---------
@@ -277,6 +288,12 @@ const theme = EditorView.baseTheme({
   ".cm-note-tip": { display: "grid", gap: "6px", padding: "10px 12px", maxWidth: "min(460px, 80vw)", fontFamily: "var(--ui-font)", fontSize: "13px" },
   ".cm-note-tip-title": { fontWeight: "600", color: "var(--ink)" },
   ".cm-note-tip-body": { color: "var(--muted)", whiteSpace: "pre-line", maxHeight: "16em", overflow: "hidden", lineHeight: "1.45" },
+  // The gutter's font is small (12px), so sizes follow the text zoom instead: about 16px at 100%.
+  ".cm-foldGutter .cm-gutterElement:has(.cm-fold-marker)": { padding: "0 4px", opacity: "0.85", color: "var(--muted)" },
+  ".cm-fold-marker": { display: "inline-flex", alignItems: "center", justifyContent: "center", width: "calc(22px * var(--zoom, 1))", height: "100%", minHeight: "calc(22px * var(--zoom, 1))", cursor: "pointer", borderRadius: "var(--r-sm)" },
+  ".cm-fold-marker:hover": { background: "var(--panel-2)" },
+  ".cm-fold-marker svg": { width: "calc(16px * var(--zoom, 1))", height: "calc(16px * var(--zoom, 1))", transition: "transform 0.12s" },
+  ".cm-fold-marker-closed svg": { transform: "rotate(-90deg)" },
   ".cm-tag": { color: "var(--accent)", background: "var(--accent-soft)", borderRadius: "var(--r-sm)", padding: "0 2px" },
   ".cm-line.cm-callout": { "--callout": "var(--accent)", borderLeft: "3px solid var(--callout)", background: "color-mix(in srgb, var(--callout) 9%, transparent)", paddingLeft: "10px !important" },
   ".cm-line.cm-callout-ok": { "--callout": "var(--ok)" },
