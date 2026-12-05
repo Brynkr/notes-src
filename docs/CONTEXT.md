@@ -1,0 +1,122 @@
+# Context: catch up quickly
+
+The short version of this project, for a new session. Read this first. It replaces reading `HANDOVER.md` end to end: HANDOVER is about 35,000 tokens, mostly a dated decision log. Read HANDOVER by section when a task needs it (the table at the end says which). Keep this file current: when a change adds a module, moves a responsibility or adds a rule, update the map below in the same commit. Keep it under about 250 lines.
+
+## What it is
+
+A Git-backed Markdown notes app for one owner on Windows, Linux, macOS and a Raspberry Pi 2.
+- A Node/TypeScript server (`server/`), with no runtime npm dependencies, serves a CodeMirror web UI (`web/`).
+- Notes are `.md` files in a git repo. The server syncs them by running the system `git` binary.
+- The desktop opens a small native window (`desktop/`: WebView2, WebKitGTK, WKWebView). The phone uses the Pi's web UI over Tailscale. KindleHub (a KOReader plugin) talks to `docs/API.md`.
+- Two modes: notes in `Home/` and `Work/`. IDE mode turns the sidebar into a file tree for code, including "outside folders" that aren't in the repo.
+- Optional add-ons, all desktop only: terminal, music player, podcast player.
+
+## The running picture
+
+```
+desktop window / browser / phone ──HTTP+SSE──> server/http.ts ──> NotesRuntime (one notes folder)
+                                     (WebSocket: terminal)            NoteStore (all note writes)
+                                                                      SyncEngine + Scheduler ──> git.ts ──> git
+                                                                      Watcher, SearchIndex (SQLite FTS5)
+                                   main.ts also owns: MusicLibrary, Podcasts, Terminals, OutsideFolders, GlobalKeys
+```
+- `exposed()` (other machines can reach the server, e.g. the Pi) turns off the desktop-only features. Their routes answer 403.
+- `NotesRuntime` (`server/runtime.ts`) holds everything tied to one notes folder. Settings can stop it and start another without restarting the process.
+- Events go to pages over SSE (`GET /api/events`), typed as `ServerEvent` in `shared/types.ts`.
+
+## Where state lives
+
+| What | Where |
+|---|---|
+| Notes, `.trash/`, each mode's `.notes-order` (pins, order), `images/`, `.podcasts/<machine>.json` | the notes repo, committed by sync |
+| Settings (`config.json`) | `configDir()`: `%APPDATA%\notes-app`, `~/.config/notes-app` |
+| Search index, note cache, logs (`logs/notes.log`), music cache, `podcasts/` (state, feeds, downloads, art) | `dataDir()`: `%LOCALAPPDATA%\notes-app`, `~/.local/share/notes-app` |
+| Secrets (Jama API secret) | the OS credential store (`server/secrets.ts`) |
+| Layout, open panes, appearance prefs, players' "now playing" | the page's `localStorage` (`notes-app:*:v1` keys), per device |
+
+## Module map
+
+The biggest files are marked ⚠. Search them with Grep and read line ranges rather than whole files.
+
+**server/**
+- `main.ts` ⚠: entry. CLI, settings, starting and swapping the runtime, wiring add-ons, shutdown (podcasts flush, then final sync).
+- `http.ts` ⚠ (1.2k lines): every route is one `case "METHOD /path"` in one switch. Auth, CSRF (`X-Notes-App` header), Host checks, SSE, static files, `sendFile` with Range. `AppContext` is how main.ts hands it things.
+- `runtime.ts`: `NotesRuntime`. Start, `saved()` (indexing and sync scheduling), events on merges, `podcastRepo()`, history and diagnostics.
+- `notes.ts` ⚠: `NoteStore`, the single write path. Worktree lock, `baseHash` conflict check, `.trash`, images, order file, podcast files, folder list.
+- `git.ts`: the only place git is spawned (`Git.run` / `Git.exclusive` queue). Classifies errors.
+- `sync.ts`: `SyncEngine` (commit, fetch, merge, conflict copies, merges `.notes-order` and podcast files, push and retry) and `SyncScheduler` (idle, interval, focus, shutdown).
+- `watcher.ts` (fs.watch and rescans), `search.ts` (FTS5), `settings.ts` (validate, clone or adopt, remote), `config.ts` (config, flags, dirs, password hash).
+- `log.ts` (event log), `diagnostics.ts` (route timings), `appwindow.ts` (opening the native window), `sea.ts` (single-executable mode).
+- IDE mode: `folders.ts` (outside folders), `projectgit.ts` (git for those: commit, pull, push; never destructive), `editorconfig.ts`.
+- Add-ons: `terminal.ts` and `ws.ts` (PTY helper and WebSocket), `music.ts` and `musictags.ts` (library and tag readers), `podcasts.ts` ⚠ and `feeds.ts` (podcast library, Apple directory, RSS/Atom/OPML parser), `hotkeys.ts` (system-wide keys via `notes-hotkeys.exe`), `jama.ts` (Jama hover previews), `secrets.ts`.
+
+**shared/** (used by both sides; pure, unit-tested)
+- `types.ts`: every API and event type. Change this first when an API changes.
+- `files.ts` (which files count as notes, text or hidden), `modes.ts` (Home/Work), `markdown.ts` (titles, front matter), `links.ts` (`[[wiki links]]`), `fuzzy.ts`.
+- `order.ts` (sidebar order file and its merge), `podcastsync.ts` (podcast file and its merge), `conflicts.ts`, `diff.ts`, `grep.ts`, `gitproblems.ts`, `podcasts.ts` (genres, countries), `version.ts`.
+
+**web/**
+- `main.ts` ⚠ (1.4k lines): wires the whole UI. The command and key table (`app(...)` entries), server events, the add-on loaders (`loadMusic`, `loadPodcasts`, `loadTerminal`), and dialogs loaded on demand.
+- `api.ts`: fetch wrappers, one per route.
+- `state/`: `buffers.ts` (one buffer per open file, autosave, crash stash), `workspace.ts` (layout, panes, tabs), `mode.ts`, `ide.ts`.
+- `editor/`: `cm.ts` (CodeMirror setup; panes sharing a buffer replay edits), `wikilinks.ts`, `images.ts`, `tasks.ts`, `jama.ts`, `commands.ts`, `symbols.ts`, `codeextras.ts`, `lazylang.ts` and `languages.ts` (parsers load on demand), `minimap.ts`.
+- `ui/`: `panes.ts`, `sidebar.ts`, `statusbar.ts`, `switcher.ts`, `palette.ts`, `settings.ts`, `appearance.ts` (the Appearance dialog, including the add-on switches), `keyboard.ts`, `history.ts`, `trash.ts`, `diagnostics.ts`, `explorer.ts` and `findinfiles.ts` and `diffview.ts` (IDE mode), `terminal.ts`, `music.ts` ⚠, `podcasts.ts` ⚠ (1.9k lines), `dom.ts` (the `h()` helper and icons).
+- `appearance/prefs.ts` (every per-device pref, with validation) and `themes.ts` (colours, contrast-checked). `keys/keys.ts` is the rebindable key table.
+- `native.ts` (requests to the desktop window, such as folder pickers), `perfmon.ts`, `errorlog.ts`, `ide.ts` (the IDE chunk's entry).
+
+**Elsewhere**
+- `desktop/`: `windows/NotesWindow.cs` (WebView2 host), `NotesPty.cs`, `NotesHotkeys.cs` (all C# 5, built by `scripts/build-window.mjs`); `notes-window.py` (GTK); `macos/NotesWindow.swift`.
+- `scripts/`: `build.mjs` (esbuild; prints app.js size and chunks), `update.mjs`, `package.mjs`, `build-exe.mjs`, `icons.mjs`, `git-hooks/post-merge` (auto-install after main changes).
+- `installer/`: `install.ps1`, `install.sh`, uninstallers, icons.
+
+## How things flow
+
+- **Typing → disk → GitHub:** the page's buffer autosaves through `PUT /api/note` with `baseHash`. `NoteStore.write` takes the worktree lock and checks the hash (409 if the file changed underneath). Then `runtime.saved()` queues indexing and `scheduler.noteSaved()`. The scheduler commits, fetches, merges and pushes after an idle gap. Fetch and push never hold the worktree lock.
+- **Changes from elsewhere:** a merge emits `merged(paths)`. The runtime pokes the watcher, which emits `note-changed` and `notes-changed`. A changed `.notes-order` emits `order-changed`; changed `.podcasts/` files make Podcasts re-read the repo.
+- **Conflicts:** a conflict copy `name (conflict YYYY-MM-DD host).md` is kept beside the note, never with markers. Order and podcast files are merged instead.
+- **Add-on pattern** (music and podcasts; copy it for a new one):
+  - A pref switch in `prefs.ts`, plus its row in `ui/appearance.ts`.
+  - A lazy `import()` in `main.ts` when the pref is on, so the code is its own chunk.
+  - A server object in `main.ts` behind `exposed()`, and routes in `http.ts` that answer 403 when it's missing.
+  - An `AppInfo` flag, so the page knows the feature is available.
+  - Events with a version number, and `listJson()` with an ETag and 304.
+- **A new API route:**
+  - the types in `shared/types.ts`
+  - a `case` in `http.ts`
+  - a wrapper in `web/api.ts`
+  - a row in `docs/API.md` (other clients depend on it)
+  - a test in `tests/server/http.test.ts`.
+- **A new command or key:** an `app("id", "Label", ["Ctrl-…"], fn)` entry in `web/main.ts`'s command table (it then shows in the palette and Settings → Keyboard).
+
+## Tests: which, and reading them cheaply
+
+| Command | Covers | Time |
+|---|---|---|
+| `npm run typecheck` | everything (tsc) | ~20 s |
+| `npm test` | `tests/{shared,server,sync,web}` with node:test; real git in temp repos | ~1–2 min |
+| `node --test tests/server/podcasts.test.ts` | one file (add `--test-name-pattern=…` for one test) | seconds |
+| `npm run test:ui` | build, then headless Chrome: smoke, features, offline, appearance, ide, extras, perf | ~15 min |
+| `node tests/ui/extras.mjs` (after `node scripts/build.mjs`) | one UI suite | 2–5 min |
+| `npm run test:perf` | budgets (2,000 notes, an 8,000-line note, 10k songs) | ~5 min |
+
+- **Keep output small.** For example, `npm test 2>&1 | grep -E "^ℹ (tests|pass|fail)|^not ok|✖"`. UI suites print one line per step: grep for `FAILED|All .* passed`. Run long suites in the background and write the log to a file.
+- **Fakes, nothing online:**
+  - `tests/fakejama.mjs`
+  - `tests/fakepodcasts.mjs`: feeds, audio, the directory. `NOTES_PODCAST_DIRECTORY` points the app at it.
+  - `tests/musicfiles.ts`
+  - `tests/helpers.ts`: `makeWorld()` gives a bare remote plus clones A and B.
+- **Screenshots** go to `tests/ui/screenshots/` (numbered by step). Look only at the ones for what you changed.
+- **Known noise on the owner's PC:**
+  - The perf budgets for the music first scan and IDE find in files swing two-fold between runs.
+  - The IDE suite's "git for a project folder … push" step timed out on 5 Dec 2026 on `main` as well.
+  - Don't chase these unless the code you changed is involved; rerun first.
+
+## HANDOVER.md: what to read when
+
+| Task | Read |
+|---|---|
+| Anything | Section 3 (fixed decisions) and Section 5 (open questions: ask, don't guess). Both are short. |
+| Sync, conflicts, git | Section 10 and `tests/sync/`. Grep Section 17 for "sync". |
+| Data model, panes, buffers | Sections 8 and 9, and Section 15 (gotchas). |
+| A feature with history (music, podcasts, IDE, icons, terminal…) | `grep -n "^\*\*[0-9].*<keyword>" HANDOVER.md`, then read just those entries in Section 17. |
+| Recording a decision | Add a dated entry at the end of Section 17. Update Sections 3–5 if they change, and this file if the structure changed. |

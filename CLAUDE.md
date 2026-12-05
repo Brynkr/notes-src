@@ -2,7 +2,7 @@
 
 Git-backed Markdown notes app. TypeScript/Node server (`server/`) serving a CodeMirror web UI (`web/`), syncing a notes folder through the system git binary.
 
-**Read `HANDOVER.md` first.** It is the source of truth: fixed decisions (section 3), defaults (4), open questions to ask the owner about (5), milestone status (12), working agreements (14) and the decision log (17). Update it when a decision is made.
+**Read `docs/CONTEXT.md` first** (short: module map, data flow, where state lives, which tests to run, and which HANDOVER sections a task needs). Don't read `HANDOVER.md` end to end: it is about 35k tokens, mostly the dated decision log. It is still the source of truth: read Sections 3 (fixed decisions) and 5 (open questions) for any real change, other sections when the task needs them, and grep Section 17 (decision log) by keyword. Update HANDOVER when a decision is made, and `docs/CONTEXT.md` when the structure changes.
 
 ## Commands
 
@@ -10,7 +10,7 @@ Git-backed Markdown notes app. TypeScript/Node server (`server/`) serving a Code
 npm install
 npm run build        # esbuild -> dist/server.js + dist/web/
 npm run typecheck    # tsc --noEmit (TypeScript 7)
-npm test             # node:test, runs .ts directly; real git against temp repos
+npm test             # node:test, runs .ts directly; real git against temp repos (quiet: | grep -E "^ℹ (pass|fail)|^not ok|✖")
 npm run test:ui      # builds, then headless Chrome end-to-end: smoke, features, offline, appearance, ide, extras, perf (set CHROME=... if not found)
 npm run test:perf    # performance budgets only: start-up, opening, typing, scrolling, search, server (PROFILE=1 / TRACE=1 / SERVER_PROF=1 for profiles)
 npm run package      # release/*.zip + *.tar.gz with installers

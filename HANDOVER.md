@@ -4,6 +4,7 @@ Purpose of this document: give an AI coding assistant (or a human) everything ne
 
 ## 1. How to use this document
 
+- **New session:** start with `docs/CONTEXT.md` (the short version: module map, flows, tests, and which sections here a task needs). Read this document by section, not end to end.
 - Treat **Section 3 (Decisions made)** as fixed requirements.
 - Treat **Section 4 (Recommended defaults)** as the working plan. Follow it unless the owner says otherwise, and flag it when you deviate.
 - Treat **Section 5 (Open questions)** as things to ask the owner before building the parts that depend on them. Do not guess.
