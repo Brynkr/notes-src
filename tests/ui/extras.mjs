@@ -1,7 +1,8 @@
 // 28 Nov additions, in headless Chrome: IDE code loading on demand, the IDE
 // minimap, Ctrl+N, the top-left sidebar toggle, multiple cursors, the "AI
 // look" appearance switches, Jama links, images in notes, the terminal panel
-// the music player add-on and Jama hover previews (against a fake Jama).
+// the music player add-on, the podcast player add-on (against a stand-in
+// directory and feeds) and Jama hover previews (against a fake Jama).
 // Run: npm run test:ui
 
 import assert from "node:assert/strict";
@@ -12,6 +13,7 @@ import path from "node:path";
 import puppeteer from "puppeteer-core";
 import { CHROME } from "./chrome.mjs";
 import { CLIENT_ID, CLIENT_SECRET, startFakeJama } from "../fakejama.mjs";
+import { startFakePodcasts } from "../fakepodcasts.mjs";
 
 const SHOTS = process.env.SHOTS ?? path.resolve("tests/ui/screenshots");
 const PORT = 4793;
@@ -30,6 +32,9 @@ const env = {
   FAKE_HOTKEYS_FIRE: path.join(root, "hotkeys.fire"),
 };
 const fakeJama = await startFakeJama();
+// Podcast feeds, audio and the directory, all on this computer (nothing goes online).
+const fakePods = await startFakePodcasts();
+env.NOTES_PODCAST_DIRECTORY = fakePods.base;
 fs.writeFileSync(env.GIT_CONFIG_GLOBAL, "[user]\n\tname = T\n\temail = t@example.com\n[init]\n\tdefaultBranch = main\n");
 const repo = path.join(root, "notes");
 const put = (rel, text) => {
@@ -124,7 +129,7 @@ try {
     await openTasks();
     await sleep(500);
     assert.ok(requests.includes("/app.js"));
-    assert.equal(requests.filter((p) => /\/chunks\/(ide|languages|minimap|keyboard|diagnostics|terminal|music|palette|codeextras)-/.test(p)).length, 0, requests.join(" "));
+    assert.equal(requests.filter((p) => /\/chunks\/(ide|languages|minimap|keyboard|diagnostics|terminal|music|podcasts|palette|codeextras)-/.test(p)).length, 0, requests.join(" "));
     // Start-up budget: about 555 KB in Dec 2026 (the HTML/CSS/JS parsers stay out: scripts/build.mjs, web/editor/htmllite.ts).
     const jsBytes = await page.evaluate(() => performance.getEntriesByType("resource").filter((r) => r.name.endsWith(".js")).reduce((a, r) => a + r.decodedBodySize, 0));
     assert.ok(jsBytes < 620 * 1024, `start-up JavaScript ${Math.round(jsBytes / 1024)} KB`);
@@ -339,7 +344,8 @@ try {
     // Diagnostics, from the same Settings section.
     await page.evaluate(() => [...document.querySelectorAll(".dialog-body button")].find((b) => b.textContent === "Diagnostics…").click());
     await page.waitForSelector(".diag-dialog");
-    await waitFor(() => page.$eval(".diag-dialog", (e) => e.textContent.includes("Server timings") && e.textContent.includes("GET /api/notes")), "server timings listed");
+    // Only the 12 routes with the most time in all are listed, so which ones varies with the machine: any will do.
+    await waitFor(() => page.$eval(".diag-dialog", (e) => e.textContent.includes("Server timings") && /(GET|PUT|POST) \/api\/\w+/.test(e.textContent)), "server timings listed");
     assert.match(await page.$eval(".diag-dialog", (e) => e.textContent), /Typing and responsiveness/);
     assert.match(await page.$eval(".diag-dialog", (e) => e.textContent), /Performance modeon/);
     await shot("36-diagnostics");
@@ -712,6 +718,105 @@ try {
     assert.equal(await page.$$eval(".now-playing", (els) => els.length), 0);
   });
 
+  await step("podcasts: off by default; switched on under the music player; find, follow, play, playlist, show notes, download, keys", async () => {
+    assert.equal(await page.$eval(".podcast-btn", (e) => e.hidden), true, "no podcasts button until the add-on is on");
+    assert.equal(requests.some((p) => /\/chunks\/podcasts-/.test(p)), false, "podcast code not loaded while off");
+    await page.click(".appearance-btn");
+    const toggle = await page.waitForSelector("xpath/.//label[contains(., 'Podcast player (add-on)')]");
+    assert.equal(
+      await toggle.evaluate((e) => e.previousElementSibling?.textContent),
+      "Music player (add-on)",
+      "right under the music player's switch",
+    );
+    await toggle.click();
+    await page.keyboard.press("Escape");
+    await page.waitForSelector(".podcast-btn:not([hidden])");
+    assert.ok(requests.some((p) => /\/chunks\/podcasts-/.test(p)), "podcast code loads once it's switched on");
+    await page.waitForSelector(".sidebar .pod-slot-sidebar:not([hidden]) .pod-bar");
+
+    // Nothing followed yet: Updates says how to start.
+    await page.click(".podcast-btn");
+    await page.waitForSelector(".pod-view:not([hidden]) .pod-empty");
+    assert.match(await page.$eval(".pod-empty", (e) => e.textContent), /don't follow any podcasts yet/);
+
+    // Discover: the charts, then one genre; searching the directory.
+    await page.click('.pod-tabs [data-tab="discover"]');
+    await waitFor(async () => (await page.$$(".pod-card")).length === 3, "the top chart");
+    await page.click('.pod-chip[data-genre="1318"]');
+    await waitFor(async () => (await page.$$eval(".pod-card-title", (els) => els.map((e) => e.textContent))).join() === "1. Code Talk", "Technology's chart");
+    await shot("50-podcasts-discover");
+    await page.type(".pod-search", "kiwi");
+    await page.keyboard.press("Enter");
+    await waitFor(async () => (await page.$$eval(".pod-card-title", (els) => els.map((e) => e.textContent))).join() === "Kiwi Birds Weekly", "search results");
+
+    // A podcast's page, before and after following it.
+    await page.click(".pod-card");
+    await page.waitForSelector(".pod-detail .pod-ep");
+    assert.deepEqual(await page.$$eval(".pod-ep-title", (els) => els.map((e) => e.textContent)), ["The kererū", "The tūī", "The fantail"]);
+    await page.click(".pod-follow");
+    await page.waitForSelector(".pod-unfollow");
+    assert.match(await page.$eval(".pod-count", (e) => e.textContent), /Following 1 podcast/);
+    await shot("51-podcast-page");
+
+    // Updates: newest first. The tūī goes in the playlist; the kererū plays, then the tūī follows it.
+    await page.click('.pod-tabs [data-tab="updates"]');
+    await waitFor(async () => (await page.$$eval(".pod-updates .pod-ep-title", (els) => els.map((e) => e.textContent))).join() === "The kererū,The tūī,The fantail", "updates");
+    const row = (title) => `xpath/.//div[contains(@class, 'pod-ep') and .//span[@class='pod-ep-title' and text()='${title}']]`;
+    await (await page.waitForSelector(`${row("The tūī")}//button[@data-act='queue']`)).click();
+    await waitFor(() => page.evaluate(() => fetch("/api/podcasts").then((r) => r.json()).then((l) => l.queue.length === 1)), "in the playlist (on the server)");
+    await (await page.waitForSelector(`${row("The kererū")}//button[@data-act='play']`)).click();
+    await waitFor(() => page.$eval(".pod-bar .np-title", (e) => e.textContent === "The kererū"), "the bar shows the episode");
+    await waitFor(() => page.$eval(".pod-bar .np-play", (e) => e.title === "Pause"), "playing");
+    await shot("52-podcasts-updates");
+    // Skip forward goes past the end of this short episode: it's played, and the playlist carries on.
+    await page.click(".pod-bar .np-fwd");
+    await waitFor(() => page.$eval(".pod-bar .np-title", (e) => e.textContent === "The tūī"), "the playlist's next episode plays");
+    await waitFor(() => page.evaluate(() => fetch("/api/podcasts").then((r) => r.json()).then((l) => Object.values(l.state).some((s) => s.played))), "the kererū marked played");
+    // F8 works the podcast player (it played last).
+    await page.click(".pod-body");
+    const podPlaying = () => page.$eval(".pod-bar .np-play", (e) => e.title === "Pause");
+    const wasPlaying = await podPlaying();
+    await page.keyboard.press("F8");
+    await waitFor(async () => (await podPlaying()) !== wasPlaying, "F8 plays or pauses the podcast");
+
+    // An episode's show notes: kept safe (no script), links open outside, times play from there.
+    await page.click('.pod-filter button:last-child'); // All (the kererū is played now)
+    await (await page.waitForSelector(`${row("The kererū")}//button[contains(@class, 'pod-ep-main')]`)).click();
+    await page.waitForSelector(".pod-notes b");
+    const notes = await page.$eval(".pod-notes", (e) => ({ html: e.innerHTML, link: e.querySelector("a")?.getAttribute("target"), time: e.querySelector(".pod-time")?.textContent }));
+    assert.equal(notes.html.includes("<script"), false, "no script");
+    assert.equal(notes.link, "_blank");
+    assert.equal(notes.time, "0:02");
+    await page.click(".pod-notes .pod-time");
+    await waitFor(() => page.$eval(".pod-bar .np-title", (e) => e.textContent === "The kererū"), "a time in the notes plays the episode from there");
+    await shot("53-podcast-episode");
+    // Esc: back to the list, then closed.
+    await page.keyboard.press("Escape");
+    await page.waitForSelector(".pod-updates");
+    await page.keyboard.press("Escape");
+    await page.waitForSelector(".pod-view[hidden]");
+
+    // Download one: it lands on disk and shows under Downloads.
+    await page.click(".podcast-btn");
+    await (await page.waitForSelector(`${row("The fantail")}//button[@data-act='download']`)).click();
+    await waitFor(() => page.evaluate(() => fetch("/api/podcasts").then((r) => r.json()).then((l) => Object.values(l.downloads).some((d) => d.done))), "downloaded");
+    await page.click('.pod-tabs [data-tab="downloads"]');
+    await waitFor(async () => (await page.$$eval(".pod-ep-title", (els) => els.map((e) => e.textContent))).join() === "The fantail", "in Downloads");
+    assert.ok(fs.readdirSync(path.join(env.NOTES_APP_DATA_DIR, "podcasts", "downloads"), { recursive: true }).some((f) => String(f).endsWith(".wav")));
+
+    // Kept across a reload: followed, the episode in the bar.
+    await page.reload();
+    await page.waitForSelector(".pod-bar .np-title");
+    await waitFor(() => page.$eval(".pod-bar .np-title", (e) => e.textContent === "The kererū"), "the bar after a reload");
+
+    // Switched off: everything goes away.
+    await page.click(".appearance-btn");
+    await (await page.waitForSelector("xpath/.//label[contains(., 'Podcast player (add-on)')]")).click();
+    await page.keyboard.press("Escape");
+    await page.waitForSelector(".podcast-btn[hidden]");
+    assert.equal(await page.$$eval(".pod-bar, .pod-view", (els) => els.length), 0);
+  });
+
   await step("Ctrl+Shift+F in IDE mode opens find in files (the search box is replaced by the tree there)", async () => {
     await page.click(".ide-btn");
     await page.waitForSelector(".explorer .tree-row");
@@ -760,6 +865,7 @@ try {
   // Let it finish shutting down (it writes its last log line) before removing its folders.
   if (server.exitCode === null && server.signalCode === null) await new Promise((r) => server.once("exit", r));
   await fakeJama.close();
+  await fakePods.close();
   await sleep(300);
   fs.rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 }); // Windows: the browser may still hold files for a moment
 }

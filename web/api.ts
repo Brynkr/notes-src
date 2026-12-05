@@ -4,6 +4,10 @@ import type { NoteOrder } from "../shared/order.ts";
 import type {
   ChangeEntry,
   MusicLibraryDto,
+  DirectoryPodcastDto,
+  EpisodeStateDto,
+  PodcastFeedDto,
+  PodcastLibraryDto,
   JamaItemDto,
   CommitEntry,
   AppInfo,
@@ -73,6 +77,23 @@ export const api = {
   closeTerminal: (id: string) => call<{ ok: true }>("DELETE", `/api/terminal?id=${q(id)}`),
   music: () => call<MusicLibraryDto>("GET", "/api/music"),
   musicRescan: () => call<MusicLibraryDto>("POST", "/api/music/rescan"),
+  podcasts: () => call<PodcastLibraryDto>("GET", "/api/podcasts"),
+  podcastFeed: (url: string) => call<PodcastFeedDto>("GET", `/api/podcasts/feed?url=${q(url)}`),
+  podcastNotes: (id: string) => call<{ id: string; notes: string; link: string }>("GET", `/api/podcasts/notes?id=${q(id)}`),
+  podcastSubscribe: (url: string, image?: string) => call<PodcastFeedDto>("POST", "/api/podcasts/subscribe", { url, image }),
+  podcastUnsubscribe: (url: string) => call<{ ok: true }>("POST", "/api/podcasts/unsubscribe", { url }),
+  podcastAutoDownload: (url: string, on: boolean) => call<{ ok: true }>("POST", "/api/podcasts/auto-download", { url, on }),
+  podcastRefresh: (url?: string) => call<{ ok: true }>("POST", "/api/podcasts/refresh", { url }),
+  /** `keepalive`: still sent while the page closes. */
+  podcastProgress: (id: string, p: { pos?: number; dur?: number | null; played?: boolean }, keepalive = false) =>
+    call<EpisodeStateDto>("PUT", "/api/podcasts/progress", { id, ...p }, keepalive ? { keepalive: true } : {}),
+  podcastPlayed: (ids: string[], played: boolean) => call<{ ok: true }>("POST", "/api/podcasts/played", { ids, played }),
+  podcastQueue: (ids: string[]) => call<{ queue: string[] }>("PUT", "/api/podcasts/queue", { ids }),
+  podcastDownload: (id: string) => call<{ ok: true }>("POST", "/api/podcasts/download", { id }),
+  podcastDeleteDownload: (id: string) => call<{ ok: true }>("DELETE", `/api/podcasts/download?id=${q(id)}`),
+  podcastSearch: (query: string, country: string) => call<DirectoryPodcastDto[]>("GET", `/api/podcasts/search?q=${q(query)}&country=${q(country)}`),
+  podcastTop: (genre: number | null, country: string) => call<DirectoryPodcastDto[]>("GET", `/api/podcasts/top?genre=${genre ?? ""}&country=${q(country)}`),
+  podcastImport: (opml: string) => call<{ added: number; already: number }>("POST", "/api/podcasts/import", { opml }),
   /** This window's music keys, system-wide (empty = none); see POST /api/music/keys. */
   musicKeys: (client: string, keys: Record<string, string>, playing: boolean, used: boolean) =>
     call<{ available: boolean; active: boolean; taken: string[]; unsupported: string[] }>("POST", "/api/music/keys", { client, keys, playing, used }),

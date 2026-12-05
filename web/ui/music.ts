@@ -172,6 +172,8 @@ export class Player {
       this.restorePosition = 0;
     });
     this.setupMediaSession();
+    // The podcast player may have taken the media keys since: whichever plays last has them.
+    this.audio.addEventListener("play", () => this.setupMediaSession());
     // Closing or reloading the window: keep the place in the queue.
     addEventListener("pagehide", this.saveNow);
   }
@@ -424,6 +426,8 @@ export class Player {
     if (!("mediaSession" in navigator)) return;
     const t = this.current;
     const ms = navigator.mediaSession;
+    // The podcast player has the OS's controls while it's the one that played last.
+    if (!this.playing && ms.metadata?.album === "Podcast") return;
     if (!t) {
       ms.metadata = null;
       return;

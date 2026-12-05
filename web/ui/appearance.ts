@@ -2,7 +2,7 @@
 // pop-out panel: themes first, then fonts, text, layout and editor options.
 // Every change applies immediately and is remembered on this device.
 
-import { APP_ICON_NAMES, APP_ICONS, CARTOON_ICONS, ICON_HUE_STEP, iconFile, cleanFontName, CURSORS, DEFAULTS, FONTS, LOOK_KEYS, PLAIN_LOOK, HOVERS, type HoverLevel, type Appearance, type CursorStyle, type AppearanceStore, type EditorFont } from "../appearance/prefs.ts";
+import { PODCAST_BACK, PODCAST_FORWARD, APP_ICON_NAMES, APP_ICONS, CARTOON_ICONS, ICON_HUE_STEP, iconFile, cleanFontName, CURSORS, DEFAULTS, FONTS, LOOK_KEYS, PLAIN_LOOK, HOVERS, type HoverLevel, type Appearance, type CursorStyle, type AppearanceStore, type EditorFont } from "../appearance/prefs.ts";
 import { SYNTAX_PALETTES, syntaxColors, SYSTEM_THEME, THEMES, type SyntaxPalette, type Theme } from "../appearance/themes.ts";
 import { h, icons, isMac, modKey } from "./dom.ts";
 
@@ -110,6 +110,11 @@ export function setMusicAvailable(on: boolean, globalKeys = false): void {
 }
 /** Its keys can be made system-wide here (Windows). */
 let globalKeysAvailable = false;
+/** The podcast player can be used here (desktop only, like the music player). */
+let podcastsAvailable = false;
+export function setPodcastsAvailable(on: boolean): void {
+  podcastsAvailable = on;
+}
 
 export class AppearancePanel {
   readonly el: HTMLElement;
@@ -373,11 +378,11 @@ export class AppearancePanel {
         this.switchRow("Blinking cursor", a.cursorBlink, (v) => this.store.set({ cursorBlink: v })),
         this.switchRow("Animations", a.motion, (v) => this.store.set({ motion: v })),
       ),
-      musicAvailable
+      musicAvailable || podcastsAvailable
         ? this.section(
-            "Music player",
-            this.switchRow("Music player (add-on)", a.music, (v) => this.store.set({ music: v })),
-            ...(a.music
+            musicAvailable && podcastsAvailable ? "Music and podcasts" : musicAvailable ? "Music player" : "Podcasts",
+            ...(musicAvailable ? [this.switchRow("Music player (add-on)", a.music, (v) => this.store.set({ music: v }))] : []),
+            ...(musicAvailable && a.music
               ? [
                   this.segmented("Playing bar", a.musicBar, [
                     { value: "sidebar", label: "Sidebar" },
@@ -400,12 +405,33 @@ export class AppearancePanel {
                     { value: "grid", label: "Covers" },
                     { value: "list", label: "List" },
                   ], (v) => this.store.set({ musicLayout: v })),
-                  ...(globalKeysAvailable
-                    ? [
-                        this.switchRow("Music keys work in other programs too", a.musicGlobalKeys, (v) => this.store.set({ musicGlobalKeys: v })),
-                        h("p", { class: "ap-hint" }, "F8, F9, F7 and Ctrl+F7/F9 (or your own, in Settings → Keyboard) control the music wherever you are. Other programs then can't use those keys."),
-                      ]
-                    : []),
+                ]
+              : []),
+            // Underneath the music player's switch: podcasts, online (followed and found through the directory).
+            ...(podcastsAvailable ? [this.switchRow("Podcast player (add-on)", a.podcasts, (v) => this.store.set({ podcasts: v }), "ap-podcasts")] : []),
+            ...(podcastsAvailable && a.podcasts
+              ? [
+                  this.segmented("Podcast bar", a.podcastBar, [
+                    { value: "sidebar", label: "Sidebar" },
+                    { value: "statusbar", label: "Status bar" },
+                    { value: "bottom", label: "Full width" },
+                  ], (v) => this.store.set({ podcastBar: v })),
+                  this.segmented("Podcasts open on", a.podcastView, [
+                    { value: "updates", label: "Updates" },
+                    { value: "following", label: "Following" },
+                    { value: "discover", label: "Discover" },
+                    { value: "downloads", label: "Downloads" },
+                    { value: "playlist", label: "Playlist" },
+                  ], (v) => this.store.set({ podcastView: v })),
+                  this.segmented("Skip back", String(a.podcastBack), PODCAST_BACK.map((n) => ({ value: String(n), label: `${n} s` })), (v) => this.store.set({ podcastBack: Number(v) })),
+                  this.segmented("Skip forward", String(a.podcastForward), PODCAST_FORWARD.map((n) => ({ value: String(n), label: `${n} s` })), (v) => this.store.set({ podcastForward: Number(v) })),
+                  this.switchRow("Play the next episode in the playlist", a.podcastContinuous, (v) => this.store.set({ podcastContinuous: v })),
+                ]
+              : []),
+            ...(globalKeysAvailable && (a.music || a.podcasts)
+              ? [
+                  this.switchRow("Music keys work in other programs too", a.musicGlobalKeys, (v) => this.store.set({ musicGlobalKeys: v })),
+                  h("p", { class: "ap-hint" }, "F8, F9, F7 and Ctrl+F7/F9 (or your own, in Settings → Keyboard) control the music or podcast wherever you are. Other programs then can't use those keys."),
                 ]
               : []),
           )

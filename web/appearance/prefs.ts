@@ -133,6 +133,20 @@ export interface Appearance {
   musicLayout: "grid" | "list";
   /** The music keys work in other programs too (Windows: system-wide hotkeys). */
   musicGlobalKeys: boolean;
+  /** The podcast player add-on (desktop only): off = none of its code is loaded. */
+  podcasts: boolean;
+  /** Where its playing bar sits. */
+  podcastBar: (typeof MUSIC_BARS)[number];
+  /** The podcast view opens on this tab. */
+  podcastView: (typeof PODCAST_VIEWS)[number];
+  /** Seconds the skip-back button goes back. */
+  podcastBack: number;
+  /** Seconds the skip-forward button goes on. */
+  podcastForward: number;
+  /** When an episode ends, the next in the playlist plays. */
+  podcastContinuous: boolean;
+  /** The directory's country for charts and search ("" = from the browser's language). */
+  podcastCountry: string;
 }
 
 /** "Plain look" in Appearance: everything that makes the app look generated, turned down at once. */
@@ -163,6 +177,9 @@ export const LOOK_KEYS = Object.keys(PLAIN_LOOK) as (keyof Appearance)[];
 export const MUSIC_BARS = ["sidebar", "statusbar", "bottom"] as const;
 export const MUSIC_VIEWS = ["albums", "artists", "songs", "folders"] as const;
 export const MUSIC_SORTS = ["artist", "album", "title", "year"] as const;
+export const PODCAST_VIEWS = ["updates", "following", "discover", "downloads", "playlist"] as const;
+export const PODCAST_BACK = [5, 10, 15, 30] as const;
+export const PODCAST_FORWARD = [10, 15, 30, 45, 60] as const;
 
 export const DEFAULTS: Appearance = {
   theme: SYSTEM_THEME,
@@ -217,6 +234,13 @@ export const DEFAULTS: Appearance = {
   musicSort: "artist",
   musicLayout: "grid",
   musicGlobalKeys: true,
+  podcasts: false,
+  podcastBar: "sidebar",
+  podcastView: "updates",
+  podcastBack: 15,
+  podcastForward: 30,
+  podcastContinuous: true,
+  podcastCountry: "",
 };
 
 export const ZOOM_MIN = 0.7;
@@ -291,6 +315,13 @@ export function validate(raw: unknown): Appearance {
     musicSort: oneOf(r.musicSort, MUSIC_SORTS, d.musicSort),
     musicLayout: oneOf(r.musicLayout, ["grid", "list"] as const, d.musicLayout),
     musicGlobalKeys: typeof r.musicGlobalKeys === "boolean" ? r.musicGlobalKeys : d.musicGlobalKeys,
+    podcasts: typeof r.podcasts === "boolean" ? r.podcasts : d.podcasts,
+    podcastBar: oneOf(r.podcastBar, MUSIC_BARS, d.podcastBar),
+    podcastView: oneOf(r.podcastView, PODCAST_VIEWS, d.podcastView),
+    podcastBack: (PODCAST_BACK as readonly unknown[]).includes(r.podcastBack) ? (r.podcastBack as number) : d.podcastBack,
+    podcastForward: (PODCAST_FORWARD as readonly unknown[]).includes(r.podcastForward) ? (r.podcastForward as number) : d.podcastForward,
+    podcastContinuous: typeof r.podcastContinuous === "boolean" ? r.podcastContinuous : d.podcastContinuous,
+    podcastCountry: typeof r.podcastCountry === "string" && /^([a-z]{2})?$/.test(r.podcastCountry) ? r.podcastCountry : d.podcastCountry,
   };
 }
 

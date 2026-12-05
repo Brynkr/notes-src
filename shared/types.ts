@@ -155,6 +155,8 @@ export interface AppInfo {
   music: boolean;
   /** The music keys can work system-wide, in other programs too (Windows, with notes-hotkeys.exe built). */
   globalKeys?: boolean;
+  /** The podcast player can be used (desktop only, like the music player). */
+  podcasts?: boolean;
   /** Jama Connect address for linking Jama IDs; "" when not set. */
   jamaUrl: string;
   /** Hover previews can be shown: the address, an API client ID and its secret are all set. */
@@ -241,7 +243,13 @@ export type ServerEvent =
   /** The music library changed (scan progress or finished, another folder): GET /api/music again. */
   | { type: "music-changed"; version: number }
   /** A system-wide music key was pressed (sent only to the window that gets them; see POST /api/music/keys). */
-  | { type: "music-key"; command: string };
+  | { type: "music-key"; command: string }
+  /** Podcasts changed (subscribed, refreshed, a download finished): GET /api/podcasts again unless you have this version. */
+  | { type: "podcasts-changed"; version: number }
+  /** A podcast episode is downloading: bytes so far, of `size` (0 = not known). About once a second. */
+  | { type: "podcast-download"; id: string; got: number; size: number }
+  /** Where another window got to in an episode. */
+  | { type: "podcast-progress"; id: string; state: EpisodeStateDto };
 
 export const MARK_START = "\u0001";
 export const MARK_END = "\u0002";
@@ -314,4 +322,112 @@ export interface JamaItemDto {
   modified: string | null;
   /** Opens the item itself in Jama. */
   url: string;
+}
+
+// --- podcasts (GET /api/podcasts and friends; desktop only) ----------------------------------
+
+/** A podcast you follow (or one being looked at before following it). */
+export interface PodcastDto {
+  /** Its feed's address: the podcast's id everywhere. */
+  url: string;
+  title: string;
+  author: string;
+  /** Its picture (through GET /api/podcasts/art). */
+  image: string;
+  /** Plain text, shortened. */
+  description: string;
+  /** Its web page. */
+  link: string;
+  /** "serial" (listen in order) or "episodic"/"". */
+  kind: string;
+  /** New episodes download by themselves. */
+  autoDownload: boolean;
+  /** When it was followed (0 = not followed). */
+  added: number;
+  /** When the feed was last read. */
+  refreshed: number;
+  /** The last read failed: why. */
+  error: string | null;
+  /** How many episodes the feed has. */
+  episodes: number;
+  /** When the newest one came out. */
+  latest: number;
+}
+
+export interface EpisodeDto {
+  id: string;
+  /** The podcast's feed address (PodcastDto.url). */
+  feed: string;
+  title: string;
+  /** ms; 0 = not known. */
+  published: number;
+  /** Seconds, when the feed says. */
+  duration: number | null;
+  /** The audio file, online. */
+  url: string;
+  type: string;
+  size: number;
+  /** Its own picture, when it has one ("" = the podcast's). */
+  image: string;
+  /** The start of the show notes, as plain text. */
+  summary: string;
+  season: number | null;
+  episode: number | null;
+}
+
+/** How far you got (positions are kept on this computer). */
+export interface EpisodeStateDto {
+  /** Seconds. */
+  pos: number;
+  /** Seconds, when known. */
+  dur: number | null;
+  played: boolean;
+  /** ms, when this last changed. */
+  at: number;
+}
+
+export interface PodcastDownloadDto {
+  done: boolean;
+  /** Bytes so far (all of them once done). */
+  got: number;
+  /** Bytes in all; 0 = not known yet. */
+  size: number;
+  error: string | null;
+}
+
+export interface PodcastLibraryDto {
+  /** Changes whenever anything here does; podcasts-changed carries it too. */
+  version: number;
+  /** Feeds are being read now. */
+  refreshing: boolean;
+  podcasts: PodcastDto[];
+  /** The latest episodes of each podcast you follow, and every episode that's queued, downloaded or part-played. */
+  episodes: EpisodeDto[];
+  /** By episode id: only episodes that were started or played. */
+  state: Record<string, EpisodeStateDto>;
+  /** By episode id. */
+  downloads: Record<string, PodcastDownloadDto>;
+  /** The playlist: episode ids in order. */
+  queue: string[];
+}
+
+/** One podcast with all its episodes (GET /api/podcasts/feed). */
+export interface PodcastFeedDto {
+  podcast: PodcastDto;
+  subscribed: boolean;
+  episodes: EpisodeDto[];
+}
+
+/** A podcast found in the online directory (search, charts). */
+export interface DirectoryPodcastDto {
+  /** The directory's id for it. */
+  id: number;
+  title: string;
+  author: string;
+  image: string;
+  /** Its feed: follow this. */
+  feedUrl: string;
+  genre: string;
+  /** Episodes, when the directory says. */
+  episodes: number;
 }
