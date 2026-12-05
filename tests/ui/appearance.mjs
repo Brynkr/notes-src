@@ -22,6 +22,10 @@ fs.writeFileSync(
   "# Weekend plan\n\n## Saturday\n\n- [x] Farmers market, early\n- [ ] Fix the **bike chain**\n- [ ] Call Mum\n\nWalk the *Tāwharanui* loop, then the [[Pi setup]] to-dos.\n\n> Low tide is around 2 pm.\n\n`tide --today`\n\n___\n\nSunday: nothing planned.\n",
 );
 fs.writeFileSync(path.join(repo, "20261126-203000-pi-setup.md"), "# Pi setup\n\nNotes server runs as a user service.\n");
+// With nothing remembered, the page opens the most recently modified note. The
+// steps expect the weekend plan, so date the other note an hour back.
+const earlier = new Date(Date.now() - 3_600_000);
+fs.utimesSync(path.join(repo, "20261126-203000-pi-setup.md"), earlier, earlier);
 fs.mkdirSync(path.join(SHOTS, "themes"), { recursive: true });
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
