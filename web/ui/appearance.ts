@@ -406,6 +406,8 @@ export class AppearancePanel {
                     { value: "grid", label: "Covers" },
                     { value: "list", label: "List" },
                   ], (v) => this.store.set({ musicLayout: v })),
+                  this.switchRow("Show a tag for each music folder", a.musicFolderTags, (v) => this.store.set({ musicFolderTags: v })),
+                  this.switchRow("Play at the end of the queue starts it again", a.musicRestartQueue, (v) => this.store.set({ musicRestartQueue: v })),
                 ]
               : []),
             // Underneath the music player's switch: podcasts, online (followed and found through the directory).

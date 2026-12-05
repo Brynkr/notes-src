@@ -506,6 +506,11 @@ try {
     await waitFor(() => page.$eval(".music-track.playing .mt-title", (e) => e.textContent === "Beep").catch(() => false), "row marked as playing");
     await waitFor(() => page.$eval(".np-title", (e) => e.textContent === "Boop"), "moves on to the next song", 10_000);
     await shot("41-music-album");
+    // The queue plays to its end; play then starts the whole of it again.
+    await waitFor(() => page.$eval(".np-play", (e) => e.title === "Play"), "stops at the end of the queue", 10_000);
+    await page.$eval(".np-play", (e) => e.click());
+    await waitFor(() => page.$eval(".np-title", (e) => e.textContent === "Beep"), "play at the end starts the queue again");
+    await waitFor(() => page.$eval(".np-title", (e) => e.textContent === "Boop"), "and plays through it", 10_000);
 
     // Songs view, sorted by title; search narrows it.
     await page.click('.music-tabs [data-view="songs"]');
@@ -571,6 +576,12 @@ try {
     await page.click('.music-tabs [data-view="folders"]');
     await waitFor(async () => (await page.$$eval(".music-folder-row .music-card-title", (els) => els.map((e) => e.textContent))).includes("music2/Birds/Dawn"), "folders say which music folder");
     await shot("43-music-two-folders");
+    // The tags can be turned off: only the count of folders is left, and it brings them back.
+    await page.click(".music-folder-toggle");
+    await waitFor(async () => (await page.$$eval(".music-folder-chip", (els) => els.length)) === 0, "folder tags hidden");
+    assert.equal(await page.$eval(".music-folder-toggle", (e) => e.textContent), "2 folders");
+    await page.click(".music-folder-toggle");
+    await waitFor(async () => (await page.$$eval(".music-folder-chip", (els) => els.length)) === 2, "folder tags back");
     await page.click(`.music-folder-chip[title=${JSON.stringify(MUSIC2)}] button`);
     await waitFor(async () => (await page.$$eval(".music-folder-chip", (els) => els.length)) === 0 && (await page.$eval(".music-count", (e) => e.textContent)).includes("3 songs"), "folder taken out");
 

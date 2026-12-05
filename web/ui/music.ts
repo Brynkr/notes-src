@@ -124,6 +124,8 @@ interface Saved {
   repeat: Repeat;
   /** The playing bar was closed (comes back when something is played). */
   hidden: boolean;
+  /** The queue played to its end. */
+  finished: boolean;
 }
 
 /** "time": only the position moved (four times a second while playing); "state": anything else. */
@@ -142,6 +144,10 @@ export class Player {
   repeat: Repeat = "off";
   /** The playing bar is closed. */
   hidden = false;
+  /** What play does once the queue has played to its end (a setting): from the top, or the last song again. */
+  restartQueue = true;
+  /** The queue played to its end, and nothing has been picked or sought since. */
+  private finished = false;
   private listeners: ((kind: Change) => void)[] = [];
   private restorePosition = 0;
   private saveTimer: ReturnType<typeof setTimeout> | null = null;
@@ -156,6 +162,7 @@ export class Player {
     this.shuffle = s.shuffle;
     this.repeat = s.repeat;
     this.hidden = s.hidden;
+    this.finished = s.finished;
     this.audio.volume = s.volume;
     this.audio.muted = s.muted;
     this.restorePosition = s.position;
@@ -225,7 +232,11 @@ export class Player {
     this.index = wasCurrent ? this.queue.indexOf(wasCurrent) : -1;
     if (this.index < 0 && this.queue.length) this.index = 0;
     const cur = this.current;
-    if (cur && !this.audio.src) this.load(cur, false);
+    if (cur && !this.audio.src) {
+      const finished = this.finished;
+      this.load(cur, false);
+      this.finished = finished; // the same place, only loaded
+    }
     this.changed();
   }
 
@@ -290,10 +301,17 @@ export class Player {
       if (this.library.length) this.playList(sortTracks(this.library, "artist").map((t) => t.id), 0);
       return;
     }
-    if (this.audio.paused) {
-      this.hidden = false;
-      void this.audio.play().catch(() => undefined);
-    } else this.audio.pause();
+    if (this.audio.paused) this.resume();
+    else this.audio.pause();
+  }
+
+  /** Play from where it stopped; after the end of the queue, from its top (unless that's turned off). */
+  resume(): void {
+    // Songs added after it ended: carry on into them instead.
+    if (this.finished && this.restartQueue && this.index === this.queue.length - 1) return this.jump(0);
+    this.finished = false;
+    this.hidden = false;
+    void this.audio.play().catch(() => undefined);
   }
 
   next(auto = false): void {
@@ -303,6 +321,8 @@ export class Player {
     else {
       this.audio.pause();
       this.audio.currentTime = 0;
+      this.finished = true;
+      this.changed();
       return;
     }
     this.load(this.current!, true);
@@ -310,6 +330,7 @@ export class Player {
 
   prev(): void {
     if (!this.queue.length) return;
+    this.finished = false;
     // Like every player: back to the start first, then the previous song.
     if (this.audio.currentTime > 3 || this.index === 0) {
       this.audio.currentTime = 0;
@@ -320,7 +341,9 @@ export class Player {
   }
 
   seek(seconds: number): void {
-    if (Number.isFinite(seconds)) this.audio.currentTime = Math.max(0, Math.min(seconds, this.audio.duration || seconds));
+    if (!Number.isFinite(seconds)) return;
+    this.finished = false;
+    this.audio.currentTime = Math.max(0, Math.min(seconds, this.audio.duration || seconds));
   }
 
   setVolume(v: number): void {
@@ -379,6 +402,7 @@ export class Player {
   }
 
   private load(t: MusicTrackDto, play: boolean): void {
+    this.finished = false;
     this.audio.src = `/api/music/file?id=${encodeURIComponent(t.id)}`;
     if (play) {
       this.hidden = false;
@@ -415,7 +439,7 @@ export class Player {
         /* unsupported */
       }
     };
-    set("play", () => void this.audio.play().catch(() => undefined));
+    set("play", () => this.resume());
     set("pause", () => this.audio.pause());
     set("nexttrack", () => this.next());
     set("previoustrack", () => this.prev());
@@ -456,6 +480,7 @@ export class Player {
       shuffle: raw.shuffle === true,
       repeat: raw.repeat === "all" || raw.repeat === "one" ? raw.repeat : "off",
       hidden: raw.hidden === true,
+      finished: raw.finished === true,
     };
   }
 
@@ -478,6 +503,7 @@ export class Player {
       shuffle: this.shuffle,
       repeat: this.repeat,
       hidden: this.hidden,
+      finished: this.finished,
     };
     try {
       localStorage.setItem(STORE, JSON.stringify(s));
@@ -836,7 +862,7 @@ export class LibraryView {
   }
 
   setPrefsValue(p: Appearance): void {
-    const changed = p.musicSort !== this.prefs.musicSort || p.musicLayout !== this.prefs.musicLayout;
+    const changed = p.musicSort !== this.prefs.musicSort || p.musicLayout !== this.prefs.musicLayout || p.musicFolderTags !== this.prefs.musicFolderTags;
     this.prefs = p;
     if (changed && this.isOpen) this.render();
   }
@@ -980,11 +1006,23 @@ export class LibraryView {
     else if (l.folders.length) {
       // Several (or one that's gone): each one by name, with a × to take it out of the library.
       // One that isn't there any more (moved, renamed, a drive unplugged) says so, with Find… to point it at its new place.
-      parts.push(
+      // With the tags turned off, only the missing ones keep theirs; the count of folders brings the rest back.
+      const tags = this.prefs.musicFolderTags;
+      const shown = tags ? l.folders : l.folders.filter((f) => l.missing.includes(f));
+      if (l.folders.length > 1) {
+        parts.push(
+          h(
+            "button",
+            { class: "btn btn-small music-folder-toggle", title: tags ? "Hide the folder tags" : "Show a tag for each folder", "aria-expanded": String(tags), onclick: () => this.setPrefs({ musicFolderTags: !tags }) },
+            `${l.folders.length} folders`,
+          ),
+        );
+      }
+      if (shown.length) parts.push(
         h(
           "span",
           { class: "music-folders" },
-          ...l.folders.map((f) => {
+          ...shown.map((f) => {
             const gone = l.missing.includes(f);
             return h(
               "span",
@@ -1388,6 +1426,7 @@ export class MusicAddon {
   }
 
   applyPrefs(p: Appearance): void {
+    this.player.restartQueue = p.musicRestartQueue;
     const slot = this.slots[p.musicBar];
     if (this.bar.el.parentElement !== slot) {
       for (const s of Object.values(this.slots)) s.hidden = true;

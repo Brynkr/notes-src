@@ -133,6 +133,10 @@ export interface Appearance {
   musicSort: (typeof MUSIC_SORTS)[number];
   /** Albums as a grid of covers or as a list. */
   musicLayout: "grid" | "list";
+  /** A tag for each music folder at the top of the library; off = only how many (missing ones still show). */
+  musicFolderTags: boolean;
+  /** Play after the queue has played to its end starts the whole queue again; off = just its last song. */
+  musicRestartQueue: boolean;
   /** The music keys work in other programs too (Windows: system-wide hotkeys). */
   musicGlobalKeys: boolean;
   /** The podcast player add-on (desktop only): off = none of its code is loaded. */
@@ -236,6 +240,8 @@ export const DEFAULTS: Appearance = {
   musicView: "albums",
   musicSort: "artist",
   musicLayout: "grid",
+  musicFolderTags: true,
+  musicRestartQueue: true,
   musicGlobalKeys: true,
   podcasts: false,
   podcastBar: "sidebar",
@@ -318,6 +324,8 @@ export function validate(raw: unknown): Appearance {
     musicView: oneOf(r.musicView, MUSIC_VIEWS, d.musicView),
     musicSort: oneOf(r.musicSort, MUSIC_SORTS, d.musicSort),
     musicLayout: oneOf(r.musicLayout, ["grid", "list"] as const, d.musicLayout),
+    musicFolderTags: typeof r.musicFolderTags === "boolean" ? r.musicFolderTags : d.musicFolderTags,
+    musicRestartQueue: typeof r.musicRestartQueue === "boolean" ? r.musicRestartQueue : d.musicRestartQueue,
     musicGlobalKeys: typeof r.musicGlobalKeys === "boolean" ? r.musicGlobalKeys : d.musicGlobalKeys,
     podcasts: typeof r.podcasts === "boolean" ? r.podcasts : d.podcasts,
     podcastBar: oneOf(r.podcastBar, MUSIC_BARS, d.podcastBar),
