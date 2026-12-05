@@ -161,6 +161,10 @@ Optional. With the Jama address plus an API client (`jamaClientId` and the write
 
 The web UI's music player add-on. Same guard as the terminal: every `/api/music` request gets `403` when other machines can reach the server. The folders are `musicFolders` in `GET`/`PUT /api/settings` (a list, `[]` for none; repeats are dropped). A folder new to the list must exist on this computer; one already saved may be gone (moved, renamed, a drive unplugged) and stays, so a missing folder never blocks adding, removing or replacing another. `missing` in `GET /api/music` lists the folders in `folders` that aren't there now: none of their songs are listed until they're back (a rescan finds them), and their cached tags are kept. `error` is `null` from the server (a missing folder isn't an error). `musicFolder` (one folder, `""` for none) is still accepted by `PUT` and replaces the list. A track's `root` is its folder's index in `folders`, and `path`/`folder` are inside that folder; a file reachable through two folders (one inside the other) is listed once. The server reads tags itself (ID3v1/v2, MP3 length from Xing/VBRI or the bit rate, FLAC, Ogg Vorbis/Opus, MP4/M4A, WAV INFO) and caches them in the data folder (`music-library.json`, per folder), so later starts only read new or changed files. Missing tags come from the names: `Artist/Album/03 - Title.mp3`. Track ids are stable for a file (a hash of its full path), whichever folders are listed. `version` changes whenever the library does. Hidden folders are skipped; at most 100,000 files in all.
 
+## App icons
+
+Static files, not part of `/api/`: `/icons/<name>-32.png`, `-192.webp`, `-256.png` and `<name>.ico` for `violet`, `indigo`, `green`, `photo` and `fantail`. The drawings (`violet`, `indigo`, `green`) also come with their hue turned, as `/icons/<name>-hue<degrees>-32.png`, `-256.png` and `.ico`.
+
 ## Sync recipe for an offline client (KindleHub)
 
 Keep, for each note: `path`, `text`, `baseHash` (hash of the server version the local text came from), and a `dirty` flag. Keep a list of local deletions with their `baseHash`.

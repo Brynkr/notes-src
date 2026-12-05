@@ -715,3 +715,8 @@ otes-exe-test-*` copies.
 **5 Dec 2026: a violet kererū drawing is the default icon; indigo and green drawings added as choices.** Requested by the owner: three pictures, "this is to be the new default icon" and "these are two additional options to choose from".
 - *Icons:* `APP_ICONS` is now violet (default), indigo, green, photo (the 4 Dec kererū photo), fantail. Pictures: `installer/assets/icon-violet.webp`, `icon-indigo.webp`, `icon-green.webp` (about 1050 px, white background kept).
 - *Saved choices:* the photo's id changed from `kereru` to `photo` on purpose. Appearance saves every setting at once, so a stored `kereru` usually only meant "the default"; it is now unknown and falls back to violet. A stored `fantail` is kept.
+
+**5 Dec 2026: the drawn icons can be recoloured.** Requested by the owner: "I'd like to be able to change the colour of the cartoon variants of the icon".
+- *Choice:* Appearance → App icon → **Icon colour**, a hue slider in 15° steps (`Appearance.iconHue`, per device, one setting for violet, indigo and green; hidden for the photos). White, grey and black stay as they are.
+- *Made by the server* (`server/iconcolour.ts`, loaded on demand, no dependencies: it reads and writes the 8-bit RGBA PNGs and PNG-in-ICO files that `scripts/icons.mjs` makes), at `/icons/<bird>-hue<degrees>.ico`, `-32.png`, `-256.png`, so the desktop windows get it by name as before (`setIcon:violet-hue120`). macOS and Linux windows not run here.
+- A shortcut pinned to the taskbar or Start, and the shortcuts' own icons, stay as drawn.

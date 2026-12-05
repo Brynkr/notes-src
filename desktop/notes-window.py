@@ -10,6 +10,7 @@ the default browser. Opening Notes again brings this window to the front.
 
 import json
 import os
+import re
 import signal
 import sys
 import time
@@ -180,7 +181,7 @@ class NotesWindow(Gtk.Application):
         # "setIcon:<name>" (Appearance -> App icon): the window's icon from the server's /icons/<name>-256.png.
         if message.startswith("setIcon:"):
             name = message[len("setIcon:"):]
-            if name.isalpha() and name.isascii() and len(name) <= 20:
+            if re.fullmatch(r"[a-z]{1,20}(-hue[0-9]{1,3})?", name):
                 self.set_app_icon(name)
             return
         # "pickFolder:<id>" (IDE -> Add folder) answers with one path, "pickFolders:<id>" (Music -> Add folder) with a list.

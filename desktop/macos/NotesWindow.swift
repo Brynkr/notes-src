@@ -208,7 +208,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
         guard let body = message.body as? String, let url = message.frameInfo.request.url, isApp(url) else { return }
         if body.hasPrefix("setIcon:") {
             let name = String(body.dropFirst("setIcon:".count))
-            guard !name.isEmpty, name.count <= 20, name.allSatisfy({ $0.isASCII && $0.isLetter }),
+            guard name.range(of: "^[a-z]{1,20}(-hue[0-9]{1,3})?$", options: .regularExpression) != nil,
                   let app = appURL, let icon = URL(string: "/icons/\(name)-256.png", relativeTo: app) else { return }
             URLSession.shared.dataTask(with: icon) { data, _, _ in
                 guard let data = data, let image = NSImage(data: data) else { return } // keep the icon it has

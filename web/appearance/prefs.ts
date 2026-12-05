@@ -115,6 +115,8 @@ export interface Appearance {
   performance: boolean;
   /** The app's icon (tab, window, taskbar): one of the bird photos, scripts/icons.mjs. */
   appIcon: (typeof APP_ICONS)[number];
+  /** Degrees the drawn birds' colours are turned (0: as drawn). */
+  iconHue: number;
   /** Smooth (animated) wheel scrolling, the browser's default. Off = each wheel step scrolls at once (web/ui/scrolling.ts). */
   smoothScroll: boolean;
   /** Show a Jama preview card when hovering an ID (once an API client is set up in Settings). */
@@ -137,6 +139,13 @@ export interface Appearance {
 /** The app icons to choose from (web/static/icons/<name>-*); the first is the default, also icon-32.png etc. */
 export const APP_ICONS = ["violet", "indigo", "green", "photo", "fantail"] as const;
 export const APP_ICON_NAMES: Record<(typeof APP_ICONS)[number], string> = { violet: "Violet", indigo: "Indigo", green: "Green", photo: "Photo", fantail: "Pīwakawaka" };
+/** The drawings, whose colour can be changed (the photos' can't). */
+export const CARTOON_ICONS: readonly string[] = ["violet", "indigo", "green"];
+export const ICON_HUE_STEP = 15;
+/** The icon's name under /icons/: "violet", or "violet-hue120" for a drawing in another colour. */
+export function iconFile(icon: string, hue: number): string {
+  return hue && CARTOON_ICONS.includes(icon) ? `${icon}-hue${hue}` : icon;
+}
 
 export const PLAIN_LOOK: Partial<Appearance> = {
   accent: "ink",
@@ -193,6 +202,7 @@ export const DEFAULTS: Appearance = {
   performance: false,
   smoothScroll: true,
   appIcon: "violet",
+  iconHue: 0,
   jamaPreview: true,
   accent: "theme",
   buttons: "filled",
@@ -273,6 +283,7 @@ export function validate(raw: unknown): Appearance {
     performance: typeof r.performance === "boolean" ? r.performance : d.performance,
     smoothScroll: typeof r.smoothScroll === "boolean" ? r.smoothScroll : d.smoothScroll,
     appIcon: oneOf(r.appIcon, APP_ICONS, d.appIcon),
+    iconHue: Math.round(num(r.iconHue, 0, 360 - ICON_HUE_STEP, d.iconHue)),
     jamaPreview: typeof r.jamaPreview === "boolean" ? r.jamaPreview : d.jamaPreview,
     music: typeof r.music === "boolean" ? r.music : d.music,
     musicBar: oneOf(r.musicBar, MUSIC_BARS, d.musicBar),

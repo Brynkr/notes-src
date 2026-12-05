@@ -284,7 +284,7 @@ namespace NotesApp
                 string message;
                 try { message = e.TryGetWebMessageAsString(); }
                 catch (ArgumentException) { return; }
-                Match icon = Regex.Match(message ?? "", "^setIcon:([a-z]{1,20})$");
+                Match icon = Regex.Match(message ?? "", "^setIcon:([a-z]{1,20}(?:-hue[0-9]{1,3})?)$");
                 if (icon.Success)
                 {
                     SetAppIcon(icon.Groups[1].Value);
