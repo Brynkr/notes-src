@@ -635,6 +635,7 @@ describe("HTTP API: music", () => {
     const s = await start(undefined, { music: null });
     try {
       for (const u of ["/api/music", "/api/music/file?id=x", "/api/music/cover?id=x"]) assert.equal((await fetch(s.base + u)).status, 403, u);
+      assert.equal((await fetch(`${s.base}/api/music/tags`, { method: "POST", headers: { "Content-Type": "application/json", "X-Notes-App": "1" }, body: "{}" })).status, 403);
     } finally {
       await s.close();
       fs.rmSync(s.dir, { recursive: true, force: true });
@@ -751,6 +752,15 @@ describe("HTTP API: music", () => {
       assert.equal((await fetch(`${s.base}/api/music/rescan`, { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" })).status, 403, "CSRF header required");
       assert.equal((await fetch(`${s.base}/api/music/rescan`, { method: "POST", headers: { "Content-Type": "application/json", "X-Notes-App": "1" }, body: "{}" })).status, 200);
       await music.idle();
+      // Editing tags writes into the file.
+      const tag = (body: unknown, headers: Record<string, string> = { "Content-Type": "application/json", "X-Notes-App": "1" }) => fetch(`${s.base}/api/music/tags`, { method: "POST", headers, body: JSON.stringify(body) });
+      assert.equal((await tag({ edits: [{ id, tags: { artist: "X" } }] }, { "Content-Type": "application/json" })).status, 403, "CSRF header required");
+      assert.equal((await tag({ edits: [] })).status, 400);
+      const edited = await (await tag({ edits: [{ id, tags: { artist: "Renamed" } }, { id, tags: { year: -3 } }] })).json();
+      assert.equal(edited.tracks[0].artist, "Renamed");
+      assert.match(edited.failed[0].error, /year/);
+      assert.equal((await (await fetch(`${s.base}/api/music`)).json()).tracks[0].artist, "Renamed");
+      assert.ok(fs.readFileSync(path.join(folder, "Lab", "beep.wav")).includes("Renamed"));
     } finally {
       await s.close();
       fs.rmSync(s.dir, { recursive: true, force: true });

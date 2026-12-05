@@ -41,6 +41,7 @@ const svg = (d: string) =>
 
 export const icons = {
   plus: svg('<path d="M8 3v10M3 8h10"/>'),
+  edit: svg('<path d="M10.8 2.7l2.5 2.5-7.8 7.8-3.2.7.7-3.2zM9.2 4.3l2.5 2.5"/>'),
   close: svg('<path d="M4 4l8 8M12 4l-8 8"/>'),
   split: svg('<rect x="2" y="3" width="12" height="10" rx="1.5"/><path d="M8 3v10"/>'),
   trash: svg('<path d="M3 4.5h10M6.5 4.5V3h3v1.5M4.5 4.5l.6 8.5h5.8l.6-8.5"/>'),

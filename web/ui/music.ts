@@ -6,7 +6,7 @@
 //                albums, artists, songs, folders and the queue; pick what to play
 // Files come from the server's music folder (server/music.ts).
 
-import type { MusicLibraryDto, MusicTrackDto } from "../../shared/types.ts";
+import type { MusicLibraryDto, MusicTagResultDto, MusicTrackDto } from "../../shared/types.ts";
 import type { Appearance } from "../appearance/prefs.ts";
 import { api } from "../api.ts";
 import { hasNativeFolderPicker, pickFolderNatively, pickFoldersNatively } from "../native.ts";
@@ -57,11 +57,13 @@ export interface Album {
   coverId: string;
 }
 
+const albumKey = (t: MusicTrackDto) => `${(t.albumArtist || t.artist).toLowerCase()}\u0000${t.album.toLowerCase()}`;
+
 export function albumsOf(tracks: MusicTrackDto[]): Album[] {
   const map = new Map<string, Album>();
   for (const t of tracks) {
     const artist = t.albumArtist || t.artist;
-    const key = `${artist.toLowerCase()}\u0000${t.album.toLowerCase()}`;
+    const key = albumKey(t);
     let a = map.get(key);
     if (!a) map.set(key, (a = { key, title: t.album, artist, year: t.year, tracks: [], coverId: t.id }));
     a.tracks.push(t);
@@ -401,6 +403,17 @@ export class Player {
     }
   }
 
+  /** The playing song's file was rewritten (its tags edited): read it again from the same place. */
+  reloadCurrent(): void {
+    const t = this.current;
+    if (!t || !this.audio.src) return;
+    const playing = this.playing;
+    this.restorePosition = this.audio.currentTime || this.restorePosition;
+    this.audio.src = `/api/music/file?id=${encodeURIComponent(t.id)}&t=${Date.now()}`;
+    if (playing) void this.audio.play().catch(() => undefined);
+    this.changed();
+  }
+
   private load(t: MusicTrackDto, play: boolean): void {
     this.finished = false;
     this.audio.src = `/api/music/file?id=${encodeURIComponent(t.id)}`;
@@ -456,7 +469,7 @@ export class Player {
       ms.metadata = null;
       return;
     }
-    if (ms.metadata?.title !== t.title || ms.metadata?.album !== t.album) {
+    if (ms.metadata?.title !== t.title || ms.metadata?.album !== t.album || ms.metadata?.artist !== t.artist) {
       ms.metadata = new MediaMetadata({ title: t.title, artist: t.artist, album: t.album, artwork: [{ src: location.origin + coverUrl(t.id) }] });
     }
     ms.playbackState = this.playing ? "playing" : "paused";
@@ -813,6 +826,7 @@ export class LibraryView {
       this.status,
       this.body,
     );
+    this.el.classList.toggle("strong-playing", prefs.musicBoldPlaying);
     this.el.addEventListener("keydown", (e) => {
       if (e.key === "Escape") {
         e.stopPropagation();
@@ -833,9 +847,8 @@ export class LibraryView {
 
   /** The library at the playing song's album. */
   showAlbumOf(t: MusicTrackDto): void {
-    const artist = t.albumArtist || t.artist;
     this.view = "albums";
-    this.detail = { kind: "album", key: `${artist.toLowerCase()}\u0000${t.album.toLowerCase()}` };
+    this.detail = { kind: "album", key: albumKey(t) };
     this.query = "";
     this.search.value = "";
     if (this.isOpen) this.render();
@@ -864,6 +877,7 @@ export class LibraryView {
   setPrefsValue(p: Appearance): void {
     const changed = p.musicSort !== this.prefs.musicSort || p.musicLayout !== this.prefs.musicLayout || p.musicFolderTags !== this.prefs.musicFolderTags;
     this.prefs = p;
+    this.el.classList.toggle("strong-playing", p.musicBoldPlaying);
     if (changed && this.isOpen) this.render();
   }
 
@@ -1217,7 +1231,36 @@ export class LibraryView {
     );
   }
 
-  private detailHead(title: string, sub: string, list: MusicTrackDto[], coverId?: string): HTMLElement {
+  /** The tag editor (loaded the first time it's used), and the library again afterwards. */
+  private async editDetails(tracks: MusicTrackDto[], renameArtist?: string): Promise<void> {
+    const { editSongs } = await import("./musicedit.ts");
+    const result = await editSongs(tracks, renameArtist);
+    if (result?.tracks.length) await this.edited(result, renameArtist);
+  }
+
+  private async edited(result: MusicTagResultDto, renamed?: string): Promise<void> {
+    const current = this.player.current?.id;
+    // An album or artist page follows its songs to their new name.
+    const d = this.detail;
+    const first = result.tracks[0];
+    if (d?.kind === "album") {
+      const a = this.allAlbums().find((x) => x.key === d.key);
+      const moved = result.tracks.find((t) => a?.tracks.some((o) => o.id === t.id));
+      if (a && moved) this.detail = { kind: "album", key: albumKey(moved) };
+    } else if (d?.kind === "artist" && renamed === d.name) {
+      this.detail = { kind: "artist", name: first.albumArtist || first.artist || "Unknown artist" };
+    }
+    await this.refresh();
+    // That page may have emptied (the edited song moved to another album): back to where its songs went.
+    if (this.detail?.kind === "album") {
+      const key = this.detail.key;
+      if (!this.allAlbums().some((a) => a.key === key)) this.detail = { kind: "album", key: albumKey(first) };
+      this.render();
+    }
+    if (current && result.tracks.some((t) => t.id === current)) this.player.reloadCurrent();
+  }
+
+  private detailHead(title: string, sub: string, list: MusicTrackDto[], coverId?: string, artist?: string): HTMLElement {
     return h(
       "div",
       { class: "music-detail-head" },
@@ -1234,6 +1277,9 @@ export class LibraryView {
           h("button", { class: "btn btn-primary music-play-all", onclick: () => this.player.playList(list.map((t) => t.id), 0, false) }, "Play"),
           h("button", { class: "btn", onclick: () => this.player.playList(list.map((t) => t.id), Math.floor(Math.random() * list.length), true) }, "Shuffle"),
           h("button", { class: "btn", onclick: () => this.player.enqueue(list.map((t) => t.id)) }, "Add to queue"),
+          artist !== undefined
+            ? h("button", { class: "btn music-edit-all", onclick: () => void this.editDetails(list, artist) }, "Rename artist…")
+            : h("button", { class: "btn music-edit-all", onclick: () => void this.editDetails(list) }, "Edit details…"),
         ),
       ),
     );
@@ -1288,7 +1334,7 @@ export class LibraryView {
     const mine = this.lib.tracks.filter((t) => (t.albumArtist || t.artist || "Unknown artist") === name || t.artist === name);
     const albums = sortAlbums(albumsOf(mine), "year");
     const list = albums.flatMap((a) => a.tracks);
-    return h("div", {}, this.detailHead(name, `${albums.length} album${albums.length === 1 ? "" : "s"} · ${list.length} songs`, list, albums[0]?.coverId), this.albumList(albums));
+    return h("div", {}, this.detailHead(name, `${albums.length} album${albums.length === 1 ? "" : "s"} · ${list.length} songs`, list, albums[0]?.coverId, name), this.albumList(albums));
   }
 
   private folderList(tracks: MusicTrackDto[]): HTMLElement {
@@ -1327,7 +1373,7 @@ export class LibraryView {
   private queueList(): HTMLElement {
     const p = this.player;
     if (!p.queue.length) return h("div", { class: "music-empty" }, h("p", {}, "The queue is empty. Play an album, a song or a folder."));
-    return this.lazy(h("div", { class: "music-table", role: "grid", "aria-label": "Queue" }), p.queue, (id, i) => {
+    return this.lazy(h("div", { class: "music-table music-queue", role: "grid", "aria-label": "Queue" }), p.queue, (id, i) => {
       const t = p.track(id);
       return h(
         "div",
@@ -1357,6 +1403,7 @@ export class LibraryView {
           ondblclick: () => this.player.playList(ids, i, false),
           onkeydown: (e: KeyboardEvent) => {
             if (e.key === "Enter") this.player.playList(ids, i, false);
+            else if (e.key === "F2") void this.editDetails([t]);
             else if (e.key === "ArrowDown") ((e.currentTarget as HTMLElement).nextElementSibling as HTMLElement | null)?.focus();
             else if (e.key === "ArrowUp") ((e.currentTarget as HTMLElement).previousElementSibling as HTMLElement | null)?.focus();
             else return;
@@ -1370,6 +1417,7 @@ export class LibraryView {
         h("span", { class: "mt-time" }, formatTime(t.duration)),
         h("button", { class: "icon-btn mt-action", title: "Play next", "aria-label": `Play ${t.title} next`, html: ICONS.next, onclick: (e: MouseEvent) => (e.stopPropagation(), this.player.enqueue([t.id], true)) }),
         h("button", { class: "icon-btn mt-action", title: "Add to the queue", "aria-label": `Add ${t.title} to the queue`, html: icons.plus, onclick: (e: MouseEvent) => (e.stopPropagation(), this.player.enqueue([t.id])) }),
+        h("button", { class: "icon-btn mt-action mt-edit", title: "Edit details (F2)", "aria-label": `Edit the details of ${t.title}`, html: icons.edit, onclick: (e: MouseEvent) => (e.stopPropagation(), void this.editDetails([t])) }),
       ),
     );
   }

@@ -512,6 +512,62 @@ try {
     await waitFor(() => page.$eval(".np-title", (e) => e.textContent === "Beep"), "play at the end starts the queue again");
     await waitFor(() => page.$eval(".np-title", (e) => e.textContent === "Boop"), "and plays through it", 10_000);
 
+    // Appearance can make the playing song stand out more: its whole row, not only the title.
+    const rowBg = () => page.$eval(".music-track.playing", (e) => getComputedStyle(e).backgroundColor);
+    await page.$eval(".music-play-all", (e) => e.click());
+    await page.waitForSelector(".music-track.playing");
+    const plain = await rowBg();
+    await page.click(".appearance-btn");
+    await (await page.waitForSelector("xpath/.//label[contains(., 'Make the playing song stand out more')]")).click();
+    await page.keyboard.press("Escape");
+    await page.waitForSelector(".music-view.strong-playing");
+    assert.notEqual(await rowBg(), plain, "the playing row is filled");
+    await shot("41b-music-strong-playing");
+    await page.click('.music-tabs [data-view="queue"]');
+    await page.waitForSelector(".music-queue .music-track.current");
+    await shot("41c-music-strong-queue");
+
+    // Edit a song's details: written into its file. Renaming an artist changes all their songs.
+    await page.click('.music-tabs [data-view="artists"]');
+    await page.click('.music-tabs [data-view="albums"]');
+    await page.click('.music-card[data-album*="tests"]');
+    await page.waitForSelector(".music-detail-head");
+    await page.$eval(".music-track .mt-edit", (e) => e.click());
+    await page.waitForSelector(".music-edit-dialog");
+    await shot("41d-music-edit-song");
+    await page.click(".music-edit-dialog [name=title]", { count: 3 });
+    await page.keyboard.type("Beep (edited)");
+    await page.click(".music-edit-save");
+    await page.waitForSelector(".music-edit-dialog", { hidden: true });
+    await waitFor(() => page.$eval(".music-track .mt-title", (e) => e.textContent === "Beep (edited)"), "the new title in the list");
+    await page.$eval(".music-edit-all", (e) => e.click());
+    await page.waitForSelector(".music-edit-dialog");
+    await page.click(".music-edit-dialog [name=album]", { count: 3 });
+    await page.keyboard.type("Trials");
+    await page.click(".music-edit-save");
+    await waitFor(() => page.$eval(".music-detail-text h3", (e) => e.textContent === "Trials"), "the album page follows its new name");
+    const artist = await page.$eval(".music-detail-text p", (e) => e.textContent.split(" · ")[0]);
+    await page.click('.music-tabs [data-view="artists"]');
+    await page.click(`.music-row[data-artist=${JSON.stringify(artist)}]`);
+    await page.$eval(".music-edit-all", (e) => e.click());
+    await page.waitForSelector(".music-edit-dialog [name=rename]");
+    await page.click(".music-edit-dialog [name=rename]", { count: 3 });
+    await page.keyboard.type("Renamed Lab");
+    await shot("41e-music-rename-artist");
+    await page.keyboard.press("Enter");
+    await waitFor(() => page.$eval(".music-detail-text h3", (e) => e.textContent === "Renamed Lab"), "the artist page follows");
+    const lib = await page.evaluate(() => fetch("/api/music").then((r) => r.json()));
+    assert.deepEqual([...new Set(lib.tracks.filter((t) => t.album === "Trials").map((t) => t.artist))], ["Renamed Lab"]);
+    assert.ok(fs.readdirSync(MUSIC, { recursive: true }).some((f) => String(f).endsWith(".wav") && fs.readFileSync(path.join(MUSIC, String(f))).includes("Renamed Lab")), "written into the files");
+    // Put the names back for the steps below.
+    const put0 = await page.evaluate(
+      (edits) => fetch("/api/music/tags", { method: "POST", headers: { "Content-Type": "application/json", "X-Notes-App": "1" }, body: JSON.stringify({ edits }) }).then((r) => r.json()),
+      lib.tracks.filter((t) => t.album === "Trials").map((t) => ({ id: t.id, tags: { artist, albumArtist: artist, album: "Tests", ...(t.title === "Beep (edited)" ? { title: "Beep" } : {}) } })),
+    );
+    assert.equal(put0.failed.length, 0);
+    await waitFor(async () => (await page.$$eval(".music-status", (els) => els.length)) > 0 && (await page.evaluate(() => fetch("/api/music").then((r) => r.json()))).tracks.some((t) => t.album === "Tests"), "names back");
+    await sleep(800);
+
     // Songs view, sorted by title; search narrows it.
     await page.click('.music-tabs [data-view="songs"]');
     await page.select(".music-sort", "title");

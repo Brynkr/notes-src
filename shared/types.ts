@@ -290,6 +290,27 @@ export interface MusicTrackDto {
   folder: string;
 }
 
+/** Tags to change in a song's file (POST /api/music/tags): a field left out stays as it is; "" or null takes the tag out. */
+export interface MusicTagEdit {
+  title?: string;
+  artist?: string;
+  album?: string;
+  albumArtist?: string;
+  genre?: string;
+  year?: number | null;
+  track?: number | null;
+  disc?: number | null;
+}
+
+export interface MusicTagResultDto {
+  /** The songs that were rewritten, as they are now. */
+  tracks: MusicTrackDto[];
+  /** The ones that weren't (their files are as they were), and why. */
+  failed: { id: string; path: string; error: string }[];
+  /** The library's version after the edit. */
+  version: number;
+}
+
 export interface MusicLibraryDto {
   /** The music folders, in the order they were added. */
   folders: string[];

@@ -4,6 +4,8 @@ import type { NoteOrder } from "../shared/order.ts";
 import type {
   ChangeEntry,
   MusicLibraryDto,
+  MusicTagEdit,
+  MusicTagResultDto,
   DirectoryPodcastDto,
   EpisodeStateDto,
   PodcastFeedDto,
@@ -77,6 +79,7 @@ export const api = {
   closeTerminal: (id: string) => call<{ ok: true }>("DELETE", `/api/terminal?id=${q(id)}`),
   music: () => call<MusicLibraryDto>("GET", "/api/music"),
   musicRescan: () => call<MusicLibraryDto>("POST", "/api/music/rescan"),
+  musicTags: (edits: { id: string; tags: MusicTagEdit }[]) => call<MusicTagResultDto>("POST", "/api/music/tags", { edits }),
   podcasts: () => call<PodcastLibraryDto>("GET", "/api/podcasts"),
   podcastFeed: (url: string) => call<PodcastFeedDto>("GET", `/api/podcasts/feed?url=${q(url)}`),
   podcastNotes: (id: string) => call<{ id: string; notes: string; link: string }>("GET", `/api/podcasts/notes?id=${q(id)}`),

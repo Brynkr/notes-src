@@ -1349,6 +1349,27 @@ body.term-window .term-view { padding: 6px 0 0 10px; }
 .mt-action { opacity: 0; }
 .music-track:hover .mt-action, .music-track:focus-within .mt-action { opacity: 1; }
 .music-track.playing .mt-title, .music-track.current .mt-title { color: var(--accent); font-weight: 600; }
+/* Appearance → "Make the playing song stand out more": the whole row filled, with a ▶ where its number was.
+   In the queue only the entry that's playing, not the same song queued again. */
+.strong-playing .music-table:not(.music-queue) .music-track.playing,
+.strong-playing .music-queue .music-track.current { background: var(--accent); color: var(--on-accent); font-weight: 600; box-shadow: var(--shadow); }
+.strong-playing .music-table:not(.music-queue) .music-track.playing :is(span, .mt-title, .icon-btn),
+.strong-playing .music-queue .music-track.current :is(span, .mt-title, .icon-btn) { color: var(--on-accent); }
+.strong-playing .music-table:not(.music-queue) .music-track.playing .mt-num,
+.strong-playing .music-queue .music-track.current .mt-num { font-size: 0; }
+.strong-playing .music-table:not(.music-queue) .music-track.playing .mt-num::before,
+.strong-playing .music-queue .music-track.current .mt-num::before { content: "▶"; font-size: 14px; }
+.strong-playing .music-track:is(.playing, .current):focus-visible { outline-color: var(--ink); outline-offset: 1px; }
+/* Songs in a list have an "Edit details" button beside the other two. */
+.music-table:not(.music-queue) .music-track { grid-template-columns: 40px minmax(0, 2fr) 64px 28px 28px 28px; }
+.music-table.with-artist:not(.music-queue) .music-track { grid-template-columns: 40px minmax(0, 2fr) minmax(0, 1.2fr) 64px 28px 28px 28px; }
+.music-table.with-album.with-artist:not(.music-queue) .music-track { grid-template-columns: 40px minmax(0, 2fr) minmax(0, 1.2fr) minmax(0, 1.2fr) 64px 28px 28px 28px; }
+.music-queue .music-track { grid-template-columns: 40px minmax(0, 2fr) minmax(0, 1.2fr) 64px 28px 28px; }
+.music-edit-dialog { width: min(480px, 100%); }
+.music-edit-grid { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 8px 12px; align-items: center; }
+.music-edit-grid .text-input { width: 100%; min-width: 0; }
+.music-edit-note { margin: 12px 0 0; color: var(--muted); font-size: 12px; }
+.music-edit-error { margin: 10px 0 0; color: var(--warn); font-size: 13px; white-space: pre-line; }
 
 /* Settings → Links: Jama API client. */
 .jama-preview-row { margin-top: 12px; margin-bottom: 0; }

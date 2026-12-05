@@ -407,6 +407,7 @@ export class AppearancePanel {
                     { value: "list", label: "List" },
                   ], (v) => this.store.set({ musicLayout: v })),
                   this.switchRow("Show a tag for each music folder", a.musicFolderTags, (v) => this.store.set({ musicFolderTags: v })),
+                  this.switchRow("Make the playing song stand out more", a.musicBoldPlaying, (v) => this.store.set({ musicBoldPlaying: v })),
                   this.switchRow("Play at the end of the queue starts it again", a.musicRestartQueue, (v) => this.store.set({ musicRestartQueue: v })),
                 ]
               : []),

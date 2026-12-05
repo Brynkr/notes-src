@@ -48,7 +48,7 @@ The biggest files are marked ⚠. Search them with Grep and read line ranges rat
 - `watcher.ts` (fs.watch and rescans), `search.ts` (FTS5), `settings.ts` (validate, clone or adopt, remote), `config.ts` (config, flags, dirs, password hash).
 - `log.ts` (event log), `diagnostics.ts` (route timings), `appwindow.ts` (opening the native window), `sea.ts` (single-executable mode).
 - IDE mode: `folders.ts` (outside folders), `projectgit.ts` (git for those: commit, pull, push; never destructive), `editorconfig.ts`.
-- Add-ons: `terminal.ts` and `ws.ts` (PTY helper and WebSocket), `music.ts` and `musictags.ts` (library and tag readers), `podcasts.ts` ⚠ and `feeds.ts` (podcast library, Apple directory, RSS/Atom/OPML parser), `hotkeys.ts` (system-wide keys via `notes-hotkeys.exe`), `jama.ts` (Jama hover previews), `secrets.ts`.
+- Add-ons: `terminal.ts` and `ws.ts` (PTY helper and WebSocket), `music.ts`, `musictags.ts` (library and tag readers) and `musicwrite.ts` (writes edited tags into the owner's files; loaded on first edit), `podcasts.ts` ⚠ and `feeds.ts` (podcast library, Apple directory, RSS/Atom/OPML parser), `hotkeys.ts` (system-wide keys via `notes-hotkeys.exe`), `jama.ts` (Jama hover previews), `secrets.ts`.
 
 **shared/** (used by both sides; pure, unit-tested)
 - `types.ts`: every API and event type. Change this first when an API changes.
@@ -60,7 +60,7 @@ The biggest files are marked ⚠. Search them with Grep and read line ranges rat
 - `api.ts`: fetch wrappers, one per route.
 - `state/`: `buffers.ts` (one buffer per open file, autosave, crash stash), `workspace.ts` (layout, panes, tabs), `mode.ts`, `ide.ts`.
 - `editor/`: `cm.ts` (CodeMirror setup; panes sharing a buffer replay edits), `wikilinks.ts`, `images.ts`, `tasks.ts`, `jama.ts`, `commands.ts`, `symbols.ts`, `codeextras.ts`, `lazylang.ts` and `languages.ts` (parsers load on demand), `minimap.ts`.
-- `ui/`: `panes.ts`, `sidebar.ts`, `statusbar.ts`, `switcher.ts`, `palette.ts`, `settings.ts`, `appearance.ts` (the Appearance dialog, including the add-on switches), `keyboard.ts`, `history.ts`, `trash.ts`, `diagnostics.ts`, `explorer.ts` and `findinfiles.ts` and `diffview.ts` (IDE mode), `terminal.ts`, `music.ts` ⚠, `podcasts.ts` ⚠ (1.9k lines), `dom.ts` (the `h()` helper and icons).
+- `ui/`: `panes.ts`, `sidebar.ts`, `statusbar.ts`, `switcher.ts`, `palette.ts`, `settings.ts`, `appearance.ts` (the Appearance dialog, including the add-on switches), `keyboard.ts`, `history.ts`, `trash.ts`, `diagnostics.ts`, `explorer.ts` and `findinfiles.ts` and `diffview.ts` (IDE mode), `terminal.ts`, `music.ts` ⚠, `musicedit.ts` (the song details / rename artist dialog), `podcasts.ts` ⚠ (1.9k lines), `dom.ts` (the `h()` helper and icons).
 - `appearance/prefs.ts` (every per-device pref, with validation) and `themes.ts` (colours, contrast-checked). `keys/keys.ts` is the rebindable key table.
 - `native.ts` (requests to the desktop window, such as folder pickers), `perfmon.ts`, `errorlog.ts`, `ide.ts` (the IDE chunk's entry).
 

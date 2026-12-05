@@ -37,6 +37,7 @@ import type {
   SettingsResult,
   SetupRequest,
   SyncStatusDto,
+  MusicTagEdit,
 } from "../shared/types.ts";
 import { isLoopback, verifyPassword } from "./config.ts";
 import { BadPath, Changed, Exists, NotFound, TooLarge, type NoteStore } from "./notes.ts";
@@ -550,6 +551,12 @@ export function createApp(ctx: AppContext) {
         const m = music();
         void m.rescan();
         return send(res, 200, m.list());
+      }
+      case "POST /api/music/tags": {
+        const m = music();
+        const { edits } = await readJson<{ edits?: unknown }>(req);
+        if (!Array.isArray(edits) || !edits.length || edits.length > 5000) throw new HttpError(400, "Which songs, and what to change?");
+        return send(res, 200, await m.editTags(edits as { id: string; tags: MusicTagEdit }[]));
       }
       case "GET /api/music/file":
       case "HEAD /api/music/file": {

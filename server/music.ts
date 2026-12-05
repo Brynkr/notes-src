@@ -7,7 +7,7 @@ import { createHash } from "node:crypto";
 import fs from "node:fs";
 import fsp from "node:fs/promises";
 import path from "node:path";
-import type { MusicLibraryDto, MusicTrackDto } from "../shared/types.ts";
+import type { MusicLibraryDto, MusicTagEdit, MusicTagResultDto, MusicTrackDto } from "../shared/types.ts";
 import { formatOf, readCover, readTags, type Cover, type TrackTags } from "./musictags.ts";
 
 /** Audio the app windows' browsers can play. */
@@ -138,6 +138,50 @@ export class MusicLibrary {
     const t = this.byId.get(id);
     const root = t && this.folders[t.root];
     return t && root ? path.join(root, ...t.path.split("/")) : null;
+  }
+
+  /** Rewrite songs' tags (server/musicwrite.ts, loaded when first needed). One edit at a time: two never write one file at once. */
+  editTags(edits: { id: string; tags: MusicTagEdit }[]): Promise<MusicTagResultDto> {
+    const run = this.editing.then(() => this.applyEdits(edits));
+    this.editing = run.catch(() => undefined);
+    return run;
+  }
+
+  private editing: Promise<unknown> = Promise.resolve();
+
+  private async applyEdits(edits: { id: string; tags: MusicTagEdit }[]): Promise<MusicTagResultDto> {
+    const { validPatch, writeTags, TagWriteError } = await import("./musicwrite.ts");
+    const changed = new Map<string, MusicTrackDto>();
+    const failed: MusicTagResultDto["failed"] = [];
+    for (const e of edits) {
+      const id = typeof e?.id === "string" ? e.id : "";
+      const t = this.byId.get(id);
+      const file = this.file(id);
+      if (!t || !file) {
+        failed.push({ id, path: "", error: "No such track. Rescan the music folder." });
+        continue;
+      }
+      try {
+        await writeTags(file, validPatch(e.tags));
+        const next = trackDto(t.path, await readTags(file), t.root);
+        // The id is of where the file is, which hasn't changed.
+        next.id = id;
+        changed.set(id, next);
+      } catch (err) {
+        const error = err instanceof TagWriteError ? err.message : (err as NodeJS.ErrnoException).code === "ENOENT" ? "That file is gone. Rescan the music folder." : (err as Error).message;
+        failed.push({ id, path: t.path, error });
+      }
+    }
+    if (changed.size) {
+      // A new list (pages and caches tell by that). The tag cache catches up at the next scan: the files' times changed.
+      this.tracks = this.tracks.map((t) => changed.get(t.id) ?? t);
+      this.byId = new Map(this.tracks.map((t) => [t.id, t]));
+      this.version++;
+      // A scan under way may have read the old files: go again.
+      if (this.scanning) void this.rescan();
+      else this.onChange(this.version);
+    }
+    return { tracks: [...changed.values()], failed, version: this.version };
   }
 
   /** The track's embedded picture, else an image in its folder (cover.jpg, folder.jpg…). */

@@ -137,6 +137,8 @@ export interface Appearance {
   musicFolderTags: boolean;
   /** Play after the queue has played to its end starts the whole queue again; off = just its last song. */
   musicRestartQueue: boolean;
+  /** The playing song stands out boldly in the library's lists (a filled row and a mark), not just its coloured title. */
+  musicBoldPlaying: boolean;
   /** The music keys work in other programs too (Windows: system-wide hotkeys). */
   musicGlobalKeys: boolean;
   /** The podcast player add-on (desktop only): off = none of its code is loaded. */
@@ -242,6 +244,7 @@ export const DEFAULTS: Appearance = {
   musicLayout: "grid",
   musicFolderTags: true,
   musicRestartQueue: true,
+  musicBoldPlaying: false,
   musicGlobalKeys: true,
   podcasts: false,
   podcastBar: "sidebar",
@@ -326,6 +329,7 @@ export function validate(raw: unknown): Appearance {
     musicLayout: oneOf(r.musicLayout, ["grid", "list"] as const, d.musicLayout),
     musicFolderTags: typeof r.musicFolderTags === "boolean" ? r.musicFolderTags : d.musicFolderTags,
     musicRestartQueue: typeof r.musicRestartQueue === "boolean" ? r.musicRestartQueue : d.musicRestartQueue,
+    musicBoldPlaying: typeof r.musicBoldPlaying === "boolean" ? r.musicBoldPlaying : d.musicBoldPlaying,
     musicGlobalKeys: typeof r.musicGlobalKeys === "boolean" ? r.musicGlobalKeys : d.musicGlobalKeys,
     podcasts: typeof r.podcasts === "boolean" ? r.podcasts : d.podcasts,
     podcastBar: oneOf(r.podcastBar, MUSIC_BARS, d.podcastBar),
