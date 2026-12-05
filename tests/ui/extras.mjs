@@ -344,7 +344,8 @@ try {
     // Diagnostics, from the same Settings section.
     await page.evaluate(() => [...document.querySelectorAll(".dialog-body button")].find((b) => b.textContent === "Diagnostics…").click());
     await page.waitForSelector(".diag-dialog");
-    await waitFor(() => page.$eval(".diag-dialog", (e) => e.textContent.includes("Server timings") && e.textContent.includes("GET /api/notes")), "server timings listed");
+    // Only the 12 routes with the most time in all are listed, so which ones varies with the machine: any will do.
+    await waitFor(() => page.$eval(".diag-dialog", (e) => e.textContent.includes("Server timings") && /(GET|PUT|POST) \/api\/\w+/.test(e.textContent)), "server timings listed");
     assert.match(await page.$eval(".diag-dialog", (e) => e.textContent), /Typing and responsiveness/);
     assert.match(await page.$eval(".diag-dialog", (e) => e.textContent), /Performance modeon/);
     await shot("36-diagnostics");
