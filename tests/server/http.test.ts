@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import fs from "node:fs";
+import { createHash } from "node:crypto";
 import http from "node:http";
 import zlib from "node:zlib";
 import type { AddressInfo } from "node:net";
@@ -827,6 +828,31 @@ describe("HTTP API: images in notes", () => {
       fs.rmSync(s.dir, { recursive: true, force: true });
     }
   });
+});
+
+test("the page's ETag covers its security headers: a copy cached under an older policy is sent again in full", async () => {
+  const s = await start();
+  try {
+    const page = "<!doctype html><title>Notes</title>";
+    fs.writeFileSync(`${s.dir}/index.html`, page);
+    const r = await fetch(`${s.base}/`);
+    assert.equal(r.status, 200);
+    const csp = r.headers.get("content-security-policy") ?? "";
+    assert.match(csp, /media-src 'self' https: http:/, "podcasts stream from their own servers");
+    const etag = r.headers.get("etag")!;
+    // The ETag a content-only hash gave (what a window cached before the policy changed): not a match.
+    const contentOnly = `"${createHash("sha1").update(page).digest("base64url")}"`;
+    assert.notEqual(etag, contentOnly);
+    const stale = await fetch(`${s.base}/`, { headers: { "If-None-Match": contentOnly } });
+    assert.equal(stale.status, 200);
+    assert.equal(stale.headers.get("content-security-policy"), csp);
+    const fresh = await fetch(`${s.base}/`, { headers: { "If-None-Match": etag } });
+    assert.equal(fresh.status, 304);
+    assert.equal(fresh.headers.get("content-security-policy"), csp, "a 304 carries the policy too");
+  } finally {
+    await s.close();
+    fs.rmSync(s.dir, { recursive: true, force: true });
+  }
 });
 
 describe("HTTP API: while starting", () => {

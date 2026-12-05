@@ -418,6 +418,7 @@ function editorPrefs(a = appearance.value): EditorPrefs {
     activeLine: a.activeLine,
     spellcheck: a.spellcheck,
     closeBrackets: a.closeBrackets,
+    underscoreRules: a.underscoreRules,
     minimap: ide.value && a.minimap && !a.performance,
     performance: a.performance,
   };
@@ -933,7 +934,7 @@ appearance.onChange((a, changed) => {
   else if (musicAddon && changed.some((k) => k.startsWith("music"))) musicAddon.applyPrefs(a);
   if (changed.includes("podcasts")) applyPodcasts();
   else if (podcastAddon && changed.some((k) => k.startsWith("podcast"))) podcastAddon.applyPrefs(a);
-  if (changed.some((k) => k === "lineNumbers" || k === "activeLine" || k === "spellcheck" || k === "closeBrackets" || k === "minimap" || k === "performance")) {
+  if (changed.some((k) => k === "lineNumbers" || k === "activeLine" || k === "spellcheck" || k === "closeBrackets" || k === "underscoreRules" || k === "minimap" || k === "performance")) {
     grid.applyEditorPrefs(editorPrefs(a));
   }
   // Fonts and sizes change line heights: let the editors re-measure.

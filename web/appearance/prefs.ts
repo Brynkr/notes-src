@@ -107,6 +107,8 @@ export interface Appearance {
   italicQuotes: boolean;
   /** Links and wiki links underlined. */
   linkUnderline: boolean;
+  /** A line of three underscores ("___") drawn as a rule across the note. */
+  underscoreRules: boolean;
   /** A font installed on this device, by name; used for notes instead of the choice above when set. */
   customFont: string;
   /** Same for code (IDE mode, code blocks). */
@@ -214,6 +216,7 @@ export const DEFAULTS: Appearance = {
   codeBackground: true,
   italicQuotes: true,
   linkUnderline: true,
+  underscoreRules: true,
   customFont: "",
   customMono: "",
   performance: false,
@@ -302,6 +305,7 @@ export function validate(raw: unknown): Appearance {
     codeBackground: typeof r.codeBackground === "boolean" ? r.codeBackground : d.codeBackground,
     italicQuotes: typeof r.italicQuotes === "boolean" ? r.italicQuotes : d.italicQuotes,
     linkUnderline: typeof r.linkUnderline === "boolean" ? r.linkUnderline : d.linkUnderline,
+    underscoreRules: typeof r.underscoreRules === "boolean" ? r.underscoreRules : d.underscoreRules,
     customFont: cleanFontName(r.customFont),
     customMono: cleanFontName(r.customMono),
     performance: typeof r.performance === "boolean" ? r.performance : d.performance,

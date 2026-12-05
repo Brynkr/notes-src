@@ -19,7 +19,7 @@ fs.mkdirSync(repo);
 execFileSync("git", ["init", "-q", "-b", "main"], { cwd: repo });
 fs.writeFileSync(
   path.join(repo, "20261127-091500-weekend-plan.md"),
-  "# Weekend plan\n\n## Saturday\n\n- [x] Farmers market, early\n- [ ] Fix the **bike chain**\n- [ ] Call Mum\n\nWalk the *Tāwharanui* loop, then the [[Pi setup]] to-dos.\n\n> Low tide is around 2 pm.\n\n`tide --today`\n",
+  "# Weekend plan\n\n## Saturday\n\n- [x] Farmers market, early\n- [ ] Fix the **bike chain**\n- [ ] Call Mum\n\nWalk the *Tāwharanui* loop, then the [[Pi setup]] to-dos.\n\n> Low tide is around 2 pm.\n\n`tide --today`\n\n___\n\nSunday: nothing planned.\n",
 );
 fs.writeFileSync(path.join(repo, "20261126-203000-pi-setup.md"), "# Pi setup\n\nNotes server runs as a user service.\n");
 fs.mkdirSync(path.join(SHOTS, "themes"), { recursive: true });
@@ -286,6 +286,21 @@ try {
     });
     await page.reload({ waitUntil: "domcontentloaded" });
     await page.waitForSelector(".pane .cm-content");
+  });
+
+  await step("___ is drawn as a line (on by default), and can be switched off", async () => {
+    const rules = () => page.$$eval(".cm-content .cm-line.cm-hr", (els) => els.map((e) => ({ text: e.textContent, color: getComputedStyle(e).color, bg: getComputedStyle(e).backgroundImage })));
+    await waitFor(async () => (await rules()).length === 1, "one rule line");
+    const [r] = await rules();
+    assert.equal(r.text, "___");
+    assert.equal(r.color, "rgba(0, 0, 0, 0)", "the underscores are hidden while the cursor is elsewhere");
+    assert.match(r.bg, /linear-gradient/);
+    await openPanel();
+    await page.$$eval(".ap-toggle", (els) => els.find((l) => l.textContent.includes("Draw ___ as a line")).querySelector("input").click());
+    await waitFor(async () => (await rules()).length === 0, "no rule lines when switched off");
+    await page.$$eval(".ap-toggle", (els) => els.find((l) => l.textContent.includes("Draw ___ as a line")).querySelector("input").click());
+    await waitFor(async () => (await rules()).length === 1, "back on");
+    await page.keyboard.press("Escape");
   });
 
   await step("hover highlight: off by default; mild, normal and strong", async () => {

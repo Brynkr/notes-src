@@ -21,6 +21,7 @@ import { fenceLanguage, loadLanguageForPath } from "./lazylang.ts";
 import { jamaAtCursor, jamaLinks, openJama } from "./jama.ts";
 import { noteImages } from "./images.ts";
 import { taskCheckboxes } from "./tasks.ts";
+import { underscoreRules } from "./rules.ts";
 import { linkAtCursor, wikiLinks, type LinkHost } from "./wikilinks.ts";
 
 /** Marks transactions that replay another pane's edit, so they aren't echoed back. */
@@ -131,6 +132,8 @@ export interface EditorPrefs {
   minimap: boolean;
   /** Typing an opening bracket or quote adds the closing one. */
   closeBrackets: boolean;
+  /** Notes: a line of three underscores is drawn as a rule. */
+  underscoreRules: boolean;
   /**
    * Performance mode: no image previews, code-fence highlighting, Jama links,
    * matching-word highlights, current-line highlight or spell check.
@@ -232,6 +235,7 @@ function prefsExtension(p: EditorPrefs, code: boolean): Extension {
     p.lineNumbers || code ? [lineNumbers(), highlightActiveLineGutter()] : [],
     p.activeLine && !p.performance ? highlightActiveLine() : [],
     p.closeBrackets ? [closeBrackets(), keymap.of(closeBracketsKeymap)] : [],
+    p.underscoreRules && !code ? underscoreRules : [],
     EditorView.contentAttributes.of({ spellcheck: String(spell), autocorrect: spell ? "on" : "off", autocapitalize: code ? "off" : "sentences" }),
   ];
 }

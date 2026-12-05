@@ -52,6 +52,10 @@ import { JamaError, type JamaClient } from "./jama.ts";
 import { validateJamaUrl } from "./settings.ts";
 import { acceptWebSocket } from "./ws.ts";
 
+/** The page's Content-Security-Policy. Podcasts stream from their own servers (media-src https:/http:). */
+const PAGE_CSP =
+  "default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; media-src 'self' https: http:; connect-src 'self'; frame-ancestors 'none'";
+
 /** What the API needs from a running notes folder (NotesRuntime, or a fake in tests). */
 export interface RuntimeLike {
   store: NoteStore;
@@ -1098,9 +1102,12 @@ export function createApp(ctx: AppContext) {
       const { recolourIco, recolourPng } = await import("./iconcolour.ts");
       data = (recoloured[3] === ".ico" ? recolourIco : recolourPng)(data, Number(recoloured[2]) % 360);
     }
-    const etag = `"${createHash("sha1").update(data).digest("base64url")}"`;
+    const html = abs.endsWith(".html");
+    // A page's ETag covers its security headers too: a browser revalidating a cached page keeps the
+    // old headers on a 304 (WebKitGTK did, so a widened media-src never reached the window).
+    const etag = `"${createHash("sha1").update(data).update(html ? PAGE_CSP : "").digest("base64url")}"`;
     if (req.headers["if-none-match"] === etag) {
-      res.writeHead(304);
+      res.writeHead(304, html ? { ETag: etag, "Content-Security-Policy": PAGE_CSP } : { ETag: etag });
       res.end();
       return;
     }
@@ -1121,10 +1128,9 @@ export function createApp(ctx: AppContext) {
       "Cache-Control": "no-cache",
       ETag: etag,
       "X-Content-Type-Options": "nosniff",
-      ...(abs.endsWith(".html")
+      ...(html
         ? {
-            "Content-Security-Policy":
-              "default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; media-src 'self' https: http:; connect-src 'self'; frame-ancestors 'none'",
+            "Content-Security-Policy": PAGE_CSP,
             "X-Frame-Options": "DENY",
             "Referrer-Policy": "no-referrer",
           }

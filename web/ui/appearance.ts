@@ -271,6 +271,7 @@ export class AppearancePanel {
         this.switchRow("Shade inline code", a.codeBackground, (v) => this.store.set({ codeBackground: v })),
         this.switchRow("Quotes in italics", a.italicQuotes, (v) => this.store.set({ italicQuotes: v })),
         this.switchRow("Underline links", a.linkUnderline, (v) => this.store.set({ linkUnderline: v })),
+        this.switchRow("Draw ___ as a line", a.underscoreRules, (v) => this.store.set({ underscoreRules: v })),
         this.fontField("Your own note font", a.customFont, "e.g. Iowan Old Style", (v) => this.store.set({ customFont: v })),
         this.fontField("Your own code font", a.customMono, "e.g. JetBrains Mono", (v) => this.store.set({ customMono: v })),
         h("p", { class: "ap-hint" }, "A font installed on this device, by name. Leave empty to use the choices above."),
