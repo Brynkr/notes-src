@@ -450,7 +450,9 @@ try {
     await waitFor(() => pg("log", "-1", "--format=%s").trim() === "Turn the LED on", "committed");
     assert.deepEqual(pg("show", "--name-only", "--format=", "HEAD").trim().split("\n"), ["src/led.c"], "only the ticked file");
     await waitFor(async () => (await page.$$eval(".change-line .change-path", (els) => els.map((e) => e.textContent))).join() === "TODO.txt", "list updated");
-    await waitFor(async () => /↑1/.test(await page.$eval(".project-title", (e) => e.textContent)), "1 commit to push");
+    // ↑1 can show while the commit is still busy (another status answer can land first) and a
+    // click on the disabled Push does nothing: wait for both.
+    await waitFor(async () => /↑1/.test(await page.$eval(".project-title", (e) => e.textContent)) && !(await page.$eval(".project-push", (e) => e.disabled)), "1 commit to push, Push enabled");
     await clickSafe(".project-push");
     await waitFor(() => execFileSync("git", ["log", "-1", "--format=%s", "main"], { cwd: origin, env, encoding: "utf8" }).trim() === "Turn the LED on", "pushed");
     await waitFor(async () => !/↑/.test(await page.$eval(".project-title", (e) => e.textContent)), "nothing left to push");

@@ -805,17 +805,25 @@ export class Explorer {
     const off = this.unticked.get(o.id) ?? new Set<string>();
     this.unticked.set(o.id, off);
     const busy = this.busy === o.id;
-    const run = async (what: string, job: () => Promise<{ message?: string; commit?: string }>) => {
+    const run = async (what: string, job: () => Promise<{ message?: string; commit?: string; status?: ProjectGitStatus }>) => {
       this.busy = o.id;
       void this.refreshChanges(REDRAW);
+      let status: ProjectGitStatus | undefined;
       try {
         const r = await job();
+        status = r.status;
         toast(r.commit ? `Committed ${r.commit} in ${o.name}.` : `${o.name}: ${r.message}`, "info");
       } catch (err) {
         toast(`${what} failed in ${o.name}: ${(err as Error).message}`, "error");
       } finally {
         this.busy = null;
-        void this.refreshChanges({ notes: false, ids: [o.id] });
+        // The answer carries the folder's status from just after the commit/pull/push: draw that
+        // rather than asking git again (a failure, or no earlier answers to patch, asks again).
+        const last = this.changesData;
+        if (status && last?.projects.has(o.id)) {
+          last.projects.set(o.id, status);
+          void this.refreshChanges(REDRAW);
+        } else void this.refreshChanges({ notes: false, ids: [o.id] });
         refreshGitMarks(); // a commit or pull moved HEAD
       }
     };

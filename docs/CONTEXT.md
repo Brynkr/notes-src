@@ -108,7 +108,6 @@ The biggest files are marked ⚠. Search them with Grep and read line ranges rat
 - **Screenshots** go to `tests/ui/screenshots/` (numbered by step). Look only at the ones for what you changed.
 - **Known noise on the owner's PC:**
   - The perf budgets for the music first scan and IDE find in files swing two-fold between runs.
-  - The IDE suite's "git for a project folder … push" step timed out on 5 Dec 2026 on `main` as well.
   - Don't chase these unless the code you changed is involved; rerun first.
 
 ## HANDOVER.md: what to read when
