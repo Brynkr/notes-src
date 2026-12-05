@@ -756,6 +756,11 @@ try {
     await page.click(".pod-follow");
     await page.waitForSelector(".pod-unfollow");
     assert.match(await page.$eval(".pod-count", (e) => e.textContent), /Following 1 podcast/);
+    // Kept in the notes too, for sync to take to other computers (sync is off here, so the page doesn't say "synced").
+    await waitFor(() => fs.existsSync(path.join(repo, ".podcasts")) && fs.readdirSync(path.join(repo, ".podcasts")).some((f) => f.endsWith(".json")), "the follow is in the notes folder");
+    const synced = JSON.parse(fs.readFileSync(path.join(repo, ".podcasts", fs.readdirSync(path.join(repo, ".podcasts"))[0]), "utf8"));
+    assert.deepEqual(Object.values(synced.follow).map((f) => f.title), ["Kiwi Birds Weekly"]);
+    assert.doesNotMatch(await page.$eval(".pod-status", (e) => e.textContent), /synced with your notes/);
     await shot("51-podcast-page");
 
     // Updates: newest first. The tūī goes in the playlist; the kererū plays, then the tūī follows it.

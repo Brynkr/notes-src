@@ -150,6 +150,12 @@ async function serve(cli: Cli, initialFileCfg: Partial<Config>): Promise<void> {
     try {
       runtime = await NotesRuntime.start(cfg);
       runtime.on("event", (ev) => app.broadcast(ev));
+      if (!exposed()) {
+        // Follows, positions and the playlist travel with the notes (podcastsync.ts).
+        const rt = runtime;
+        rt.on("podcasts", () => void podcasts.pullFromRepo());
+        void podcasts.setRepo(rt.podcastRepo());
+      }
       console.log(`  notes:  ${runtime.notesRoot}`);
       console.log(`  sync:   ${cfg.sync ? `${cfg.remote}/${cfg.branch} as "${cfg.machineName}"` : "off"}`);
     } catch (err) {
@@ -164,6 +170,7 @@ async function serve(cli: Cli, initialFileCfg: Partial<Config>): Promise<void> {
     switching = switching.then(async () => {
       const old = runtime;
       runtime = null;
+      await podcasts.setRepo(null).catch(() => undefined); // what's waiting goes to the old folder first
       if (old) await old.stop(8_000);
       cfg = next;
       await startRuntime();

@@ -13,6 +13,8 @@ import { Git, Queue } from "./git.ts";
 import { NoteStore } from "./notes.ts";
 import { inMode, modeFolderOf, type Mode } from "../shared/modes.ts";
 import { ORDER_FILE } from "../shared/order.ts";
+import { isPodcastSyncPath, syncFileName } from "../shared/podcastsync.ts";
+import type { PodcastRepo } from "./podcasts.ts";
 import { timings } from "./diagnostics.ts";
 import { isHiddenPath, isNotePath, isTextFile } from "../shared/files.ts";
 import { SearchIndex } from "./search.ts";
@@ -47,6 +49,8 @@ export function writeRepoDefaults(dir: string): void {
 
 export interface RuntimeEvents {
   event: [ServerEvent];
+  /** A sync brought the podcast player's files from another computer. */
+  podcasts: [];
 }
 
 // Separators in git's -z / --format output (written as char codes to keep this file plain ASCII text).
@@ -166,8 +170,22 @@ export class NotesRuntime extends EventEmitter<RuntimeEvents> {
     this.engine.on("merged", (repoPaths: string[]) => {
       const prefix = notesPrefix ? notesPrefix + "/" : "";
       if (repoPaths.some((p) => p.endsWith("/" + ORDER_FILE) || p === ORDER_FILE)) this.emitEvent({ type: "order-changed" });
+      if (repoPaths.some((p) => p.startsWith(prefix) && isPodcastSyncPath(p))) this.emit("podcasts");
       this.watcher.poke(repoPaths.filter((p) => p.startsWith(prefix)).map((p) => p.slice(prefix.length)));
     });
+  }
+
+  /** The podcast player's files in this notes folder (server/podcasts.ts setRepo). */
+  podcastRepo(): PodcastRepo {
+    return {
+      name: syncFileName(this.cfg.machineName),
+      synced: this.cfg.sync,
+      readAll: () => this.store.readPodcastFiles(),
+      write: async (text) => {
+        await this.store.writePodcastFile(syncFileName(this.cfg.machineName), text);
+        if (this.cfg.sync) this.scheduler.noteSaved();
+      },
+    };
   }
 
   /** Numbers for Settings → Diagnostics. */

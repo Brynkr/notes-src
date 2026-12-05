@@ -14,6 +14,7 @@ import { extractTitle, parseTags, splitFrontMatter } from "../shared/markdown.ts
 import { conflictCopyName, isConflictCopy } from "./sync.ts";
 import { MODE_FOLDER, modeFolderOf, type Mode } from "../shared/modes.ts";
 import { formatOrder, normalizeOrder, ORDER_FILE, parseOrder, type NoteOrder } from "../shared/order.ts";
+import { PODCAST_SYNC_DIR } from "../shared/podcastsync.ts";
 import { BUILD } from "../shared/version.ts";
 import { baseName, IMAGE_TYPES, isHiddenPath, isImagePath, isNotePath, isTextFile, MAX_IMAGE_BYTES, SKIP_DIRS } from "../shared/files.ts";
 
@@ -467,6 +468,28 @@ export class NoteStore extends EventEmitter<NoteStoreEvents> {
       await atomicWrite(abs, Buffer.from(formatOrder(clean), "utf8"));
     });
     return clean;
+  }
+
+  /** The podcast player's files (shared/podcastsync.ts): every computer's, from `.podcasts/`. */
+  async readPodcastFiles(): Promise<{ name: string; text: string }[]> {
+    const dir = path.join(this.root, PODCAST_SYNC_DIR);
+    const names = await fs.readdir(dir).catch(() => [] as string[]);
+    const out: { name: string; text: string }[] = [];
+    for (const name of names.filter((n) => n.endsWith(".json") && !n.startsWith(".")).sort()) {
+      const text = await fs.readFile(path.join(dir, name), "utf8").catch(() => null);
+      if (text !== null) out.push({ name, text });
+    }
+    return out;
+  }
+
+  /** Write this computer's podcast file, under the worktree lock like every other write; the next sync commits it. */
+  async writePodcastFile(name: string, text: string): Promise<void> {
+    if (!/^[\w.-]+\.json$/.test(name) || name.startsWith(".")) throw new BadPath("Invalid podcast file name");
+    const abs = path.join(this.root, PODCAST_SYNC_DIR, name);
+    await this.lock.run(async () => {
+      await fs.mkdir(path.dirname(abs), { recursive: true });
+      await atomicWrite(abs, Buffer.from(text, "utf8"));
+    });
   }
 
   /** An embedded image's bytes and type. */

@@ -409,6 +409,8 @@ export interface PodcastLibraryDto {
   downloads: Record<string, PodcastDownloadDto>;
   /** The playlist: episode ids in order. */
   queue: string[];
+  /** Follows, positions and the playlist are kept in the notes repo too (synced to the other computers). */
+  synced: boolean;
 }
 
 /** One podcast with all its episodes (GET /api/podcasts/feed). */

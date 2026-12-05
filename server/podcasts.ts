@@ -10,6 +10,10 @@
 //   downloads/<id>/…      downloaded episodes
 //   art/…                 pictures, cached
 // Show notes stay on disk so a few dozen long-running feeds don't take hundreds of MB.
+//
+// Follows, positions, played marks and the playlist are also kept in the notes
+// repo, so git sync carries them to the owner's other computers (setRepo;
+// shared/podcastsync.ts says how). Downloads stay on each computer.
 
 import { createHash } from "node:crypto";
 import fs from "node:fs";
@@ -19,6 +23,7 @@ import { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import type { DirectoryPodcastDto, EpisodeDto, EpisodeStateDto, PodcastDownloadDto, PodcastDto, PodcastFeedDto, PodcastLibraryDto } from "../shared/types.ts";
 import { GENRES } from "../shared/podcasts.ts";
+import { emptySynced, formatSynced, laterEpisode, mergeSynced, parseSynced, type SyncedPodcasts } from "../shared/podcastsync.ts";
 import { buildOpml, decodeEntities, decodeXml, parseFeed, parseOpml, type Feed } from "./feeds.ts";
 
 export { GENRES };
@@ -111,8 +116,13 @@ interface DownloadRecord {
 interface StateFile {
   version: 1;
   subs: Sub[];
+  /** Unfollowed podcasts: when (so a follow synced from elsewhere that's older doesn't come back). */
+  unfollowed: Record<string, number>;
+  /** Where episodes got to; `pos: 0, played: false` entries are kept as "reset" for syncing. */
   episodes: Record<string, EpisodeStateDto>;
   queue: string[];
+  /** When the playlist last changed. */
+  queueAt: number;
   downloads: Record<string, DownloadRecord>;
 }
 
@@ -157,6 +167,25 @@ export class PodcastError extends Error {
   }
 }
 
+/** How soon a change reaches the repo: follows, marks, the playlist. */
+const REPO_SOON_MS = 3000;
+/** Positions while playing: once playing stops for this long (a pause)… */
+const REPO_PROGRESS_MS = 20_000;
+/** …or at least this often while it goes on, so the notes history isn't one commit every few seconds. */
+const REPO_PROGRESS_MAX_MS = 5 * 60_000;
+
+/** The podcast files in the notes repo (NotesRuntime.podcastRepo). */
+export interface PodcastRepo {
+  /** This computer's file name. */
+  name: string;
+  /** Sync is on (else the file just sits in the notes folder). */
+  synced?: boolean;
+  /** Every computer's file. */
+  readAll(): Promise<{ name: string; text: string }[]>;
+  /** Write this computer's file (sync commits it). */
+  write(text: string): Promise<void>;
+}
+
 export interface PodcastsOptions {
   dir: string;
   fetch?: FetchLike;
@@ -170,6 +199,8 @@ export interface PodcastsOptions {
   refreshEvery?: number;
   /** The first refresh after start (ms). */
   firstRefresh?: number;
+  /** How long changes wait before going to the notes repo (ms; tests make them short). */
+  repoDelays?: { soon: number; progress: number; progressMax: number };
 }
 
 export class Podcasts {
@@ -178,7 +209,17 @@ export class Podcasts {
   private readonly directory: string;
   private readonly userAgent: string;
   private readonly opts: PodcastsOptions;
-  private state: StateFile = { version: 1, subs: [], episodes: {}, queue: [], downloads: {} };
+  private state: StateFile = { version: 1, subs: [], unfollowed: {}, episodes: {}, queue: [], queueAt: 0, downloads: {} };
+  private repo: PodcastRepo | null = null;
+  /** What this computer's file in the repo holds (null: not read yet). */
+  private repoText: string | null = null;
+  private repoTimer: ReturnType<typeof setTimeout> | null = null;
+  /** When the change waiting for the repo was first made. */
+  private repoDirtySince = 0;
+  /** When the waiting write is due. */
+  private repoDue = 0;
+  private repoBusy: Promise<void> = Promise.resolve();
+  private readonly delays: { soon: number; progress: number; progressMax: number };
   private readonly feeds = new Map<string, FeedCache>();
   private readonly previews = new Map<string, Preview>();
   /** Every episode known (followed feeds and previews): id -> episode. */
@@ -202,6 +243,7 @@ export class Podcasts {
     this.fetchFn = opts.fetch ?? ((url, init) => fetch(url, init));
     this.directory = (opts.directory ?? "https://itunes.apple.com").replace(/\/+$/, "");
     this.userAgent = opts.userAgent ?? "NotesApp (podcast player)";
+    this.delays = opts.repoDelays ?? { soon: REPO_SOON_MS, progress: REPO_PROGRESS_MS, progressMax: REPO_PROGRESS_MAX_MS };
     this.loaded = this.load();
   }
 
@@ -227,6 +269,7 @@ export class Podcasts {
     for (const d of this.active.values()) d.abort.abort();
     await Promise.allSettled([...this.active.values()].map((d) => d.done));
     await this.saveNow();
+    await this.flushRepo();
   }
 
   /** Everything loaded from disk (tests). */
@@ -246,8 +289,10 @@ export class Podcasts {
       this.state = {
         version: 1,
         subs: Array.isArray(raw.subs) ? raw.subs.filter((s) => s && typeof s.url === "string") : [],
+        unfollowed: raw.unfollowed && typeof raw.unfollowed === "object" ? raw.unfollowed : {},
         episodes: raw.episodes && typeof raw.episodes === "object" ? raw.episodes : {},
         queue: Array.isArray(raw.queue) ? raw.queue.filter((x) => typeof x === "string") : [],
+        queueAt: typeof raw.queueAt === "number" ? raw.queueAt : 0,
         downloads: raw.downloads && typeof raw.downloads === "object" ? raw.downloads : {},
       };
     } catch {
@@ -286,7 +331,136 @@ export class Podcasts {
     this.version = Math.max(Date.now(), this.version + 1);
     this.json = null;
     this.saveSoon();
+    this.repoSoon("soon");
     this.opts.onChange?.(this.version);
+  }
+
+  // --- kept in the notes repo -----------------------------------------------------------------
+
+  /**
+   * The notes repo to keep follows, positions and the playlist in (null: none, or
+   * Settings is switching folders). What's there is read in at once; what's waiting
+   * for the old one is written there first.
+   */
+  async setRepo(repo: PodcastRepo | null): Promise<void> {
+    await this.flushRepo();
+    this.repo = repo;
+    this.repoText = null;
+    this.json = null;
+    if (repo) await this.pullFromRepo();
+  }
+
+  /** Read every computer's file and take in what's newer (after a sync brought changes). */
+  async pullFromRepo(): Promise<void> {
+    const repo = this.repo;
+    if (!repo) return;
+    await this.loaded;
+    const files = await repo.readAll().catch(() => null);
+    if (!files || repo !== this.repo || this.stopped) return;
+    this.repoText = files.find((f) => f.name === repo.name)?.text ?? "";
+    const theirs = mergeSynced(...files.map((f) => parseSynced(f.text)));
+    const newFollows = this.applySynced(theirs);
+    // This computer's file then says everything it knows (others' changes too), unless it already does.
+    if (formatSynced(this.synced()) !== this.repoText && this.hasAnything()) this.repoSoon("soon");
+    if (newFollows.length) void eachLimited(newFollows, PARALLEL_FEEDS, (url) => this.refreshOne(url));
+  }
+
+  /** The state to share, from this computer's. */
+  private synced(): SyncedPodcasts {
+    const out = emptySynced();
+    for (const s of this.state.subs) out.follows[s.url] = { added: s.added, title: s.title === s.url ? "" : s.title, image: s.image };
+    for (const [url, at] of Object.entries(this.state.unfollowed)) if (!out.follows[url] || out.follows[url].added <= at) out.unfollows[url] = at;
+    for (const [id, st] of Object.entries(this.state.episodes)) if (st.at) out.episodes[id] = st;
+    out.queue = { ids: this.state.queue.slice(), at: this.state.queueAt };
+    return mergeSynced(out);
+  }
+
+  /** Now, but always after `after`: a change here must win over the one it replaces even if another computer's clock is ahead. */
+  private static after(after: number | undefined): number {
+    return Math.max(Date.now(), (after ?? 0) + 1);
+  }
+
+  private hasAnything(): boolean {
+    return this.state.subs.length > 0 || Object.keys(this.state.unfollowed).length > 0 || Object.keys(this.state.episodes).length > 0 || this.state.queueAt > 0;
+  }
+
+  /** Take in what the other computers changed later than this one. Returns podcasts newly followed. */
+  private applySynced(m: SyncedPodcasts): string[] {
+    let changed = false;
+    const added: string[] = [];
+    for (const [url, at] of Object.entries(m.unfollows)) {
+      if ((this.state.unfollowed[url] ?? 0) < at) this.state.unfollowed[url] = at;
+      const s = this.sub(url);
+      if (s && s.added <= at) {
+        this.dropSub(url);
+        changed = true;
+      }
+    }
+    for (const [url, f] of Object.entries(m.follows)) {
+      const s = this.sub(url);
+      if (s) {
+        if (f.added > s.added) (s.added = f.added), (changed = true);
+        if (!s.image && f.image) (s.image = f.image), (changed = true);
+        continue;
+      }
+      if ((this.state.unfollowed[url] ?? 0) >= f.added) continue;
+      this.state.subs.push({ url, title: f.title || url, author: "", image: f.image, added: f.added, autoDownload: false });
+      added.push(url);
+      changed = true;
+    }
+    for (const [id, st] of Object.entries(m.episodes)) {
+      const mine = this.state.episodes[id];
+      if (mine && laterEpisode(mine, st) === mine) continue;
+      this.state.episodes[id] = { ...st };
+      changed = true;
+    }
+    if (m.queue.at > this.state.queueAt) {
+      this.state.queue = m.queue.ids.slice();
+      this.state.queueAt = m.queue.at;
+      changed = true;
+    }
+    if (changed) {
+      this.reindex();
+      this.version = Math.max(Date.now(), this.version + 1);
+      this.json = null;
+      this.saveSoon();
+      this.opts.onChange?.(this.version);
+    }
+    return added;
+  }
+
+  /** Write this computer's file before long (a burst of changes is one write; see REPO_*). */
+  private repoSoon(kind: "soon" | "progress"): void {
+    if (!this.repo || this.stopped) return;
+    const { soon, progress, progressMax } = this.delays;
+    const now = Date.now();
+    if (!this.repoDirtySince) this.repoDirtySince = now;
+    let due = kind === "soon" ? Math.min(now + soon, this.repoDirtySince + soon) : Math.min(now + progress, this.repoDirtySince + progressMax);
+    // A follow or a mark isn't held back by positions that came after it.
+    if (this.repoTimer && kind === "progress" && this.repoDue - now <= soon) due = Math.min(due, this.repoDue);
+    this.repoDue = due;
+    if (this.repoTimer) clearTimeout(this.repoTimer);
+    this.repoTimer = setTimeout(() => void this.flushRepo(), Math.max(0, due - now));
+    this.repoTimer.unref?.();
+  }
+
+  /** Write this computer's file now if it would change. */
+  flushRepo(): Promise<void> {
+    if (this.repoTimer) clearTimeout(this.repoTimer);
+    this.repoTimer = null;
+    this.repoDirtySince = 0;
+    this.repoBusy = this.repoBusy.then(async () => {
+      const repo = this.repo;
+      if (!repo || this.repoText === null) return; // not read yet: reading it comes first
+      if (!this.hasAnything() && !this.repoText) return; // never used: no file at all
+      const text = formatSynced(this.synced());
+      if (text === this.repoText) return;
+      await repo.write(text).then(
+        () => (this.repoText = text),
+        () => undefined, // tried again with the next change
+      );
+    });
+    return this.repoBusy;
   }
 
   private reindex(): void {
@@ -361,6 +535,7 @@ export class Podcasts {
       state,
       downloads,
       queue: this.state.queue.filter((id) => episodes.has(id)),
+      synced: this.repo?.synced === true,
     };
   }
 
@@ -437,7 +612,7 @@ export class Podcasts {
     if (!this.sub(url)) {
       const p = await this.preview(url);
       const pic = image && this.knownArt.has(image) ? image : "";
-      this.state.subs.push({ url, title: p.cache.title || url, author: p.cache.author, image: pic, added: Date.now(), autoDownload: false });
+      this.state.subs.push({ url, title: p.cache.title || url, author: p.cache.author, image: pic, added: Podcasts.after(this.state.unfollowed[url]), autoDownload: false });
       await this.keep(url, p.cache, p.notes);
       this.previews.delete(url);
       this.reindex();
@@ -449,17 +624,24 @@ export class Podcasts {
   async unsubscribe(url: string): Promise<void> {
     await this.loaded;
     if (!this.sub(url)) return;
+    this.state.unfollowed[url] = Podcasts.after(this.sub(url)!.added);
+    this.dropSub(url);
+    this.changed();
+  }
+
+  /** Forget a podcast here (its downloads stay, in Downloads). */
+  private dropSub(url: string): void {
     this.state.subs = this.state.subs.filter((s) => s.url !== url);
     this.feeds.delete(url);
     // Downloads stay (they're in Downloads until deleted); the playlist keeps what's downloaded.
     const ids = new Set<string>();
     for (const [id, e] of this.byId) if (e.feed === url) ids.add(id);
-    this.state.queue = this.state.queue.filter((id) => !ids.has(id) || this.state.downloads[id]);
+    const queue = this.state.queue.filter((id) => !ids.has(id) || this.state.downloads[id]);
+    if (queue.length !== this.state.queue.length) (this.state.queue = queue), (this.state.queueAt = Podcasts.after(this.state.queueAt));
     for (const id of ids) if (this.active.has(id) || this.waiting.includes(id)) this.cancelDownload(id);
-    await fsp.rm(this.file("feeds", `${idOf(url)}.json`), { force: true });
-    await fsp.rm(this.file("feeds", `${idOf(url)}.notes.json`), { force: true });
+    void fsp.rm(this.file("feeds", `${idOf(url)}.json`), { force: true });
+    void fsp.rm(this.file("feeds", `${idOf(url)}.notes.json`), { force: true });
     this.reindex();
-    this.changed();
   }
 
   async setAutoDownload(url: string, on: boolean): Promise<void> {
@@ -478,7 +660,7 @@ export class Podcasts {
     let added = 0;
     for (const f of feeds) {
       if (this.sub(f.url)) continue;
-      this.state.subs.push({ url: f.url, title: f.title, author: "", image: "", added: Date.now(), autoDownload: false });
+      this.state.subs.push({ url: f.url, title: f.title, author: "", image: "", added: Podcasts.after(this.state.unfollowed[f.url]), autoDownload: false });
       added++;
     }
     if (added) {
@@ -649,15 +831,15 @@ export class Podcasts {
       pos: typeof p.pos === "number" && Number.isFinite(p.pos) && p.pos >= 0 ? Math.round(p.pos * 10) / 10 : old.pos,
       dur: typeof p.dur === "number" && Number.isFinite(p.dur) && p.dur > 0 ? Math.round(p.dur) : old.dur,
       played: typeof p.played === "boolean" ? p.played : old.played,
-      at: Date.now(),
+      at: Podcasts.after(this.state.episodes[id]?.at),
     };
     if (st.played && p.pos === undefined) st.pos = 0;
-    if (!st.pos && !st.played) delete this.state.episodes[id];
-    else this.state.episodes[id] = st;
+    this.state.episodes[id] = st; // pos 0 and not played: kept, as "reset", for the other computers
     // Positions change every few seconds while playing: saved, and other windows told, but the list isn't rebuilt.
     this.json = null;
     this.version++;
     this.saveSoon();
+    this.repoSoon(p.played !== undefined ? "soon" : "progress");
     this.opts.onProgress?.(id, st);
     return st;
   }
@@ -665,8 +847,8 @@ export class Podcasts {
   /** Mark several at once (a whole podcast as played). */
   markPlayed(ids: string[], played: boolean): void {
     for (const id of ids) {
-      if (played) this.state.episodes[id] = { pos: 0, dur: this.state.episodes[id]?.dur ?? this.byId.get(id)?.duration ?? null, played: true, at: Date.now() };
-      else delete this.state.episodes[id];
+      const dur = this.state.episodes[id]?.dur ?? this.byId.get(id)?.duration ?? null;
+      this.state.episodes[id] = { pos: 0, dur, played, at: Podcasts.after(this.state.episodes[id]?.at) };
     }
     this.changed();
   }
@@ -674,6 +856,7 @@ export class Podcasts {
   setQueue(ids: string[]): string[] {
     const seen = new Set<string>();
     this.state.queue = ids.filter((id) => typeof id === "string" && !seen.has(id) && (this.byId.has(id) || this.state.downloads[id]) && seen.add(id));
+    this.state.queueAt = Podcasts.after(this.state.queueAt);
     this.changed();
     return this.state.queue;
   }

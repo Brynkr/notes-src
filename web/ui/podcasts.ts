@@ -187,6 +187,8 @@ interface Saved {
   podcastTitle: string;
   podcastImage: string;
   position: number;
+  /** When the position last changed here (listening, skipping): newer ones from other computers win. */
+  movedAt: number;
   volume: number;
   muted: boolean;
   speed: number;
@@ -197,7 +199,7 @@ export type Change = "time" | "state";
 
 export class PodcastPlayer {
   readonly audio = new Audio();
-  lib: PodcastLibraryDto = { version: 0, refreshing: false, podcasts: [], episodes: [], state: {}, downloads: {}, queue: [] };
+  lib: PodcastLibraryDto = { version: 0, refreshing: false, podcasts: [], episodes: [], state: {}, downloads: {}, queue: [], synced: false };
   private byId = new Map<string, EpisodeDto>();
   private podcastByUrl = new Map<string, PodcastDto>();
   /** Episodes seen on podcast pages that aren't in the library list (podcasts looked at, older episodes). */
@@ -216,6 +218,8 @@ export class PodcastPlayer {
   private sleepTimer: ReturnType<typeof setInterval> | null = null;
   private listeners: ((kind: Change) => void)[] = [];
   private restorePosition = 0;
+  /** When the position last changed here (see Saved.movedAt). */
+  private movedAt = 0;
   private lastServerSave = 0;
   private saveTimer: ReturnType<typeof setTimeout> | null = null;
 
@@ -229,11 +233,14 @@ export class PodcastPlayer {
     this.speed = s.speed;
     this.hidden = s.hidden;
     this.restorePosition = s.position;
+    this.movedAt = s.movedAt;
     for (const ev of ["play", "pause", "volumechange", "loadedmetadata", "durationchange", "ratechange"]) this.audio.addEventListener(ev, () => this.changed());
     this.audio.addEventListener("play", () => this.setupMediaSession());
     this.audio.addEventListener("pause", () => this.saveToServer());
     this.audio.addEventListener("seeked", () => this.saveToServer());
+    this.audio.addEventListener("seeked", () => (this.movedAt = Date.now()));
     this.audio.addEventListener("timeupdate", () => {
+      if (this.playing) this.movedAt = Date.now();
       this.emit("time");
       this.saveSoon();
       if (this.playing && Date.now() - this.lastServerSave > SAVE_EVERY) this.saveToServer();
@@ -294,8 +301,23 @@ export class PodcastPlayer {
     this.podcastByUrl = new Map(lib.podcasts.map((p) => [p.url, p]));
     // The current episode, fresh (a download finished: play from the file next time).
     if (this.current && this.byId.has(this.current.id)) this.current = this.byId.get(this.current.id)!;
+    if (this.current) this.carryOn(lib.state[this.current.id]);
     this.rev++;
     this.emit();
+  }
+
+  /**
+   * The episode in the bar was listened to further on another computer (its
+   * position came with the notes, or from another window) since it last moved
+   * here: carry on from there. Not while it's playing here.
+   */
+  private carryOn(st: EpisodeStateDto | undefined): void {
+    if (!st || this.playing || st.played || st.pos <= 0 || st.at <= this.movedAt) return;
+    if (Math.abs(st.pos - this.position()) < 2) return;
+    if (this.audio.getAttribute("src")) this.seek(st.pos);
+    else this.restorePosition = st.pos;
+    this.movedAt = st.at;
+    this.save();
   }
 
   /** Episodes and podcasts from a podcast's page, so they can be played and shown. */
@@ -325,6 +347,7 @@ export class PodcastPlayer {
     if (this.current?.id === id && this.playing) return;
     if (!st.pos && !st.played) delete this.lib.state[id];
     else this.lib.state[id] = st;
+    if (this.current?.id === id) this.carryOn(st);
     this.rev++;
     this.emit();
   }
@@ -603,6 +626,7 @@ export class PodcastPlayer {
       podcastTitle: typeof raw.podcastTitle === "string" ? raw.podcastTitle : "",
       podcastImage: typeof raw.podcastImage === "string" ? raw.podcastImage : "",
       position: typeof raw.position === "number" ? raw.position : 0,
+      movedAt: typeof raw.movedAt === "number" ? raw.movedAt : 0,
       volume: typeof raw.volume === "number" ? Math.max(0, Math.min(1, raw.volume)) : 0.9,
       muted: raw.muted === true,
       speed: typeof raw.speed === "number" && raw.speed >= 0.5 && raw.speed <= 3 ? raw.speed : 1,
@@ -624,6 +648,7 @@ export class PodcastPlayer {
       podcastTitle: this.currentPodcast.title,
       podcastImage: this.currentPodcast.image,
       position: this.audio.currentTime || this.restorePosition,
+      movedAt: this.movedAt,
       volume: this.audio.volume,
       muted: this.audio.muted,
       speed: this.speed,
@@ -1408,6 +1433,8 @@ export class PodcastView {
     }
     const n = lib.podcasts.length;
     parts.push(h("span", { class: "pod-count" }, this.error ? "" : `Following ${n} podcast${n === 1 ? "" : "s"}`));
+    if (!this.error && lib.synced)
+      parts.push(h("span", { class: "pod-count", title: "Followed podcasts, where you're up to and the playlist are kept in your notes, so sync takes them to your other computers. Downloads stay on this one." }, " · synced with your notes"));
     if (lib.refreshing) parts.push(h("span", { class: "pod-count" }, " · checking for new episodes…"));
     if (this.error) parts.push(h("span", { class: "bad" }, this.error));
     parts.push(h("span", { class: "spacer" }), this.sleep);
@@ -1458,7 +1485,14 @@ export class PodcastView {
       ),
     );
     // Part-played ones first, as Podbean's "continue listening".
-    const going = this.updatesFilter === "unplayed" ? eps.filter((e) => (this.player.state(e.id)?.pos ?? 0) > 0).slice(0, 5) : [];
+    // Most recently listened to first, here or on another computer (positions come with the notes).
+    const going =
+      this.updatesFilter === "unplayed"
+        ? eps
+            .filter((e) => (this.player.state(e.id)?.pos ?? 0) > 0)
+            .sort((a, b) => (this.player.state(b.id)?.at ?? 0) - (this.player.state(a.id)?.at ?? 0))
+            .slice(0, 5)
+        : [];
     if (going.length) eps = eps.filter((e) => !going.includes(e));
     return h(
       "div",

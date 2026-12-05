@@ -63,6 +63,7 @@ type G = (args: string[], options?: RunOptions) => Promise<GitResult>;
 export { isConflictCopy } from "../shared/conflicts.ts";
 import { isConflictCopy } from "../shared/conflicts.ts";
 import { formatOrder, mergeOrder, ORDER_FILE, parseOrder } from "../shared/order.ts";
+import { formatSynced, isPodcastSyncPath, mergeSynced, parseSynced } from "../shared/podcastsync.ts";
 
 function pad(n: number): string {
   return String(n).padStart(2, "0");
@@ -371,6 +372,11 @@ export class SyncEngine extends EventEmitter {
         const show = async (stage: number) => (s.has(stage) ? (await g(["show", `:${stage}:${p}`], { allowFail: true })).stdout : "");
         const merged = mergeOrder(parseOrder(await show(1)), parseOrder(await show(2)), parseOrder(await show(3)));
         await fs.writeFile(path.join(repoRoot, p), formatOrder(merged));
+        await g(["add", "--", p]);
+      } else if (ours && theirs && isPodcastSyncPath(p)) {
+        // The podcast player's file (two computers with one name): both sides' follows and positions, no conflict copy.
+        const show = async (stage: number) => (await g(["show", `:${stage}:${p}`], { allowFail: true })).stdout;
+        await fs.writeFile(path.join(repoRoot, p), formatSynced(mergeSynced(parseSynced(await show(2)), parseSynced(await show(3)))));
         await g(["add", "--", p]);
       } else if (ours && theirs) {
         const host = await this.theirHost(g, p);
