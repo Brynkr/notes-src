@@ -406,6 +406,32 @@ try {
     await page.click('.layouts [aria-label="One pane"]');
   });
 
+  await step("drag a note onto the red trash square in a pane: it goes to the Trash (Undo brings it back)", async () => {
+    const weekly = await page.$eval('.note-item[data-path$="weekly-review.md"]', (e) => e.dataset.path);
+    const r = await page.evaluate((src) => {
+      const s = document.querySelector(`.note-item[data-path="${src}"]`);
+      const pane = document.querySelector(".pane .pane-body");
+      const dt = new DataTransfer();
+      const fire = (el, type) => el.dispatchEvent(new DragEvent(type, { bubbles: true, cancelable: true, dataTransfer: dt }));
+      fire(s, "dragstart");
+      fire(pane, "dragover");
+      const zone = document.querySelector(".pane-trash-zone");
+      const shown = !zone.hidden;
+      const accepted = !fire(zone, "dragover");
+      // The browser refuses the drop (the "no" cursor) unless dropEffect is allowed by effectAllowed.
+      const allowed = dt.effectAllowed === "all" || dt.effectAllowed.toLowerCase().includes(dt.dropEffect);
+      fire(zone, "drop");
+      fire(s, "dragend");
+      return { shown, accepted, allowed };
+    }, weekly);
+    assert.deepEqual(r, { shown: true, accepted: true, allowed: true }, "trash square shows and accepts the drop");
+    await waitFor(() => !fs.existsSync(path.join(notesDir, weekly)), "note moved out of the notes folder");
+    assert.equal(await page.$(".pane-trash-zone:not([hidden])"), null, "trash square hidden after the drop");
+    await shot("26b-dropped-in-trash");
+    await page.$$eval(".toast-action", (els) => els[els.length - 1].click());
+    await waitFor(() => fs.existsSync(path.join(notesDir, weekly)), "Undo restored the note");
+  });
+
   await step("pin notes and drag them into your own order; the order file syncs", async () => {
     const rows = () => page.$$eval(".note-list > *", (els) => els.map((e) => (e.classList.contains("list-label") ? `[${e.firstChild.textContent}]` : e.querySelector(".note-title").firstChild.textContent)));
     const pathOf = (title) => page.$$eval(".note-item", (els, t) => els.find((e) => e.querySelector(".note-title").firstChild.textContent === t)?.dataset.path, title);

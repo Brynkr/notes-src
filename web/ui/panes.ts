@@ -220,7 +220,8 @@ class Pane {
       this.trashZone.hidden = false;
       const over = this.overTrash(e);
       this.trashZone.classList.toggle("over", over);
-      if (e.dataTransfer) e.dataTransfer.dropEffect = over ? "move" : "copy";
+      // Must match the drag's effectAllowed ("copy", see dnd.ts), or the browser refuses the drop.
+      if (e.dataTransfer) e.dataTransfer.dropEffect = "copy";
       this.el.classList.toggle("drop-target", !over);
       return;
     }
