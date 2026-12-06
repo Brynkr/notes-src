@@ -8,6 +8,7 @@ gir1.2-webkit2-4.1). No web browser is involved; links to other sites open in
 the default browser. Opening Notes again brings this window to the front.
 """
 
+import faulthandler
 import json
 import os
 import re
@@ -33,6 +34,13 @@ try:
 except (ImportError, ValueError) as err:
     print(f"notes-window: {err}", file=sys.stderr)
     sys.exit(3)
+try:  # GLib 2.80 moved it; the old name warns on every start
+    gi.require_version("GLibUnix", "2.0")
+    from gi.repository import GLibUnix
+
+    signal_add = GLibUnix.signal_add
+except (ImportError, ValueError):
+    signal_add = GLib.unix_signal_add
 
 # Matches notes-app.desktop, so the dock shows one "Notes" with its icon.
 NAME = "notes-app"
@@ -70,14 +78,92 @@ def log_crash(kind, value, tb):
     sys.__excepthook__(kind, value, tb)
 
 
+# GTK, GLib and WebKit report fatal errors (a lost Wayland connection, an abort) on stderr and
+# exit without Python seeing it, and the server starts this window with stderr discarded. So
+# stderr goes to a file beside the event log, faulthandler adds a traceback on a native crash,
+# and a marker file lets the next start say that the last window ended without its "exit" line.
+STDERR_LOG = os.path.join(os.path.dirname(LOG), "window-stderr.log")
+STDERR_MAX = 1_000_000
+stderr_file = None  # kept open for the life of the process
+
+
+def capture_stderr():
+    global stderr_file
+    try:
+        os.makedirs(os.path.dirname(STDERR_LOG), exist_ok=True)
+        try:
+            if os.path.getsize(STDERR_LOG) > STDERR_MAX:
+                os.replace(STDERR_LOG, STDERR_LOG + ".1")
+        except OSError:
+            pass
+        stderr_file = open(STDERR_LOG, "a", encoding="utf-8", buffering=1)
+        stderr_file.write(f"--- {time.strftime('%Y-%m-%dT%H:%M:%S')} window pid {os.getpid()}\n")
+        os.dup2(stderr_file.fileno(), 2)
+        sys.stderr = stderr_file
+        faulthandler.enable(stderr_file)
+    except OSError:
+        pass
+
+
+def marker_path(url):
+    return os.path.join(os.path.dirname(LOG), f"window-{urlsplit(url).port or 80}.running")
+
+
+def check_last_exit(marker):
+    """The last window for this port left its marker: it was killed or crashed. Say so, with its stderr."""
+    try:
+        with open(marker, encoding="utf-8") as f:
+            pid = int(f.read().strip() or 0)
+    except (OSError, ValueError):
+        return
+    try:
+        os.kill(pid, 0)
+        return  # still running (a second launch hands over to it)
+    except ProcessLookupError:
+        pass
+    except OSError:
+        return
+    tail = ""
+    try:
+        with open(STDERR_LOG, encoding="utf-8", errors="replace") as f:
+            lines = f.read().splitlines()
+        # The lines from that window's run, last few only.
+        start = max((i for i, line in enumerate(lines) if line.startswith("--- ") and line.endswith(f" pid {pid}")), default=None)
+        if start is not None:
+            ran = [line for line in lines[start + 1 :] if not line.startswith("--- ")][:200]
+            tail = "\n".join(ran[-15:])
+    except OSError:
+        pass
+    log(f"the last window (pid {pid}) ended without saying so: killed (often the system running out of memory) or crashed" + (f". Its last stderr lines:\n{tail}" if tail else "; it wrote nothing to stderr"))
+
+
+def write_marker(marker):
+    try:
+        with open(marker, "w", encoding="utf-8") as f:
+            f.write(str(os.getpid()))
+    except OSError:
+        pass
+
+
+def remove_marker(marker):
+    try:
+        with open(marker, encoding="utf-8") as f:
+            if f.read().strip() != str(os.getpid()):
+                return  # another window's
+        os.remove(marker)
+    except OSError:
+        pass
+
+
 def origin(url):
     parts = urlsplit(url)
     return (parts.scheme, parts.netloc)
 
 
 class NotesWindow(Gtk.Application):
-    def __init__(self, url):
+    def __init__(self, url, marker):
         port = urlsplit(url).port or 80
+        self.marker = marker
         # One window per server: a second launch activates the first.
         super().__init__(application_id=f"nz.notesapp.port{port}", flags=Gio.ApplicationFlags.FLAGS_NONE)
         self.url = url
@@ -96,6 +182,7 @@ class NotesWindow(Gtk.Application):
         self.view.grab_focus()
 
     def build(self):
+        write_marker(self.marker)  # this process owns the window (a second launch only activates it)
         os.makedirs(DATA, mode=0o700, exist_ok=True)
         # Layout, theme and unsaved text live in localStorage: keep it on disk.
         manager = WebKit2.WebsiteDataManager(base_data_directory=DATA, base_cache_directory=CACHE)
@@ -130,7 +217,7 @@ class NotesWindow(Gtk.Application):
         self.view.load_uri(self.url)
 
         # The installer asks an open window to close before replacing the app.
-        GLib.unix_signal_add(GLib.PRIORITY_DEFAULT, signal.SIGTERM, self.on_terminate)
+        signal_add(GLib.PRIORITY_DEFAULT, signal.SIGTERM, self.on_terminate)
 
     # --- links -----------------------------------------------------------------
 
@@ -304,8 +391,12 @@ def main(args):
     GLib.set_application_name("Notes")
     Gdk.set_program_class(NAME)
     sys.excepthook = log_crash
+    capture_stderr()
+    marker = marker_path(args[0])
+    check_last_exit(marker)
     log(f"start: pid {os.getpid()}, {args[0]}, WebKitGTK {WebKit2.get_major_version()}.{WebKit2.get_minor_version()}.{WebKit2.get_micro_version()}")
-    status = NotesWindow(args[0]).run([])
+    status = NotesWindow(args[0], marker).run([])
+    remove_marker(marker)
     log(f"exit {status}")
     return status
 
