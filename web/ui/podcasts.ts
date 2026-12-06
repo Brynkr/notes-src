@@ -22,6 +22,8 @@ const SPEEDS = [0.5, 0.75, 0.8, 0.9, 1, 1.1, 1.2, 1.25, 1.3, 1.5, 1.75, 2, 2.25,
 const SAVE_EVERY = 10_000;
 /** This close to the end counts as finished. */
 const DONE_WITHIN = 20;
+/** Still not loaded this long after pressing play: say so. */
+const SLOW_START = 12_000;
 
 const fill = (d: string) => `<svg width="16" height="16" viewBox="0 0 16 16" fill="currentColor" stroke="none" aria-hidden="true">${d}</svg>`;
 const line = (d: string, w = 16) => `<svg width="${w}" height="${w}" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${d}</svg>`;
@@ -234,7 +236,8 @@ export class PodcastPlayer {
     this.hidden = s.hidden;
     this.restorePosition = s.position;
     this.movedAt = s.movedAt;
-    for (const ev of ["play", "pause", "volumechange", "loadedmetadata", "durationchange", "ratechange"]) this.audio.addEventListener(ev, () => this.changed());
+    // waiting / canplay / playing / emptied: the bar shows when it's still loading.
+    for (const ev of ["play", "pause", "volumechange", "loadedmetadata", "durationchange", "ratechange", "waiting", "canplay", "playing", "emptied"]) this.audio.addEventListener(ev, () => this.changed());
     this.audio.addEventListener("play", () => this.setupMediaSession());
     this.audio.addEventListener("pause", () => this.saveToServer());
     this.audio.addEventListener("seeked", () => this.saveToServer());
@@ -258,7 +261,8 @@ export class PodcastPlayer {
 
   private readonly onPageHide = () => {
     this.save();
-    if (this.current && this.audio.currentTime > 0) void api.podcastProgress(this.current.id, { pos: this.audio.currentTime, dur: this.duration() }, true).catch(() => undefined);
+    const pos = this.position();
+    if (this.current && pos > 0 && this.moved(pos)) void api.podcastProgress(this.current.id, { pos, dur: this.duration() }, true).catch(() => undefined);
   };
 
   onChange(fn: (kind: Change) => void): () => void {
@@ -280,9 +284,36 @@ export class PodcastPlayer {
     return !this.audio.paused && !this.audio.ended;
   }
 
-  /** Where it is (before it's loaded: where it was left). */
+  /**
+   * The episode's audio has loaded far enough to know its length and move
+   * around in it. Until then the position lives in `restorePosition`, never in
+   * `audio.currentTime`: the browser keeps a time set before loading (the
+   * "default playback start position") even when `src` changes, so the next
+   * episode started there and saved it as its own place.
+   */
+  private loaded(): boolean {
+    return this.audio.readyState >= HTMLMediaElement.HAVE_METADATA;
+  }
+
+  /** Playing was asked for, but there isn't enough audio yet (the podcast's server is slow, or it's buffering). */
+  get loading(): boolean {
+    return this.wanted && !this.audio.paused && !this.audio.ended && this.audio.readyState < HTMLMediaElement.HAVE_FUTURE_DATA;
+  }
+
+  /** Not loaded yet at all (the first moments after pressing play). */
+  get starting(): boolean {
+    return this.loading && !this.loaded();
+  }
+
+  /** Where it is (before it's loaded: where it was left, or skipped to). */
   position(): number {
-    return this.audio.getAttribute("src") ? this.audio.currentTime || 0 : this.restorePosition;
+    return this.loaded() ? this.audio.currentTime || 0 : this.restorePosition;
+  }
+
+  /** Not loaded yet: only worth saving if it was moved here (skipped before it loaded), not just where it was left. */
+  private moved(pos: number): boolean {
+    if (this.loaded() || !this.current) return true;
+    return Math.abs((this.lib.state[this.current.id]?.pos ?? 0) - pos) >= 1;
   }
 
   /** Bumped when anything rows show changes (the library, positions, played, the playlist). */
@@ -314,8 +345,7 @@ export class PodcastPlayer {
   private carryOn(st: EpisodeStateDto | undefined): void {
     if (!st || this.playing || st.played || st.pos <= 0 || st.at <= this.movedAt) return;
     if (Math.abs(st.pos - this.position()) < 2) return;
-    if (this.audio.getAttribute("src")) this.seek(st.pos);
-    else this.restorePosition = st.pos;
+    this.seek(st.pos);
     this.movedAt = st.at;
     this.save();
   }
@@ -384,19 +414,32 @@ export class PodcastPlayer {
     const local = this.lib.downloads[e.id]?.done;
     const src = local ? `/api/podcasts/file?id=${encodeURIComponent(e.id)}` : e.url;
     if (this.audio.getAttribute("src") !== src) {
-      this.restorePosition = at;
       this.audio.src = src;
-    } else if (at !== undefined) this.seek(at);
+      this.restorePosition = Math.max(0, at);
+    } else this.seek(at);
     this.audio.playbackRate = this.speed;
     if (play) {
       this.hidden = false;
-      this.wanted = true;
-      void this.audio.play().catch(() => undefined);
+      this.startPlaying();
     }
     this.changed();
   }
   /** Playing was asked for (so a failure to load is worth saying). */
   private wanted = false;
+  private slowTimer: ReturnType<typeof setTimeout> | null = null;
+
+  private startPlaying(): void {
+    this.wanted = true;
+    void this.audio.play().catch(() => undefined);
+    // Some podcast servers take a while (BBC episodes go through three redirects): say so rather than sit there silently.
+    if (this.slowTimer) clearTimeout(this.slowTimer);
+    const e = this.current;
+    this.slowTimer = setTimeout(() => {
+      this.slowTimer = null;
+      if (e && this.current === e && this.starting)
+        toast(`Still loading "${e.title}": ${navigator.onLine ? "the podcast's server is slow to send it." : "you're offline."}`, "info", [], 4000);
+    }, SLOW_START);
+  }
 
   toggle(): void {
     if (!this.current) {
@@ -407,10 +450,7 @@ export class PodcastPlayer {
     if (this.audio.paused) {
       this.hidden = false;
       if (!this.audio.getAttribute("src")) this.load(this.current, true, this.restorePosition || this.lib.state[this.current.id]?.pos || 0);
-      else {
-        this.wanted = true;
-        void this.audio.play().catch(() => undefined);
-      }
+      else this.startPlaying();
     } else this.audio.pause();
   }
 
@@ -420,15 +460,23 @@ export class PodcastPlayer {
 
   skip(seconds: number): void {
     if (!this.current) return;
-    if (!this.audio.getAttribute("src")) this.restorePosition = Math.max(0, this.restorePosition + seconds);
-    else this.seek((this.audio.currentTime || 0) + seconds);
-    this.emit("time");
+    this.seek(this.position() + seconds);
   }
 
   seek(seconds: number): void {
     if (!Number.isFinite(seconds)) return;
+    if (!this.loaded()) {
+      // Not loaded yet: remembered, and gone to once it is (see `loaded`).
+      const d = this.duration();
+      this.restorePosition = Math.max(0, d ? Math.min(seconds, d - 0.5) : seconds);
+      this.movedAt = Date.now();
+      this.emit("time");
+      this.saveSoon();
+      return;
+    }
     const d = this.audio.duration;
     this.audio.currentTime = Math.max(0, Number.isFinite(d) ? Math.min(seconds, d - 0.5) : seconds);
+    this.emit("time");
   }
 
   setSpeed(s: number): void {
@@ -556,8 +604,8 @@ export class PodcastPlayer {
   saveToServer(): void {
     const e = this.current;
     if (!e) return;
-    const pos = this.audio.currentTime;
-    if (!Number.isFinite(pos) || pos <= 0) return;
+    const pos = this.position();
+    if (!Number.isFinite(pos) || pos <= 0 || !this.moved(pos)) return;
     const dur = this.duration();
     // At the very end, "ended" marks it played instead.
     if (dur !== null && pos >= dur - 1) return;
@@ -570,6 +618,7 @@ export class PodcastPlayer {
     this.saveToServer();
     this.save();
     removeEventListener("pagehide", this.onPageHide);
+    if (this.slowTimer) clearTimeout(this.slowTimer);
     this.audio.pause();
     this.setSleep(0);
     this.listeners = [];
@@ -647,7 +696,7 @@ export class PodcastPlayer {
       episode: this.current,
       podcastTitle: this.currentPodcast.title,
       podcastImage: this.currentPodcast.image,
-      position: this.audio.currentTime || this.restorePosition,
+      position: this.position(),
       movedAt: this.movedAt,
       volume: this.audio.volume,
       muted: this.audio.muted,
@@ -839,15 +888,19 @@ export class PodcastBar {
       apply();
     };
     const title = e ? e.title : "Podcasts";
-    const sub = e ? p.podcastTitleOf(e) : p.lib.podcasts.length ? "Choose an episode" : "Find podcasts to follow";
+    const podcastTitle = e ? p.podcastTitleOf(e) : "";
+    const sub = !e ? (p.lib.podcasts.length ? "Choose an episode" : "Find podcasts to follow") : p.starting ? "Loading…" : podcastTitle;
     set("title", title, () => (r.title.textContent = title));
     set("sub", sub, () => (r.sub.textContent = sub));
-    set("tip", e ? `${e.title} — ${sub}` : "", () => (this.el.title = e ? `${e.title} — ${sub}` : ""));
+    set("tip", e ? `${e.title} — ${podcastTitle}` : "", () => (this.el.title = e ? `${e.title} — ${podcastTitle}` : ""));
     const playing = p.playing;
-    set("playing", playing, () => {
+    const loading = p.loading;
+    set("playing", `${playing} ${loading}`, () => {
       r.play.innerHTML = playing ? ICONS.pause : ICONS.play;
-      r.play.title = playing ? "Pause" : "Play";
+      r.play.title = loading ? "Loading… (pause)" : playing ? "Pause" : "Play";
       r.play.setAttribute("aria-label", r.play.title);
+      r.play.classList.toggle("np-loading", loading);
+      this.el.setAttribute("aria-busy", String(loading));
     });
     set("skips", `${p.back} ${p.forward}`, () => {
       r.back.innerHTML = skipIcon(true, p.back);

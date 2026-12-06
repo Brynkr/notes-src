@@ -881,6 +881,61 @@ try {
     await page.waitForSelector(".pod-bar .np-title");
     await waitFor(() => page.$eval(".pod-bar .np-title", (e) => e.textContent === "The kererū"), "the bar after a reload");
 
+    // A slow podcast server: the bar says it's loading. Skipping before it has loaded is kept for that
+    // episode only: the next one starts at its own place (the browser used to carry the time over).
+    fakePods.hold("code-2");
+    fakePods.hold("code-1");
+    await page.evaluate(() => {
+      window.__playing = [];
+      const play = HTMLMediaElement.prototype.play;
+      HTMLMediaElement.prototype.play = function () {
+        window.__audio = this;
+        if (!this.__seen) {
+          this.__seen = true;
+          this.addEventListener("playing", () => window.__playing.push(this.currentTime));
+        }
+        return play.call(this);
+      };
+    });
+    await page.click(".podcast-btn");
+    await page.click('.pod-tabs [data-tab="discover"]');
+    await (await page.waitForSelector("xpath/.//*[contains(@class, 'pod-card') and .//*[contains(text(), 'Code Talk')]]")).click();
+    await (await page.waitForSelector(`${row("Git merges")}//button[@data-act='play']`)).click();
+    await waitFor(() => page.$eval(".pod-bar .np-title", (e) => e.textContent === "Git merges"), "the slow episode is in the bar");
+    await waitFor(() => page.$eval(".pod-bar", (b) => b.querySelector(".np-artist").textContent === "Loading…" && b.querySelector(".np-play").classList.contains("np-loading")), "the bar says it's loading");
+    await shot("54-podcast-loading");
+    await page.$eval(".pod-bar .np-seek", (r) => {
+      r.value = "500";
+      r.dispatchEvent(new Event("input", { bubbles: true }));
+      r.dispatchEvent(new Event("change", { bubbles: true }));
+    });
+    await waitFor(() => page.$eval(".pod-bar .np-time", (e) => e.textContent === "0:01"), "moved to the middle before it loaded");
+    assert.equal(await page.evaluate(() => window.__audio.currentTime), 0, "the browser isn't given a time before it has loaded");
+    await (await page.waitForSelector(`${row("Plain text")}//button[@data-act='play']`)).click();
+    await waitFor(() => page.$eval(".pod-bar .np-title", (e) => e.textContent === "Plain text"), "another episode");
+    assert.equal(await page.$eval(".pod-bar .np-time", (e) => e.textContent), "0:00", "it starts at its own place, not the last one's");
+    assert.equal(await page.evaluate(() => window.__audio.currentTime), 0);
+    const where = (guid) =>
+      page.evaluate(
+        async (feed, guid) => {
+          const { episodes } = await fetch(`/api/podcasts/feed?url=${encodeURIComponent(feed)}`).then((r) => r.json());
+          const id = episodes.find((e) => e.url.includes(`/${guid}.wav`)).id;
+          return (await fetch("/api/podcasts").then((r) => r.json())).state[id]?.pos ?? null;
+        },
+        fakePods.feedUrl("code"),
+        guid,
+      );
+    await waitFor(async () => (await where("code-2")) === 1.5, "the move was kept for the slow episode");
+    assert.equal(await where("code-1"), null, "nothing saved for the new one yet");
+    fakePods.release("code-1");
+    await waitFor(() => page.evaluate(() => window.__playing.length > 0), "it plays once the server answers");
+    assert.ok((await page.evaluate(() => window.__playing[0])) < 1, "from the start");
+    await waitFor(() => page.$eval(".pod-bar .np-play", (e) => !e.classList.contains("np-loading")), "no longer loading");
+    assert.equal(await page.$eval(".pod-bar .np-artist", (e) => e.textContent), "Code Talk");
+    fakePods.release("code-2");
+    await page.keyboard.press("Escape");
+    await page.keyboard.press("Escape");
+
     // Switched off: everything goes away.
     await page.click(".appearance-btn");
     await (await page.waitForSelector("xpath/.//label[contains(., 'Podcast player (add-on)')]")).click();

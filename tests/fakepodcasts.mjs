@@ -106,6 +106,8 @@ ${items}
 export async function startFakePodcasts(podcasts = defaultPodcasts()) {
   const hits = [];
   let base = "";
+  /** Episodes whose audio is held back (a slow podcast server) until released: guid -> requests waiting. */
+  const held = new Map();
   const directoryEntry = (p) => ({
     wrapperType: "track",
     kind: "podcast",
@@ -139,6 +141,7 @@ export async function startFakePodcasts(podcasts = defaultPodcasts()) {
     if ((m = /^\/audio\/([\w-]+)\.wav$/.exec(url.pathname))) {
       const e = podcasts.flatMap((p) => p.episodes).find((x) => x.guid === m[1]);
       if (!e) return res.writeHead(404).end();
+      if (held.has(e.guid)) return void held.get(e.guid).push(() => server.emit("request", req, res));
       const data = wavFile(e.seconds);
       const range = /^bytes=(\d+)-(\d*)$/.exec(String(req.headers.range ?? ""));
       if (range) {
@@ -176,6 +179,13 @@ export async function startFakePodcasts(podcasts = defaultPodcasts()) {
     podcasts,
     hits,
     feedUrl: (key) => `${base}/feeds/${key}.xml`,
+    /** Don't answer for this episode's audio until `release(guid)`. */
+    hold: (guid) => void (held.has(guid) || held.set(guid, [])),
+    release: (guid) => {
+      const waiting = held.get(guid) ?? [];
+      held.delete(guid);
+      for (const go of waiting) go();
+    },
     close: () =>
       new Promise((resolve) => {
         server.close(() => resolve());
