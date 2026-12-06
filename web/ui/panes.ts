@@ -76,6 +76,8 @@ class Pane {
   private crumbsFor = "";
   private readonly body: HTMLElement;
   private readonly deleteBtn: HTMLButtonElement;
+  /** Red square over the delete button, shown while a note is dragged over this pane. */
+  private readonly trashZone: HTMLElement;
   private readonly historyBtn: HTMLButtonElement;
   private readonly imageBtn: HTMLButtonElement;
   private readonly backlinksEl: HTMLElement;
@@ -138,6 +140,7 @@ class Pane {
       html: icons.trash,
       onclick: () => this.onDelete(),
     });
+    this.trashZone = h("div", { class: "pane-trash-zone", hidden: true, "aria-hidden": "true", html: icons.trash });
     this.body = h("div", { class: "pane-body" });
     this.backlinksEl = h("footer", { class: "backlinks", hidden: true });
     this.conflictEl = h("div", { class: "conflict-strip", hidden: true });
@@ -197,11 +200,12 @@ class Pane {
       this.conflictEl,
       this.body,
       this.backlinksEl,
+      this.trashZone,
     );
     // Capture phase, so the editor never sees our drops (it would insert them as text).
     this.el.addEventListener("dragover", (e) => this.onDragOver(e), true);
     this.el.addEventListener("dragleave", (e) => {
-      if (!this.el.contains(e.relatedTarget as Node | null)) this.el.classList.remove("drop-target");
+      if (!this.el.contains(e.relatedTarget as Node | null)) this.hideDropUi();
     });
     this.el.addEventListener("drop", (e) => this.onDrop(e), true);
   }
@@ -211,8 +215,27 @@ class Pane {
     if (!kind || kind === "folder" || (kind === "pane" && draggingPane === this.id)) return;
     e.preventDefault();
     e.stopPropagation();
+    if (kind === "note") {
+      // Notes can also be dropped on the red trash square to move them to the Trash.
+      this.trashZone.hidden = false;
+      const over = this.overTrash(e);
+      this.trashZone.classList.toggle("over", over);
+      if (e.dataTransfer) e.dataTransfer.dropEffect = over ? "move" : "copy";
+      this.el.classList.toggle("drop-target", !over);
+      return;
+    }
     if (e.dataTransfer) e.dataTransfer.dropEffect = kind === "pane" ? "move" : "copy";
     this.el.classList.add("drop-target");
+  }
+
+  private overTrash(e: DragEvent): boolean {
+    return !this.trashZone.hidden && this.trashZone.contains(e.target as Node | null);
+  }
+
+  private hideDropUi(): void {
+    this.el.classList.remove("drop-target");
+    this.trashZone.hidden = true;
+    this.trashZone.classList.remove("over");
   }
 
   /** A note dropped here opens here; a pane dropped here swaps places with this one. */
@@ -221,10 +244,13 @@ class Pane {
     if (!kind || kind === "folder") return;
     e.preventDefault();
     e.stopPropagation();
-    this.el.classList.remove("drop-target");
+    const toTrash = kind === "note" && this.overTrash(e);
+    this.hideDropUi();
     if (kind === "note") {
       const path = e.dataTransfer?.getData(NOTE_DRAG);
-      if (path) this.deps.openInPane(path, this.id);
+      if (!path) return;
+      if (toTrash) void this.deps.deleteNote(path);
+      else this.deps.openInPane(path, this.id);
     } else {
       const from = e.dataTransfer?.getData(PANE_DRAG);
       if (from && from !== this.id) this.deps.workspace.swap(from, this.id);

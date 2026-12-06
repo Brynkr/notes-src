@@ -969,6 +969,17 @@ html[data-cursor="underline"] .cm-editor .cm-cursor {
 .pane-head[draggable="true"]:active { cursor: grabbing; }
 .pane-head .icon-btn { cursor: pointer; }
 .pane.dragging { opacity: 0.55; }
+/* Appears over the pane's delete button while a note is dragged over the pane. */
+.pane { position: relative; }
+.pane-trash-zone {
+  position: absolute; top: 6px; right: 6px; z-index: 20;
+  width: 52px; height: 52px; display: grid; place-items: center;
+  background: var(--bad); color: #fff; border-radius: var(--r-md);
+  box-shadow: 0 2px 10px color-mix(in srgb, var(--ink) 35%, transparent); opacity: .9;
+}
+.pane-trash-zone[hidden] { display: none; }
+.pane-trash-zone svg { width: 26px; height: 26px; pointer-events: none; }
+.pane-trash-zone.over { opacity: 1; transform: scale(1.15); outline: 3px solid var(--bg); }
 .pane.drop-target { box-shadow: inset 0 0 0 2px var(--accent); background: color-mix(in srgb, var(--accent) 6%, var(--bg)); }
 .note-item[draggable="true"], .tree-file[draggable="true"] { -webkit-user-drag: element; }
 
