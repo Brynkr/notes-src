@@ -19,8 +19,6 @@ export interface ObsidianEditorOpts {
   hover: boolean;
   headings: boolean;
   tags: boolean;
-  /** #tags hidden, except on lines with the cursor or a selection (so they can still be edited). */
-  hideTags: boolean;
   callouts: boolean;
   folding: boolean;
   wordCount: boolean;
@@ -42,7 +40,7 @@ export function obsidianExtension(o: ObsidianEditorOpts, host: ObsidianHost): Ex
   setHeadingCompleter(o.headings ? completeHeadings(host) : null);
   return [
     o.hover ? linkHover(host) : [],
-    o.tags ? [o.hideTags ? hiddenTagMarks : tagMarks, tagClicks(host)] : [],
+    o.tags ? [tagMarks, tagClicks(host)] : [],
     o.callouts ? callouts : [],
     o.folding ? [foldGutter({ markerDOM: foldMarker }), keymap.of(foldKeymap)] : [],
     o.wordCount
@@ -168,13 +166,9 @@ function inCode(state: EditorState, pos: number): boolean {
   return false;
 }
 
-const hiddenTag = Decoration.replace({});
-
-/** `hide`: tags are replaced by nothing, except on lines a selection touches. */
-function buildTags(view: EditorView, hide = false): DecorationSet {
+function buildTags(view: EditorView): DecorationSet {
   const b = new RangeSetBuilder<Decoration>();
   const { doc } = view.state;
-  const editing = hide ? view.state.selection.ranges.map((r) => [doc.lineAt(r.from).from, doc.lineAt(r.to).to]) : [];
   for (const { from, to } of view.visibleRanges) {
     for (let pos = from; pos <= to; ) {
       const line = doc.lineAt(pos);
@@ -184,12 +178,6 @@ function buildTags(view: EditorView, hide = false): DecorationSet {
           const start = line.from + m.index;
           if (inCode(view.state, start)) continue;
           const tag = m[1].replace(/[/-]+$/, "");
-          if (hide && !editing.some(([f, t]) => start >= f && start <= t)) {
-            // The space before it goes too ("text #tag more" reads "text more", not "text  more").
-            const from = start > line.from && line.text[m.index - 1] === " " ? start - 1 : start;
-            b.add(from, start + 1 + tag.length, hiddenTag);
-            continue;
-          }
           b.add(start, start + 1 + tag.length, Decoration.mark({ class: "cm-tag", attributes: { "data-tag": tag, title: `${isMac ? "⌘" : "Ctrl"}+click to find #${tag}` } }));
         }
       }
@@ -207,20 +195,6 @@ const tagMarks = ViewPlugin.fromClass(
     }
     update(u: ViewUpdate): void {
       if (u.docChanged || u.viewportChanged) this.decorations = buildTags(u.view);
-    }
-  },
-  { decorations: (v) => v.decorations },
-);
-
-/** Tags hidden: rebuilt when the cursor moves too, so the line being edited shows its tags. */
-const hiddenTagMarks = ViewPlugin.fromClass(
-  class {
-    decorations: DecorationSet;
-    constructor(view: EditorView) {
-      this.decorations = buildTags(view, true);
-    }
-    update(u: ViewUpdate): void {
-      if (u.docChanged || u.viewportChanged || u.selectionSet) this.decorations = buildTags(u.view, true);
     }
   },
   { decorations: (v) => v.decorations },

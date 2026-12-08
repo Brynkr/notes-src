@@ -1612,7 +1612,8 @@ html[data-scrollbars="thin"], html[data-scrollbars="thin"] * { scrollbar-width: 
 .tag-chip:hover { color: var(--ink); background: var(--panel-2); }
 .tag-chip[aria-pressed="true"] { color: var(--on-accent); background: var(--accent); border-color: var(--accent); }
 .tag-chip-more { border-style: dashed; }
-/* The eye at the start of the tag chips: hides #tags in the note text. */
-.tag-eye { display: inline-grid; place-items: center; padding: 1px 6px; }
+/* The eye at the start of the tag chips: collapses them to just itself (and the tag being searched for). */
+.tag-eye { display: inline-flex; align-items: center; gap: 4px; padding: 1px 6px; }
+.tag-eye > span { display: inline-grid; place-items: center; }
 .tag-eye svg { width: 13px; height: 13px; }
-.tag-eye[aria-pressed="true"] { color: var(--ink); background: var(--panel-2); border-color: var(--divider); }
+.tag-eye-count { font-size: 11px; }

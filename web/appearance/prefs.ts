@@ -131,8 +131,8 @@ export interface Appearance {
   obsHeadings: boolean;
   /** #tags: highlighted (Ctrl+click searches), tag chips over the note list. */
   obsTags: boolean;
-  /** #tags hidden in the note text (shown again on the line being edited); the eye button by the tag chips. */
-  obsHideTags: boolean;
+  /** The tag buttons under the search box collapsed to just the eye button that toggles them. */
+  obsTagChipsHidden: boolean;
   /** "Mentioned in" under the backlinks: notes that write this title without linking it. */
   obsUnlinked: boolean;
   /** After a note's title changes, offer to update the [[links]] to it. */
@@ -258,7 +258,7 @@ export const DEFAULTS: Appearance = {
   obsHover: true,
   obsHeadings: true,
   obsTags: true,
-  obsHideTags: false,
+  obsTagChipsHidden: false,
   obsUnlinked: true,
   obsRenameLinks: true,
   obsTemplates: true,
@@ -370,7 +370,7 @@ export function validate(raw: unknown): Appearance {
     obsHover: typeof r.obsHover === "boolean" ? r.obsHover : d.obsHover,
     obsHeadings: typeof r.obsHeadings === "boolean" ? r.obsHeadings : d.obsHeadings,
     obsTags: typeof r.obsTags === "boolean" ? r.obsTags : d.obsTags,
-    obsHideTags: typeof r.obsHideTags === "boolean" ? r.obsHideTags : d.obsHideTags,
+    obsTagChipsHidden: typeof r.obsTagChipsHidden === "boolean" ? r.obsTagChipsHidden : d.obsTagChipsHidden,
     obsUnlinked: typeof r.obsUnlinked === "boolean" ? r.obsUnlinked : d.obsUnlinked,
     obsRenameLinks: typeof r.obsRenameLinks === "boolean" ? r.obsRenameLinks : d.obsRenameLinks,
     obsTemplates: typeof r.obsTemplates === "boolean" ? r.obsTemplates : d.obsTemplates,

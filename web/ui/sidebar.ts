@@ -26,7 +26,7 @@ export interface SidebarDeps {
   setMode: (mode: Mode) => void;
   /** Save the current mode's pins and order (paths inside the mode folder). */
   saveOrder: (o: NoteOrder) => void;
-  /** Obsidian extras: hide (or show again) the #tags in the note text. */
+  /** Obsidian extras: collapse (or show again) the tag buttons under the search box. */
   setTagsHidden: (hidden: boolean) => void;
 }
 
@@ -294,19 +294,24 @@ export class Sidebar {
     const tags = [...counts.values()].sort((a, b) => b.n - a.n || a.name.localeCompare(b.name));
     this.tagsEl.hidden = tags.length === 0;
     const current = /^tag:(\S+)$/i.exec(this.searchInput.value.trim())?.[1]?.toLowerCase() ?? null;
-    const shown = this.allTags ? tags : tags.slice(0, Sidebar.FEW_TAGS);
     const hidden = this.tagsHidden;
-    const what = hidden ? "Show #tags in notes" : "Hide #tags in notes";
+    // Hidden: only the eye (and the tag being searched for, so the search can still be cleared from here).
+    const shown = hidden ? tags.filter((t) => t.name.toLowerCase() === current) : this.allTags ? tags : tags.slice(0, Sidebar.FEW_TAGS);
+    this.tagsEl.classList.toggle("tag-chips-hidden", hidden);
     this.tagsEl.replaceChildren(
-      h("button", {
-        type: "button",
-        class: "tag-chip tag-eye",
-        "aria-pressed": String(hidden),
-        title: hidden ? "#tags are hidden in notes (except on the line you're editing). Click to show them." : "Hide #tags in notes",
-        "aria-label": what,
-        html: hidden ? icons.eyeOff : icons.eye,
-        onclick: () => this.deps.setTagsHidden(!hidden),
-      }),
+      h(
+        "button",
+        {
+          type: "button",
+          class: "tag-chip tag-eye",
+          "aria-expanded": String(!hidden),
+          title: hidden ? `Show the tag buttons (${tags.length})` : "Hide the tag buttons",
+          "aria-label": hidden ? `Show the tag buttons (${tags.length})` : "Hide the tag buttons",
+          onclick: () => this.deps.setTagsHidden(!hidden),
+        },
+        h("span", { html: hidden ? icons.eyeOff : icons.eye }),
+        hidden ? h("span", { class: "tag-eye-count" }, `Tags ${tags.length}`) : "",
+      ),
       ...shown.map((t) =>
         h(
           "button",
@@ -321,7 +326,7 @@ export class Sidebar {
           `#${t.name}`,
         ),
       ),
-      ...(tags.length > Sidebar.FEW_TAGS
+      ...(!hidden && tags.length > Sidebar.FEW_TAGS
         ? [
             h(
               "button",

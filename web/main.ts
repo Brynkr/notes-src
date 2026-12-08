@@ -398,7 +398,7 @@ async function chooseOutsideFolder(m: typeof import("./ide.ts")): Promise<void> 
 let serverIsLocal = false;
 
 const sidebar = new Sidebar({
-  setTagsHidden: (hidden) => appearance.set({ obsHideTags: hidden }),
+  setTagsHidden: (hidden) => appearance.set({ obsTagChipsHidden: hidden }),
   showTrash: () => void showTrash(),
   today: openDailyNote,
   open: openNote,
@@ -517,7 +517,7 @@ async function jumpToHeading(path: string, heading: string): Promise<void> {
 /** The editor side's switches (null: none on, nothing loads). */
 function obsidianEditor(a: Appearance): ObsidianEditorOpts | null {
   if (!a.obsidian) return null;
-  const o = { hover: a.obsHover, headings: a.obsHeadings, tags: a.obsTags, hideTags: a.obsTags && a.obsHideTags, callouts: a.obsCallouts, folding: a.obsFolding, wordCount: a.obsWordCount };
+  const o = { hover: a.obsHover, headings: a.obsHeadings, tags: a.obsTags, callouts: a.obsCallouts, folding: a.obsFolding, wordCount: a.obsWordCount };
   return Object.values(o).some(Boolean) ? o : null;
 }
 
@@ -562,7 +562,7 @@ function loadObsidianApp(): Promise<ObsidianApp> {
 /** Turn Obsidian extras' app side on or off (the editor side follows editorPrefs). */
 function applyObsidian(): void {
   const a = appearance.value;
-  sidebar.setTagChips(obsidianOn(a, "obsTags"), a.obsHideTags);
+  sidebar.setTagChips(obsidianOn(a, "obsTags"), a.obsTagChipsHidden);
   if (a.obsidian) void loadObsidianApp().then(() => obsidianApp?.applyPrefs(), () => undefined);
   else obsidianApp?.applyPrefs();
 }

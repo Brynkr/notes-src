@@ -323,6 +323,20 @@ try {
       return s.switches === 11 && s.folds > 0 && s.mentions && /\d+ words/.test(s.words ?? "");
     }, "the extras on (their code loads on demand)");
     await page.screenshot({ path: path.join(SHOTS, "38-obsidian-extras.png") });
+    // The eye at the start of the tag chips collapses them to itself (remembered), and shows them again.
+    await page.keyboard.press("Escape");
+    fs.writeFileSync(path.join(repo, "20261208-120000-tagged.md"), "# Tagged\n\nSome #alpha and #beta here.\n");
+    const chips = () => page.$$eval(".tag-chips:not([hidden]) .tag-chip:not(.tag-eye)", (els) => els.map((e) => e.textContent));
+    await waitFor(async () => (await chips()).join() === "#alpha,#beta", "tag chips shown");
+    await page.click(".tag-eye");
+    await waitFor(async () => (await chips()).length === 0, "eye hides the tag buttons");
+    assert.match(await page.$eval(".tag-eye", (e) => e.textContent), /Tags 2/);
+    await page.screenshot({ path: path.join(SHOTS, "38b-tag-chips-hidden.png") });
+    assert.equal(await page.evaluate(() => JSON.parse(localStorage.getItem("notes-app:appearance:v1")).obsTagChipsHidden), true, "remembered on this device");
+    await page.click(".tag-eye");
+    await waitFor(async () => (await chips()).length === 2, "and shows them again");
+    fs.rmSync(path.join(repo, "20261208-120000-tagged.md"));
+    await openPanel();
     await page.click("input.ap-obsidian");
     await waitFor(async () => JSON.stringify(await state()) === JSON.stringify({ switches: 1, words: null, folds: 0, mentions: false }), "all gone when off");
     await page.keyboard.press("Escape");
