@@ -11,6 +11,7 @@ import type { DiffDialog } from "./ui/diffview.ts";
 import { api, ApiError, subscribe, WINDOW_ID } from "./api.ts";
 import { BufferStore } from "./state/buffers.ts";
 import { Workspace } from "./state/workspace.ts";
+import { NavHistory } from "./state/navhistory.ts";
 import { h, icons, isMac, toast } from "./ui/dom.ts";
 import { PaneGrid } from "./ui/panes.ts";
 import { editorForTarget, refreshGitMarks, setObsidianHost, type EditorPrefs } from "./editor/cm.ts";
@@ -44,6 +45,8 @@ const mode = new ModeStore();
 const ide = new IdeStore();
 /** Every note, both modes (links and conflict copies can cross modes). */
 let notes: NoteMeta[] = [];
+/** Back and forward through notes visited (Alt+Left / Alt+Right). A deleted note is skipped. */
+const nav = new NavHistory(workspace, (p) => !isNotePath(p) || !notes.length || notes.some((n) => n.path === p));
 /** IDE mode: notes and code files of the current mode, by path. */
 let files: NoteMeta[] = [];
 /** The notes of the current mode: what the sidebar, switcher and daily note use. */
@@ -149,6 +152,7 @@ async function movePath(from: string, to: string): Promise<boolean> {
     for (const [old, now] of moved) {
       buffers.forget(old);
       workspace.renamed(old, now);
+      nav.renamed(old, now);
     }
     await refreshNotes();
     if (moved.length === 1) explorer?.setActivePath(workspace.active.notePath);
@@ -189,6 +193,22 @@ async function deleteNote(path: string): Promise<void> {
     toast(`Couldn't delete: ${(err as Error).message}`, "error");
   }
 }
+
+/** Alt+Left / Alt+Right, and the mouse's back and forward buttons. */
+function goNav(step: 1 | -1): boolean {
+  if (!(step < 0 ? nav.back() : nav.forward())) return true; // nothing there: still don't let the window go back a page
+  musicAddon?.view.close();
+  podcastAddon?.view.close();
+  requestAnimationFrame(() => grid.focusActive());
+  return true;
+}
+// Mouse buttons 4 and 5 (back, forward). On mouseup, and the default stopped on mousedown too, so the window doesn't navigate.
+window.addEventListener("mousedown", (e) => (e.button === 3 || e.button === 4) && e.preventDefault());
+window.addEventListener("mouseup", (e) => {
+  if (e.button !== 3 && e.button !== 4) return;
+  e.preventDefault();
+  goNav(e.button === 3 ? -1 : 1);
+});
 
 function openNote(path: string, toSide: boolean): void {
   // The music library and podcasts cover the panes: a note picked in the sidebar (or anywhere) shows instead.
@@ -378,6 +398,7 @@ async function chooseOutsideFolder(m: typeof import("./ide.ts")): Promise<void> 
 let serverIsLocal = false;
 
 const sidebar = new Sidebar({
+  setTagsHidden: (hidden) => appearance.set({ obsHideTags: hidden }),
   showTrash: () => void showTrash(),
   today: openDailyNote,
   open: openNote,
@@ -496,7 +517,7 @@ async function jumpToHeading(path: string, heading: string): Promise<void> {
 /** The editor side's switches (null: none on, nothing loads). */
 function obsidianEditor(a: Appearance): ObsidianEditorOpts | null {
   if (!a.obsidian) return null;
-  const o = { hover: a.obsHover, headings: a.obsHeadings, tags: a.obsTags, callouts: a.obsCallouts, folding: a.obsFolding, wordCount: a.obsWordCount };
+  const o = { hover: a.obsHover, headings: a.obsHeadings, tags: a.obsTags, hideTags: a.obsTags && a.obsHideTags, callouts: a.obsCallouts, folding: a.obsFolding, wordCount: a.obsWordCount };
   return Object.values(o).some(Boolean) ? o : null;
 }
 
@@ -541,7 +562,7 @@ function loadObsidianApp(): Promise<ObsidianApp> {
 /** Turn Obsidian extras' app side on or off (the editor side follows editorPrefs). */
 function applyObsidian(): void {
   const a = appearance.value;
-  sidebar.setTagChips(obsidianOn(a, "obsTags"));
+  sidebar.setTagChips(obsidianOn(a, "obsTags"), a.obsHideTags);
   if (a.obsidian) void loadObsidianApp().then(() => obsidianApp?.applyPrefs(), () => undefined);
   else obsidianApp?.applyPrefs();
 }
@@ -1207,6 +1228,8 @@ registerCommands([
     sidebar.togglePin(p);
     toast(sidebar.isPinned(p) ? "Pinned to the top of the list." : "Unpinned.", "info", [], 1500);
   }),
+  app("navBack", "Go back (previous note)", ["Alt-ArrowLeft"], () => goNav(-1), ["Ctrl--"]),
+  app("navForward", "Go forward", ["Alt-ArrowRight"], () => goNav(1), ["Ctrl-Shift--"]),
   app("openToSide", "Open this note to the side", ["Mod-\\"], () => workspace.openToSide(workspace.active.notePath)),
   ...[1, 2, 3, 4].map((n) =>
     app(`focusPane${n}`, `Go to pane ${n}`, [`Alt-${n}`], () => {

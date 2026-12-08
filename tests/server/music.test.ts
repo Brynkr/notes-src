@@ -271,3 +271,46 @@ describe("music library", () => {
     );
   });
 });
+
+describe("music library: hidden songs", () => {
+  test("hidden songs stay out through rescans and restarts; the files are untouched; unhide brings them back", async () => {
+    await withFiles(
+      {
+        "Album/01 - A.wav": wav(1, { title: "A", artist: "X", album: "Album", track: 1 }),
+        "Album - Copy/01 - A.wav": wav(1, { title: "A", artist: "X", album: "Album", track: 1 }),
+      },
+      async (dir) => {
+        const cacheFile = path.join(dir, "..", path.basename(dir) + "-cache.json");
+        let changes = 0;
+        const lib = new MusicLibrary({ cacheFile, onChange: () => changes++ });
+        try {
+          lib.setFolder(dir);
+          await lib.idle();
+          const copy = lib.list().tracks.find((t) => t.path.startsWith("Album - Copy/"))!;
+          const before = changes;
+          assert.equal(lib.hide([copy.id, "unknown"]), 1);
+          assert.ok(changes > before, "pages are told");
+          assert.deepEqual(lib.list().tracks.map((t) => t.path), ["Album/01 - A.wav"]);
+          assert.equal(lib.list().hidden, 1);
+          assert.equal(lib.file(copy.id), null, "not playable while hidden");
+          assert.ok(fs.existsSync(path.join(dir, "Album - Copy", "01 - A.wav")));
+
+          await lib.rescan();
+          assert.equal(lib.list().tracks.length, 1, "still out after a rescan");
+          const again = new MusicLibrary({ cacheFile });
+          again.setFolder(dir);
+          await again.idle();
+          assert.equal(again.list().tracks.length, 1, "and after a restart");
+          assert.equal(again.list().hidden, 1);
+
+          again.showHidden();
+          assert.equal(again.list().tracks.length, 2);
+          assert.equal(again.list().hidden, 0);
+        } finally {
+          fs.rmSync(cacheFile, { force: true });
+          fs.rmSync(cacheFile.replace(/\.json$/, ".hidden.json"), { force: true });
+        }
+      },
+    );
+  });
+});

@@ -560,6 +560,18 @@ export function createApp(ctx: AppContext) {
         if (!Array.isArray(edits) || !edits.length || edits.length > 5000) throw new HttpError(400, "Which songs, and what to change?");
         return send(res, 200, await m.editTags(edits as { id: string; tags: MusicTagEdit }[]));
       }
+      case "POST /api/music/hide": {
+        const m = music();
+        const { ids } = await readJson<{ ids?: unknown }>(req);
+        if (!Array.isArray(ids) || !ids.length || ids.length > 100_000 || !ids.every((i) => typeof i === "string")) throw new HttpError(400, "Which songs?");
+        const hidden = m.hide(ids as string[]);
+        return send(res, 200, { hidden, version: m.list().version });
+      }
+      case "POST /api/music/unhide": {
+        const m = music();
+        m.showHidden();
+        return send(res, 200, { hidden: 0, version: m.list().version });
+      }
       case "GET /api/music/file":
       case "HEAD /api/music/file": {
         const file = music().file(url.searchParams.get("id") ?? "");

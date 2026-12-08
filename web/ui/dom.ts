@@ -62,6 +62,8 @@ export const icons = {
   bolt: svg('<path d="M9 1.8L3.6 9h4l-1 5.2L12.4 7h-4z"/>'),
   minimap: svg('<rect x="2.5" y="2.5" width="11" height="11" rx="1.5"/><path d="M10 2.5v11M4.5 5.5h3.5M4.5 8h2.5M4.5 10.5h3"/>'),
   image: svg('<rect x="2" y="3" width="12" height="10" rx="1.5"/><circle cx="5.5" cy="6.5" r="1.2"/><path d="M2.5 12l3.5-3.5 2.5 2.5 2-2 3 3"/>'),
+  eye: svg('<path d="M1.5 8s2.4-4.5 6.5-4.5S14.5 8 14.5 8 12.1 12.5 8 12.5 1.5 8 1.5 8z"/><circle cx="8" cy="8" r="2"/>'),
+  eyeOff: svg('<path d="M1.5 8s2.4-4.5 6.5-4.5S14.5 8 14.5 8 12.1 12.5 8 12.5 1.5 8 1.5 8z"/><circle cx="8" cy="8" r="2"/><path d="M2.5 2.5l11 11"/>'),
   minus: svg('<path d="M3 8h10"/>'),
   target: svg('<circle cx="8" cy="8" r="5"/><circle cx="8" cy="8" r="1.6" fill="currentColor" stroke="none"/>'),
   collapse: svg('<path d="M4 6.5l4-3 4 3M4 12.5l4-3 4 3"/>'),

@@ -63,7 +63,13 @@ async function eachLimited<T>(items: T[], limit: number, fn: (item: T, i: number
 
 export class MusicLibrary {
   private folders: string[] = [];
+  /** What's listed: every song found, less the hidden ones. */
   private tracks: MusicTrackDto[] = [];
+  /** Every song found, hidden ones too. */
+  private all: MusicTrackDto[] = [];
+  /** Songs taken out of the library (duplicates, say): track id to its full path, for the people reading the file. */
+  private hidden = new Map<string, string>();
+  private readonly hiddenFile: string;
   private byId = new Map<string, MusicTrackDto>();
   private scanning: Promise<void> | null = null;
   private generation = 0;
@@ -76,8 +82,11 @@ export class MusicLibrary {
   private readonly cacheFile: string;
   private readonly onChange: (version: number) => void;
 
-  constructor(opts: { cacheFile: string; onChange?: (version: number) => void }) {
+  constructor(opts: { cacheFile: string; hiddenFile?: string; onChange?: (version: number) => void }) {
     this.cacheFile = opts.cacheFile;
+    // Beside the cache, named after it ("music-library.hidden.json"), so two libraries never share one.
+    this.hiddenFile = opts.hiddenFile ?? opts.cacheFile.replace(/\.json$/, "") + ".hidden.json";
+    this.hidden = this.readHidden();
     this.onChange = opts.onChange ?? (() => undefined);
   }
 
@@ -87,6 +96,7 @@ export class MusicLibrary {
     if (next.join("\n") === this.folders.join("\n") && (this.tracks.length || this.scanning)) return;
     this.folders = next;
     this.tracks = [];
+    this.all = [];
     this.byId.clear();
     this.missing = [];
     this.version++;
@@ -103,7 +113,7 @@ export class MusicLibrary {
   }
 
   list(): MusicLibraryDto {
-    return { folders: this.folders, folder: this.folders[0] ?? "", scanning: this.scanning !== null, error: null, missing: this.missing, version: this.version, tracks: this.tracks };
+    return { folders: this.folders, folder: this.folders[0] ?? "", scanning: this.scanning !== null, error: null, missing: this.missing, hidden: this.hidden.size, version: this.version, tracks: this.tracks };
   }
 
   /** list() as JSON, made once per version (a big library is megabytes). */
@@ -126,6 +136,58 @@ export class MusicLibrary {
     this.version++;
     this.onChange(this.version);
     return run;
+  }
+
+  /**
+   * Take songs out of the library (duplicates): they stay on disk, they just aren't listed, here or after a
+   * rescan, until showHidden(). Returns how many are hidden now.
+   */
+  hide(ids: string[]): number {
+    const byId = new Map(this.all.map((t) => [t.id, t]));
+    let changed = false;
+    for (const id of ids) {
+      const t = byId.get(id);
+      if (!t || this.hidden.has(id)) continue;
+      const root = this.folders[t.root] ?? "";
+      this.hidden.set(id, root ? path.join(root, ...t.path.split("/")) : t.path);
+      changed = true;
+    }
+    if (changed) this.hiddenChanged();
+    return this.hidden.size;
+  }
+
+  /** Every hidden song back in the library. */
+  showHidden(): void {
+    if (!this.hidden.size) return;
+    this.hidden.clear();
+    this.hiddenChanged();
+  }
+
+  private hiddenChanged(): void {
+    this.writeHidden();
+    this.publish(this.all);
+    this.onChange(this.version);
+  }
+
+  private readHidden(): Map<string, string> {
+    try {
+      const raw = JSON.parse(fs.readFileSync(this.hiddenFile, "utf8")) as { hidden?: unknown };
+      if (raw.hidden && typeof raw.hidden === "object") return new Map(Object.entries(raw.hidden as Record<string, unknown>).filter((e): e is [string, string] => typeof e[1] === "string"));
+    } catch {
+      /* none yet */
+    }
+    return new Map();
+  }
+
+  private writeHidden(): void {
+    try {
+      fs.mkdirSync(path.dirname(this.hiddenFile), { recursive: true });
+      const tmp = this.hiddenFile + ".tmp";
+      fs.writeFileSync(tmp, JSON.stringify({ version: 1, hidden: Object.fromEntries(this.hidden) }, null, 1));
+      fs.renameSync(tmp, this.hiddenFile);
+    } catch {
+      /* kept in memory for this run */
+    }
   }
 
   /** Wait for a scan in progress (tests). */
@@ -174,6 +236,7 @@ export class MusicLibrary {
     }
     if (changed.size) {
       // A new list (pages and caches tell by that). The tag cache catches up at the next scan: the files' times changed.
+      this.all = this.all.map((t) => changed.get(t.id) ?? t);
       this.tracks = this.tracks.map((t) => changed.get(t.id) ?? t);
       this.byId = new Map(this.tracks.map((t) => [t.id, t]));
       this.version++;
@@ -348,7 +411,8 @@ export class MusicLibrary {
   }
 
   private publish(found: (MusicTrackDto | undefined)[]): void {
-    this.tracks = found.filter((t): t is MusicTrackDto => t !== undefined);
+    this.all = found.filter((t): t is MusicTrackDto => t !== undefined);
+    this.tracks = this.hidden.size ? this.all.filter((t) => !this.hidden.has(t.id)) : this.all;
     this.byId = new Map(this.tracks.map((t) => [t.id, t]));
     this.lastPublish = Date.now();
     this.version++;

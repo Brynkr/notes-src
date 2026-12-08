@@ -791,6 +791,9 @@ export class LibraryView {
       if (this.searchTimer) clearTimeout(this.searchTimer);
       this.searchTimer = setTimeout(() => {
         this.query = this.search.value.trim().toLowerCase();
+        // An album, artist or folder page (or the queue) doesn't search: show the results instead.
+        if (this.query && this.detail) this.detail = null;
+        if (this.query && this.view === "queue") this.view = "songs";
         this.render();
       }, 60); // searching is quick now (search text made once, first rows only)
     });
@@ -835,6 +838,17 @@ export class LibraryView {
       }
     });
     player.onChange((kind) => kind === "state" && this.markPlaying());
+    // Typing anywhere in the library (not in a field) searches: the key goes into the search box.
+    this.el.addEventListener("keydown", (e) => {
+      if (e.key.length !== 1 || e.key === " " || e.ctrlKey || e.metaKey || e.altKey || e.isComposing || e.defaultPrevented) return;
+      const t = e.target as HTMLElement;
+      if (t === this.search || t.closest("input, select, textarea, [contenteditable]")) return;
+      // A fresh search, as type-to-find does (the next keys go straight into the box, which now has the focus).
+      e.preventDefault();
+      this.search.focus();
+      this.search.value = e.key;
+      this.search.dispatchEvent(new Event("input"));
+    });
     // Space plays or pauses, unless typing or on a button.
     this.el.addEventListener("keydown", (e) => {
       if (e.key !== " " || e.ctrlKey || e.metaKey || e.altKey) return;
@@ -1063,6 +1077,20 @@ export class LibraryView {
     );
     if (l.folders.length) parts.push(h("button", { class: "btn btn-small music-add-folder", title: "Add another folder to the library", onclick: () => void this.chooseFolder("add") }, "Add folder…"));
     if (l.folders.length) parts.push(h("button", { class: "btn btn-small", disabled: l.scanning, onclick: () => void api.musicRescan().then(() => this.refresh()) }, "Rescan"));
+    if (l.tracks.length) parts.push(h("button", { class: "btn btn-small music-dupes", disabled: l.scanning, title: "Find songs that are in the library more than once, and take the extra copies out", onclick: () => void this.cleanDuplicates() }, "Duplicates…"));
+    if (l.hidden) {
+      parts.push(
+        h(
+          "button",
+          {
+            class: "btn btn-small music-unhide",
+            title: "Songs taken out of the library (duplicates). Their files are still there.",
+            onclick: () => void api.musicUnhide().then(() => this.refresh(), (err: Error) => toast(err.message, "error")),
+          },
+          `Show ${l.hidden} hidden song${l.hidden === 1 ? "" : "s"}`,
+        ),
+      );
+    }
     this.status.replaceChildren(...parts);
   }
 
@@ -1232,6 +1260,11 @@ export class LibraryView {
   }
 
   /** The tag editor (loaded the first time it's used), and the library again afterwards. */
+  private async cleanDuplicates(): Promise<void> {
+    const { cleanDuplicates } = await import("./musicdupes.ts");
+    if (await cleanDuplicates(this.lib.tracks, this.lib.folders)) await this.refresh();
+  }
+
   private async editDetails(tracks: MusicTrackDto[], renameArtist?: string): Promise<void> {
     const { editSongs } = await import("./musicedit.ts");
     const result = await editSongs(tracks, renameArtist);

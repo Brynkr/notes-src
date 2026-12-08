@@ -636,6 +636,7 @@ describe("HTTP API: music", () => {
     const s = await start(undefined, { music: null });
     try {
       for (const u of ["/api/music", "/api/music/file?id=x", "/api/music/cover?id=x"]) assert.equal((await fetch(s.base + u)).status, 403, u);
+      for (const u of ["/api/music/hide", "/api/music/unhide"]) assert.equal((await fetch(s.base + u, { method: "POST", headers: { "Content-Type": "application/json", "X-Notes-App": "1" }, body: JSON.stringify({ ids: ["x"] }) })).status, 403, u);
       assert.equal((await fetch(`${s.base}/api/music/tags`, { method: "POST", headers: { "Content-Type": "application/json", "X-Notes-App": "1" }, body: "{}" })).status, 403);
     } finally {
       await s.close();
@@ -762,11 +763,26 @@ describe("HTTP API: music", () => {
       assert.match(edited.failed[0].error, /year/);
       assert.equal((await (await fetch(`${s.base}/api/music`)).json()).tracks[0].artist, "Renamed");
       assert.ok(fs.readFileSync(path.join(folder, "Lab", "beep.wav")).includes("Renamed"));
+      // Hiding a song (a duplicate): it leaves the library, the file stays; unhide brings it back.
+      const post = (u: string, body: unknown, headers: Record<string, string> = { "Content-Type": "application/json", "X-Notes-App": "1" }) => fetch(`${s.base}${u}`, { method: "POST", headers, body: JSON.stringify(body) });
+      assert.equal((await post("/api/music/hide", { ids: [id] }, { "Content-Type": "application/json" })).status, 403, "CSRF header required");
+      assert.equal((await post("/api/music/hide", { ids: [] })).status, 400);
+      assert.equal((await post("/api/music/hide", { ids: [3] })).status, 400);
+      const hid = await (await post("/api/music/hide", { ids: [id, "nope"] })).json();
+      assert.equal(hid.hidden, 1);
+      const after = await (await fetch(`${s.base}/api/music`)).json();
+      assert.equal(after.hidden, 1);
+      assert.equal(after.tracks.some((t: { id: string }) => t.id === id), false);
+      assert.equal((await fetch(`${s.base}/api/music/file?id=${id}`)).status, 404, "a hidden song isn't served");
+      assert.ok(fs.existsSync(path.join(folder, "Lab", "beep.wav")), "the file stays");
+      assert.equal((await (await post("/api/music/unhide", {})).json()).hidden, 0);
+      assert.equal((await (await fetch(`${s.base}/api/music`)).json()).tracks.some((t: { id: string }) => t.id === id), true);
     } finally {
       await s.close();
       fs.rmSync(s.dir, { recursive: true, force: true });
       fs.rmSync(folder, { recursive: true, force: true });
       fs.rmSync(folder + "-cache.json", { force: true });
+      fs.rmSync(folder + "-cache.hidden.json", { force: true });
     }
   });
 });

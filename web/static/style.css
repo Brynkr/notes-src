@@ -1375,12 +1375,30 @@ html[data-motion="off"] .np-play.np-loading::after { animation: none; border-rig
 .strong-playing .music-table:not(.music-queue) .music-track.playing .mt-num::before,
 .strong-playing .music-queue .music-track.current .mt-num::before { content: "▶"; font-size: 14px; }
 .strong-playing .music-track:is(.playing, .current):focus-visible { outline-color: var(--ink); outline-offset: 1px; }
+/* The playing row is always painted. With content-visibility: auto a row's contents may be skipped once it stops being
+   "relevant" (it had the focus, or text in it was selected): the filled background stayed but its text vanished when
+   another row was clicked. And its fill and text keep together whatever state the row is in (hover, focus, active). */
+.music-track:is(.playing, .current) { content-visibility: visible; }
+.strong-playing .music-table:not(.music-queue) .music-track.playing:is(:hover, :focus, :active),
+.strong-playing .music-queue .music-track.current:is(:hover, :focus, :active) { background: var(--accent); color: var(--on-accent); }
 /* Songs in a list have an "Edit details" button beside the other two. */
 .music-table:not(.music-queue) .music-track { grid-template-columns: 40px minmax(0, 2fr) 64px 28px 28px 28px; }
 .music-table.with-artist:not(.music-queue) .music-track { grid-template-columns: 40px minmax(0, 2fr) minmax(0, 1.2fr) 64px 28px 28px 28px; }
 .music-table.with-album.with-artist:not(.music-queue) .music-track { grid-template-columns: 40px minmax(0, 2fr) minmax(0, 1.2fr) minmax(0, 1.2fr) 64px 28px 28px 28px; }
 .music-queue .music-track { grid-template-columns: 40px minmax(0, 2fr) minmax(0, 1.2fr) 64px 28px 28px; }
 .music-edit-dialog { width: min(480px, 100%); }
+/* Music → Duplicates…: one group per song, a radio per copy (which to keep). */
+.music-dupes-dialog { width: min(720px, 100%); max-height: min(80vh, 900px); }
+.music-dupes-intro { margin-top: 8px; }
+.music-dupes-list { display: grid; gap: 10px; margin-top: 12px; }
+.music-dupe-group { padding: 8px 10px; border: 1px solid var(--divider); border-radius: var(--r-md); background: var(--panel); }
+.music-dupe-title { font-size: 13px; color: var(--muted); margin-bottom: 4px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.music-dupe-title strong { color: var(--ink); }
+.music-dupe-sub { font-size: 11.5px; color: var(--faint); margin: 2px 0; }
+.music-dupe-copy { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; align-items: center; gap: 8px; font-size: 12.5px; padding: 2px 0; cursor: pointer; }
+.music-dupe-path { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.music-dupe-tag { font-size: 11px; color: var(--faint); }
+.music-dupe-leave { grid-template-columns: auto 1fr; color: var(--muted); }
 .music-edit-grid { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 8px 12px; align-items: center; }
 .music-edit-grid .text-input { width: 100%; min-width: 0; }
 .music-edit-note { margin: 12px 0 0; color: var(--muted); font-size: 12px; }
@@ -1594,3 +1612,7 @@ html[data-scrollbars="thin"], html[data-scrollbars="thin"] * { scrollbar-width: 
 .tag-chip:hover { color: var(--ink); background: var(--panel-2); }
 .tag-chip[aria-pressed="true"] { color: var(--on-accent); background: var(--accent); border-color: var(--accent); }
 .tag-chip-more { border-style: dashed; }
+/* The eye at the start of the tag chips: hides #tags in the note text. */
+.tag-eye { display: inline-grid; place-items: center; padding: 1px 6px; }
+.tag-eye svg { width: 13px; height: 13px; }
+.tag-eye[aria-pressed="true"] { color: var(--ink); background: var(--panel-2); border-color: var(--divider); }

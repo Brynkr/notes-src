@@ -412,19 +412,28 @@ try {
       const s = document.querySelector(`.note-item[data-path="${src}"]`);
       const pane = document.querySelector(".pane .pane-body");
       const dt = new DataTransfer();
-      const fire = (el, type) => el.dispatchEvent(new DragEvent(type, { bubbles: true, cancelable: true, dataTransfer: dt }));
+      const fire = (el, type, at = {}) => el.dispatchEvent(new DragEvent(type, { bubbles: true, cancelable: true, dataTransfer: dt, ...at }));
+      const pr = pane.getBoundingClientRect();
+      const mid = { clientX: pr.left + pr.width / 2, clientY: pr.top + pr.height / 2 };
       fire(s, "dragstart");
-      fire(pane, "dragover");
+      fire(pane, "dragover", mid);
       const zone = document.querySelector(".pane-trash-zone");
       const shown = !zone.hidden;
-      const accepted = !fire(zone, "dragover");
+      const zr = zone.getBoundingClientRect();
+      const onZone = { clientX: zr.left + zr.width / 2, clientY: zr.top + zr.height / 2 };
+      // Crossing elements inside the pane: dragleave with no relatedTarget (as WebKitGTK and WebView2 send it),
+      // then a dragover. The square must not flicker away (it used to hide on every such dragleave).
+      fire(pane, "dragleave", mid);
+      fire(zone, "dragover", onZone);
+      const steady = !zone.hidden && zone.classList.contains("over") && !document.querySelector(".pane.drop-target");
+      const accepted = !fire(zone, "dragover", onZone);
       // The browser refuses the drop (the "no" cursor) unless dropEffect is allowed by effectAllowed.
       const allowed = dt.effectAllowed === "all" || dt.effectAllowed.toLowerCase().includes(dt.dropEffect);
-      fire(zone, "drop");
+      fire(zone, "drop", onZone);
       fire(s, "dragend");
-      return { shown, accepted, allowed };
+      return { shown, steady, accepted, allowed };
     }, weekly);
-    assert.deepEqual(r, { shown: true, accepted: true, allowed: true }, "trash square shows and accepts the drop");
+    assert.deepEqual(r, { shown: true, steady: true, accepted: true, allowed: true }, "trash square shows, stays steady, and accepts the drop");
     await waitFor(() => !fs.existsSync(path.join(notesDir, weekly)), "note moved out of the notes folder");
     assert.equal(await page.$(".pane-trash-zone:not([hidden])"), null, "trash square hidden after the drop");
     await shot("26b-dropped-in-trash");

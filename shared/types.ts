@@ -323,6 +323,8 @@ export interface MusicLibraryDto {
   error: string | null;
   /** Folders in `folders` that aren't on this computer now (moved, renamed, a drive unplugged): no songs from them until they're back. */
   missing: string[];
+  /** Songs taken out of the library (POST /api/music/hide), still on disk; POST /api/music/unhide brings them back. Absent from older servers. */
+  hidden?: number;
   tracks: MusicTrackDto[];
 }
 

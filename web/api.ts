@@ -79,6 +79,10 @@ export const api = {
   closeTerminal: (id: string) => call<{ ok: true }>("DELETE", `/api/terminal?id=${q(id)}`),
   music: () => call<MusicLibraryDto>("GET", "/api/music"),
   musicRescan: () => call<MusicLibraryDto>("POST", "/api/music/rescan"),
+  /** Take songs out of the library (they stay on disk); see POST /api/music/hide. */
+  musicHide: (ids: string[]) => call<{ hidden: number; version: number }>("POST", "/api/music/hide", { ids }),
+  /** Every hidden song back in the library. */
+  musicUnhide: () => call<{ hidden: number; version: number }>("POST", "/api/music/unhide"),
   musicTags: (edits: { id: string; tags: MusicTagEdit }[]) => call<MusicTagResultDto>("POST", "/api/music/tags", { edits }),
   podcasts: () => call<PodcastLibraryDto>("GET", "/api/podcasts"),
   podcastFeed: (url: string) => call<PodcastFeedDto>("GET", `/api/podcasts/feed?url=${q(url)}`),

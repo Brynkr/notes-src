@@ -204,10 +204,24 @@ class Pane {
     );
     // Capture phase, so the editor never sees our drops (it would insert them as text).
     this.el.addEventListener("dragover", (e) => this.onDragOver(e), true);
+    // "dragleave" fires every time the pointer crosses from one element to another inside the pane, and its
+    // relatedTarget is often null (WebKitGTK, WebView2), so it can't say whether the pointer left the pane.
+    // Hiding at once made the trash square and the pane's outline flicker on and off, and the square
+    // vanish from under the pointer. Instead: hide a moment later, unless a dragover says the pointer is
+    // still here (one follows straight away when it is).
     this.el.addEventListener("dragleave", (e) => {
-      if (!this.el.contains(e.relatedTarget as Node | null)) this.hideDropUi();
+      if (this.el.contains(e.relatedTarget as Node | null)) return;
+      this.hideDropUiSoon();
     });
     this.el.addEventListener("drop", (e) => this.onDrop(e), true);
+    // A drag that ends anywhere (dropped elsewhere, or Esc) takes the drop UI away.
+    document.addEventListener("dragend", () => this.hideDropUi());
+  }
+
+  private dropHideTimer: ReturnType<typeof setTimeout> | null = null;
+  private hideDropUiSoon(): void {
+    if (this.dropHideTimer) clearTimeout(this.dropHideTimer);
+    this.dropHideTimer = setTimeout(() => this.hideDropUi(), 120);
   }
 
   private onDragOver(e: DragEvent): void {
@@ -215,11 +229,13 @@ class Pane {
     if (!kind || kind === "folder" || (kind === "pane" && draggingPane === this.id)) return;
     e.preventDefault();
     e.stopPropagation();
+    if (this.dropHideTimer) clearTimeout(this.dropHideTimer);
+    this.dropHideTimer = null;
     if (kind === "note") {
       // Notes can also be dropped on the red trash square to move them to the Trash.
       this.trashZone.hidden = false;
       const over = this.overTrash(e);
-      this.trashZone.classList.toggle("over", over);
+      if (over !== this.trashZone.classList.contains("over")) this.trashZone.classList.toggle("over", over);
       // Must match the drag's effectAllowed ("copy", see dnd.ts), or the browser refuses the drop.
       if (e.dataTransfer) e.dataTransfer.dropEffect = "copy";
       this.el.classList.toggle("drop-target", !over);
@@ -229,11 +245,21 @@ class Pane {
     this.el.classList.add("drop-target");
   }
 
+  /**
+   * Whether the pointer is over the trash square, by position rather than by which element is under it:
+   * the target flips between the square, the editor's lines and the pane head as it moves. A few pixels
+   * of slack round the square, so it's easy to hit and doesn't flicker at its edge.
+   */
   private overTrash(e: DragEvent): boolean {
-    return !this.trashZone.hidden && this.trashZone.contains(e.target as Node | null);
+    if (this.trashZone.hidden) return false;
+    const r = this.trashZone.getBoundingClientRect();
+    const slack = 8;
+    return e.clientX >= r.left - slack && e.clientX <= r.right + slack && e.clientY >= r.top - slack && e.clientY <= r.bottom + slack;
   }
 
   private hideDropUi(): void {
+    if (this.dropHideTimer) clearTimeout(this.dropHideTimer);
+    this.dropHideTimer = null;
     this.el.classList.remove("drop-target");
     this.trashZone.hidden = true;
     this.trashZone.classList.remove("over");

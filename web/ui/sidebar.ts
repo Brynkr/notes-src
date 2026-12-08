@@ -26,6 +26,8 @@ export interface SidebarDeps {
   setMode: (mode: Mode) => void;
   /** Save the current mode's pins and order (paths inside the mode folder). */
   saveOrder: (o: NoteOrder) => void;
+  /** Obsidian extras: hide (or show again) the #tags in the note text. */
+  setTagsHidden: (hidden: boolean) => void;
 }
 
 export class Sidebar {
@@ -41,6 +43,7 @@ export class Sidebar {
   /** Obsidian extras: the mode's tags, as chips that search for them. */
   private readonly tagsEl: HTMLElement;
   private tagChips = false;
+  private tagsHidden = false;
   private allTags = false;
   private ide = false;
   /** What the "new" box makes, and where (a full folder path ending in "/"). */
@@ -261,8 +264,9 @@ export class Sidebar {
   }
 
   /** Obsidian extras: tag chips under the search box on or off. */
-  setTagChips(on: boolean): void {
+  setTagChips(on: boolean, hidden = this.tagsHidden): void {
     this.tagChips = on;
+    this.tagsHidden = hidden;
     this.renderTags();
   }
 
@@ -291,7 +295,18 @@ export class Sidebar {
     this.tagsEl.hidden = tags.length === 0;
     const current = /^tag:(\S+)$/i.exec(this.searchInput.value.trim())?.[1]?.toLowerCase() ?? null;
     const shown = this.allTags ? tags : tags.slice(0, Sidebar.FEW_TAGS);
+    const hidden = this.tagsHidden;
+    const what = hidden ? "Show #tags in notes" : "Hide #tags in notes";
     this.tagsEl.replaceChildren(
+      h("button", {
+        type: "button",
+        class: "tag-chip tag-eye",
+        "aria-pressed": String(hidden),
+        title: hidden ? "#tags are hidden in notes (except on the line you're editing). Click to show them." : "Hide #tags in notes",
+        "aria-label": what,
+        html: hidden ? icons.eyeOff : icons.eye,
+        onclick: () => this.deps.setTagsHidden(!hidden),
+      }),
       ...shown.map((t) =>
         h(
           "button",
