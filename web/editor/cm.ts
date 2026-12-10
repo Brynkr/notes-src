@@ -22,6 +22,7 @@ import { fenceLanguage, loadLanguageForPath } from "./lazylang.ts";
 import { jamaAtCursor, jamaLinks, openJama } from "./jama.ts";
 import { noteImages } from "./images.ts";
 import { taskCheckboxes } from "./tasks.ts";
+import { markdownTables } from "./tables.ts";
 import { underscoreRules } from "./rules.ts";
 import { linkAtCursor, setHeadingCompleter, wikiLinks, type LinkHost } from "./wikilinks.ts";
 
@@ -323,6 +324,7 @@ export function createEditor(opts: {
         placeholder("Start writing…"),
         wikiLinks(opts.links),
         taskCheckboxes(),
+        markdownTables(),
         obsSlot.of([]),
       ];
 

@@ -254,6 +254,58 @@ try {
     await shot("15-checkboxes");
   });
 
+  await step("tables: monospaced and lined up; Tab, Enter and the palette edit them", async () => {
+    await combo(["Control"], "KeyP");
+    await page.type(".switcher-input", "Table practice");
+    await page.waitForSelector(".switcher-row.create");
+    await page.keyboard.press("Enter");
+    await waitFor(async () => (await activeTitle()) === "Table practice", "created note");
+    await page.keyboard.type("| Name | Qty |\n|---|---|");
+    await page.waitForSelector(".pane.active .cm-line.cm-table-head");
+    // The editing code loads once a table shows (until then Tab and Enter act as usual).
+    await waitFor(() => page.evaluate(() => performance.getEntriesByType("resource").some((r) => /\/chunks\/tableedit-/.test(r.name))), "table editing loaded");
+    await sleep(100);
+    await page.keyboard.press("Enter"); // a new row, lined up
+    await page.keyboard.type("Apple");
+    await page.keyboard.press("Tab");
+    await page.keyboard.type("3");
+    await page.keyboard.press("Tab"); // past the last cell: another row
+    await page.keyboard.type("Kiwi");
+    await page.keyboard.press("Enter");
+    await page.keyboard.press("Enter"); // on an empty last row: out of the table
+    await page.keyboard.type("after");
+    const table = "| Name  | Qty |\n| ----- | --- |\n| Apple | 3   |\n| Kiwi  |     |\n\nafter";
+    const file = await waitFor(() => files().find((f) => f.endsWith("-table-practice.md") && read(f).includes(table)), "table saved, lined up");
+    const font = await page.$eval(".pane.active .cm-line.cm-table", (e) => getComputedStyle(e).fontFamily);
+    const body = await page.$eval(".pane.active .cm-line:not(.cm-table)", (e) => getComputedStyle(e).fontFamily);
+    assert.notEqual(font, body, "table lines are monospaced");
+    // Shift+Tab goes back a cell.
+    await page.keyboard.press("ArrowUp");
+    await page.keyboard.press("ArrowUp");
+    await page.keyboard.press("Home");
+    await combo(["Shift"], "Tab");
+    await page.keyboard.type("!");
+    await waitFor(() => read(file).includes("| Apple | 3!   |"), "Shift+Tab to the cell before");
+    // The palette: Insert table at the end, then Format table after a messy edit.
+    await combo(["Control"], "End");
+    await page.keyboard.type("\n");
+    await combo(["Control", "Shift"], "KeyP");
+    await page.waitForSelector('.switcher-backdrop[data-kind="commands"]:not([hidden])');
+    await page.type(".switcher-backdrop[data-kind]:not([hidden]) .switcher-input", "insert table");
+    await waitFor(async () => (await page.$eval(".switcher-backdrop[data-kind]:not([hidden]) .switcher-row.cursor .switcher-title", (e) => e.textContent)).startsWith("Insert table"), "Insert table first");
+    await page.keyboard.press("Enter");
+    await page.keyboard.type("Fruit");
+    await waitFor(() => read(file).includes("after\n\n| Fruit | Column 2 | Column 3 |\n"), "inserted with Column 1 selected");
+    await combo(["Control", "Shift"], "KeyP");
+    await page.waitForSelector('.switcher-backdrop[data-kind="commands"]:not([hidden])');
+    await page.type(".switcher-backdrop[data-kind]:not([hidden]) .switcher-input", "format table");
+    await waitFor(async () => (await page.$eval(".switcher-backdrop[data-kind]:not([hidden]) .switcher-row.cursor .switcher-title", (e) => e.textContent)).startsWith("Format table"), "Format table first");
+    await page.keyboard.press("Enter");
+    await waitFor(() => read(file).includes("| Fruit | Column 2 | Column 3 |\n| ----- | -------- |"), "lined up again");
+    await shot("15b-tables");
+    await page.keyboard.press("Escape");
+  });
+
   await step("history shows earlier versions and restores one (undoable)", async () => {
     await combo(["Control"], "KeyP");
     await page.type(".switcher-input", "Weekly review");

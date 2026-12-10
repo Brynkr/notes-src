@@ -30,6 +30,7 @@ import { findNext, findPrevious, gotoLine, openSearchPanel, selectNextOccurrence
 import { EditorSelection, type SelectionRange } from "@codemirror/state";
 import type { Command, EditorView } from "@codemirror/view";
 import type { KeyCommand } from "../keys/keys.ts";
+import { loadTableEdit, noteTables } from "./tables.ts";
 
 /** Ctrl+Shift+L: each selected line gets its own cursor at its end. */
 export const splitSelectionByLine: Command = (view) => {
@@ -180,6 +181,18 @@ function toggleWrap(mark: string): Command {
   };
 }
 
+/** A table command from ./tableedit.ts (loaded on first use); notes only. */
+function tableCommand(name: "insertTable" | "formatTableAt"): Command {
+  return (view) => {
+    if (!view.state.facet(noteTables)) return false;
+    void loadTableEdit().then(
+      (m) => view.dom.isConnected && m[name](view),
+      () => undefined,
+    );
+    return true;
+  };
+}
+
 const ed = (id: string, label: string, group: string, keys: string[], run: Command, extra: Partial<KeyCommand> = {}): KeyCommand => ({
   id: `editor.${id}`,
   label,
@@ -231,6 +244,8 @@ export const editorCommands: KeyCommand[] = [
   ed("bold", "Bold (Markdown)", "Text", ["Mod-b"], toggleWrap("**")),
   ed("italic", "Italic (Markdown)", "Text", ["Mod-i"], toggleWrap("*")),
   ed("inlineCode", "Inline code (Markdown)", "Text", ["Mod-Shift-`"], toggleWrap("`")),
+  ed("insertTable", "Insert table (Markdown)", "Text", [], tableCommand("insertTable")),
+  ed("formatTable", "Format table (line up the columns)", "Text", [], tableCommand("formatTableAt")),
   ed("undo", "Undo", "Text", ["Mod-z"], undo),
   ed("redo", "Redo", "Text", ["Mod-y", "Mod-Shift-z"], redo, { mac: ["Meta-Shift-z", "Meta-y"] }),
 
