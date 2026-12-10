@@ -704,6 +704,58 @@ try {
     assert.equal((await putFolders([MUSIC]))[0], 200);
     await waitFor(async () => (await page.$$eval(".music-folder-chip", (els) => els.length)) === 0, "back to one folder again");
 
+    // Play next: an album's songs go straight after the current one, ahead of the rest of the queue;
+    // the latest "Play next" plays first. An empty queue just plays them; shuffle leaves them in place.
+    const pause = () => page.$eval(".np-bottom .np-play", (e) => e.title === "Pause" && e.click());
+    const queueNow = async () => {
+      await page.click('.music-tabs [data-view="albums"]');
+      await page.click('.music-tabs [data-view="queue"]');
+      if (await page.$(".music-empty")) return { titles: [], cur: -1 };
+      await page.waitForSelector(".music-queue .music-track");
+      const rows = await page.$$eval(".music-queue .music-track", (els) => els.map((e) => [e.querySelector(".mt-title").textContent, e.classList.contains("current")]));
+      return { titles: rows.map((r) => r[0]), cur: rows.findIndex((r) => r[1]) };
+    };
+    const playNext = async (album) => {
+      await page.click('.music-tabs [data-view="queue"]');
+      await page.click('.music-tabs [data-view="albums"]');
+      await page.click(`.music-card[data-album*="${album}"]`);
+      await page.waitForSelector(".music-detail-head .music-play-next");
+      await page.click(".music-play-next");
+    };
+    await pause();
+    await page.click('.music-tabs [data-view="queue"]');
+    while (await page.$(".music-queue .music-track")) await page.$eval(".music-queue .music-track .mt-action", (e) => e.click());
+    await page.waitForSelector(".music-empty");
+    await playNext("tests");
+    await waitFor(() => page.$eval(".np-bottom .np-play", (e) => e.title === "Pause"), "Play next on an empty queue plays the album");
+    await pause();
+    let q = await queueNow();
+    assert.deepEqual([...q.titles].sort(), ["Beep", "Boop"], "the album is the queue");
+    const after = (q, ...titles) => [...q.titles.slice(0, q.cur + 1), ...titles, ...q.titles.slice(q.cur + 1)];
+    const q0 = q;
+    await playNext("night");
+    await playNext("tests");
+    q = await queueNow();
+    assert.deepEqual(q, { titles: after(q0, "Beep", "Boop", "Hoot"), cur: q0.cur }, "the latest Play next first, then the earlier one, then the rest");
+    assert.equal(await page.$eval(".np-bottom .np-play", (e) => e.title), "Play", "Play next doesn't start a paused player");
+    await page.click('.music-tabs [data-view="albums"]');
+    await page.click('.music-card[data-album*="tests"]');
+    await page.waitForSelector(".music-detail-head .music-play-next");
+    const [pn, aq] = await Promise.all([".music-play-next", ".music-add-queue"].map((s) => page.$eval(s, (e) => ({ ...e.getBoundingClientRect().toJSON(), bg: getComputedStyle(e).backgroundColor }))));
+    assert.ok(Math.abs(pn.top - aq.top) < 2 && aq.left > pn.right && aq.left - pn.right < 20, "Play next sits just before Add to queue");
+    assert.equal(pn.bg, aq.bg, "and looks like it");
+    await shot("43a-music-play-next");
+    // With shuffle on: still straight after the current song, and still there once shuffle is off.
+    await page.click(".np-bottom .np-shuffle");
+    q = await queueNow();
+    await playNext("night");
+    const q1 = await queueNow();
+    assert.deepEqual(q1.titles, after(q, "Hoot"), "shuffled: Play next goes after the current song");
+    await page.click(".np-bottom .np-shuffle");
+    q = await queueNow();
+    assert.equal(q.titles[q.cur + 1], "Hoot", "unshuffled again: still next");
+    await page.click('.music-tabs [data-view="albums"]');
+
     // Picking a note in the sidebar closes the library and shows the note.
     const tasks = "Home/20261128-100000-tasks.md";
     await page.click(`.note-item[data-path="${tasks}"]`);

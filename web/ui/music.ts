@@ -259,13 +259,20 @@ export class Player {
     this.load(this.current!, true);
   }
 
-  /** Put tracks after the current one ("play next"), or at the end. */
+  /**
+   * Put tracks at the end of the queue, or ("play next") straight after the current song, ahead of
+   * everything else queued, in the order given (so the latest "play next" plays first). Shuffle
+   * leaves them in place, and its unshuffled order gets them after the current song too.
+   */
   enqueue(ids: string[], next = false): void {
     if (!ids.length) return;
     if (this.index < 0 || !this.queue.length) return this.playList(ids, 0, false);
-    const at = next ? this.index + 1 : this.queue.length;
-    this.queue.splice(at, 0, ...ids);
-    this.unshuffled?.push(...ids);
+    const cur = this.queue[this.index];
+    this.queue.splice(next ? this.index + 1 : this.queue.length, 0, ...ids);
+    if (this.unshuffled) {
+      const j = next ? this.unshuffled.indexOf(cur) : -1;
+      this.unshuffled.splice(j >= 0 ? j + 1 : this.unshuffled.length, 0, ...ids);
+    }
     toast(ids.length === 1 ? `${next ? "Plays next" : "Added to the queue"}: ${this.byId.get(ids[0])?.title ?? ""}` : `${ids.length} songs ${next ? "play next" : "added to the queue"}.`, "info", [], 1800);
     this.changed();
   }
@@ -309,7 +316,7 @@ export class Player {
 
   /** Play from where it stopped; after the end of the queue, from its top (unless that's turned off). */
   resume(): void {
-    // Songs added after it ended: carry on into them instead.
+    if (this.finished && this.index < this.queue.length - 1) return this.jump(this.index + 1); // songs added after it ended: carry on into them
     if (this.finished && this.restartQueue && this.index === this.queue.length - 1) return this.jump(0);
     this.finished = false;
     this.hidden = false;
@@ -1309,7 +1316,8 @@ export class LibraryView {
           { class: "music-detail-actions" },
           h("button", { class: "btn btn-primary music-play-all", onclick: () => this.player.playList(list.map((t) => t.id), 0, false) }, "Play"),
           h("button", { class: "btn", onclick: () => this.player.playList(list.map((t) => t.id), Math.floor(Math.random() * list.length), true) }, "Shuffle"),
-          h("button", { class: "btn", onclick: () => this.player.enqueue(list.map((t) => t.id)) }, "Add to queue"),
+          h("button", { class: "btn music-play-next", title: "Play these straight after the current song", onclick: () => this.player.enqueue(list.map((t) => t.id), true) }, "Play next"),
+          h("button", { class: "btn music-add-queue", onclick: () => this.player.enqueue(list.map((t) => t.id)) }, "Add to queue"),
           artist !== undefined
             ? h("button", { class: "btn music-edit-all", onclick: () => void this.editDetails(list, artist) }, "Rename artist…")
             : h("button", { class: "btn music-edit-all", onclick: () => void this.editDetails(list) }, "Edit details…"),
