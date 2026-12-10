@@ -398,6 +398,11 @@ export class AppearancePanel {
             ]
           : []),
       ),
+      this.section(
+        "Image viewer",
+        this.switchRow("Image viewer (add-on)", a.imageViewer, (v) => this.store.set({ imageViewer: v }), "ap-image-viewer"),
+        h("p", { class: "ap-hint" }, "Click a picture in a note to see it over the whole window. Hold the left button to zoom in, and move the mouse to look around; let go to zoom back out. Arrow keys or the wheel show the note's other pictures. Esc closes."),
+      ),
       musicAvailable || podcastsAvailable
         ? this.section(
             musicAvailable && podcastsAvailable ? "Music and podcasts" : musicAvailable ? "Music player" : "Podcasts",

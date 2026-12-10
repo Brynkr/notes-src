@@ -379,6 +379,114 @@ try {
     await page.waitForSelector(".pane.active .cm-image img");
   });
 
+  await step("image viewer add-on: off, a click does nothing and no code is loaded; on, a click opens the picture over the window", async () => {
+    await openTasks();
+    const viewerLoaded = () => page.evaluate(() => performance.getEntriesByType("resource").some((r) => r.name.includes("chunks/imageviewer-")));
+    assert.equal(await page.evaluate(() => JSON.parse(localStorage.getItem("notes-app:appearance:v1") ?? "{}").imageViewer ?? false), false, "off by default");
+    await page.click(".pane.active .cm-image img");
+    await sleep(300);
+    assert.equal(await page.$(".image-viewer"), null, "off: nothing opens");
+    assert.equal(await viewerLoaded(), false, "off: its code isn't fetched");
+    // A second, small picture, to step to.
+    await page.click(".pane.active .cm-content");
+    await page.keyboard.down("Control");
+    await page.keyboard.press("End");
+    await page.keyboard.up("Control");
+    await page.evaluate(async () => {
+      const c = document.createElement("canvas");
+      c.width = 600;
+      c.height = 300;
+      const g = c.getContext("2d");
+      g.fillStyle = "#7a3a5a";
+      g.fillRect(0, 0, 600, 300);
+      const blob = await new Promise((r) => c.toBlob(r, "image/png"));
+      const dt = new DataTransfer();
+      dt.items.add(new File([blob], "small.png", { type: "image/png" }));
+      document.querySelector(".pane.active .cm-content").dispatchEvent(new ClipboardEvent("paste", { clipboardData: dt, bubbles: true, cancelable: true }));
+    });
+    await waitFor(async () => (await page.$$(".pane.active .cm-image img")).length === 2, "two pictures in the note");
+    await waitFor(() => page.$$eval(".pane.active .cm-image img", (els) => els.every((e) => e.complete && e.naturalWidth > 0)), "both shown");
+    await waitFor(() => (read(TASKS).match(/!\[\]\(images\//g) ?? []).length === 2, "both saved in the note");
+    const before = read(TASKS);
+    // On, in Appearance.
+    await page.click(".appearance-btn");
+    await page.waitForSelector(".ap-image-viewer");
+    assert.equal(await page.$eval(".ap-image-viewer", (e) => e.checked), false);
+    await page.click(".ap-image-viewer");
+    await page.keyboard.press("Escape");
+    await waitFor(() => page.$eval("html", (e) => e.dataset.imageViewer === "on"), "switched on");
+    await waitFor(viewerLoaded, "its code is fetched once the app is idle");
+    // Click the first picture (1600 × 800): it fills the 1280 × 800 window, fitted.
+    const box = () => page.$eval(".iv-img", (e) => e.getBoundingClientRect().toJSON());
+    await (await page.$$(".pane.active .cm-image img"))[0].click();
+    await page.waitForSelector(".image-viewer:not([hidden])");
+    const whole = await page.$eval(".image-viewer", (e) => e.getBoundingClientRect().toJSON());
+    assert.deepEqual([whole.left, whole.top, whole.width, whole.height], [0, 0, 1280, 800], "over the whole window");
+    await waitFor(async () => Math.round((await box()).width) === 1280, "fitted to the window");
+    let b = await box();
+    assert.deepEqual([b.left, b.top, b.height].map(Math.round), [0, 80, 640], "centred");
+    assert.equal(await page.$eval(".iv-count", (e) => e.textContent), "1 / 2");
+    assert.equal(await page.$eval(".image-viewer", (e) => e === document.activeElement), true, "the viewer has the keyboard");
+    await shot("37b-image-viewer");
+    // Hold the left button: zoomed in (2× the fitted size here), the spot under the pointer staying put.
+    await page.mouse.move(640, 400);
+    await page.mouse.down();
+    await waitFor(async () => Math.round((await box()).width) === 2560, "zoomed while held");
+    b = await box();
+    assert.deepEqual([b.left, b.top].map(Math.round), [-640, -240], "zoomed about the pointer");
+    assert.equal(await page.$eval(".iv-close", (e) => getComputedStyle(e).visibility), "hidden", "buttons out of the way while zoomed");
+    // Moving the pointer travels across the picture.
+    await page.mouse.move(320, 200, { steps: 4 });
+    await waitFor(async () => Math.round((await box()).left) === -320, "moved with the pointer");
+    assert.equal(Math.round((await box()).top), -40);
+    await page.mouse.move(0, 80, { steps: 4 });
+    await waitFor(async () => Math.round((await box()).left) === 0 && Math.round((await box()).top) === 0, "the corner of the fitted picture shows the corner of the zoomed one");
+    await shot("37c-image-viewer-zoomed");
+    // Letting go: back to the fitted view.
+    await page.mouse.up();
+    await waitFor(async () => Math.round((await box()).width) === 1280 && Math.round((await box()).top) === 80, "fitted again on release");
+    // The wheel and the arrow keys step through the note's pictures; a small one keeps its size.
+    await page.mouse.move(640, 400);
+    await page.mouse.wheel({ deltaY: 120 });
+    await waitFor(() => page.$eval(".iv-count", (e) => e.textContent === "2 / 2"), "wheel: next picture");
+    await waitFor(async () => Math.round((await box()).width) === 600, "shown at its own size");
+    b = await box();
+    assert.deepEqual([b.left, b.top].map(Math.round), [340, 250], "centred");
+    assert.equal(await page.$eval(".iv-next", (e) => e.disabled), true, "no further");
+    await page.keyboard.press("ArrowLeft");
+    await waitFor(() => page.$eval(".iv-count", (e) => e.textContent === "1 / 2"), "arrow key: back");
+    await waitFor(async () => Math.round((await box()).width) === 1280, "the first picture again");
+    await page.click(".iv-next");
+    await waitFor(() => page.$eval(".iv-count", (e) => e.textContent === "2 / 2"), "button: next picture");
+    // Keys don't reach the note or the app behind.
+    await page.keyboard.type("zz");
+    await combo(["Control"], "KeyP");
+    await sleep(200);
+    assert.equal(await page.$eval(".switcher-backdrop", (e) => e.hidden), true, "no app shortcuts behind the viewer");
+    // Esc: back to the note, as it was.
+    await page.keyboard.press("Escape");
+    await waitFor(() => page.$eval(".image-viewer", (e) => e.hidden), "closed by Esc");
+    assert.equal(await page.evaluate(() => !!document.activeElement?.closest(".pane.active .cm-editor")), true, "the keyboard is back in the note");
+    await sleep(300);
+    assert.equal(await page.$eval(".pane.active .cm-content", (e) => e.textContent.includes("zz")), false, "nothing typed into the note");
+    assert.equal(read(TASKS), before, "note untouched");
+    // Opens on the picture that was clicked; the close button closes too.
+    await (await page.$$(".pane.active .cm-image img"))[1].click();
+    await page.waitForSelector(".image-viewer:not([hidden])");
+    assert.equal(await page.$eval(".iv-count", (e) => e.textContent), "2 / 2", "opens on the one clicked");
+    await page.click(".iv-close");
+    await waitFor(() => page.$eval(".image-viewer", (e) => e.hidden), "closed by its button");
+    // Off again: gone from the page, and a click does nothing.
+    await page.click(".appearance-btn");
+    await page.waitForSelector(".ap-image-viewer");
+    await page.click(".ap-image-viewer");
+    await page.keyboard.press("Escape");
+    await waitFor(async () => !(await page.$(".image-viewer")), "removed when switched off");
+    await page.click(".pane.active .cm-image img");
+    await sleep(300);
+    assert.equal(await page.$(".image-viewer"), null, "off: nothing opens");
+  });
+
   await step("Appearance → Smooth scrolling off: a wheel step scrolls at once", async () => {
     await page.click(`.note-item[data-path="${LONG}"]`);
     await waitFor(async () => (await page.$eval(".pane.active .pane-title", (e) => e.textContent)) === "Long", "long note open");

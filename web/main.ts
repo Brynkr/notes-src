@@ -16,6 +16,7 @@ import { NavHistory } from "./state/navhistory.ts";
 import { h, icons, isMac, toast } from "./ui/dom.ts";
 import { PaneGrid } from "./ui/panes.ts";
 import { editorForTarget, refreshGitMarks, setObsidianHost, type EditorPrefs } from "./editor/cm.ts";
+import { imagesAround } from "./editor/images.ts";
 import type { ObsidianEditorOpts } from "./editor/obsidian.ts";
 import type { ObsidianApp } from "./obsidianapp.ts";
 import { fillTemplate, findHeading, localDate } from "../shared/markdown.ts";
@@ -958,6 +959,44 @@ function applyPodcasts(): void {
   }
 }
 musicSlots.statusbar.after(podcastBtn, podcastSlots.statusbar);
+
+// --- image viewer (an add-on, switched on in Appearance; off = no listener and none of its code) ---
+let imageViewer: import("./ui/imageviewer.ts").ImageViewer | null = null;
+let imageViewerLoading: Promise<import("./ui/imageviewer.ts").ImageViewer> | null = null;
+function loadImageViewer(): Promise<import("./ui/imageviewer.ts").ImageViewer> {
+  imageViewerLoading ??= import("./ui/imageviewer.ts").then((m) => (imageViewer = new m.ImageViewer(() => grid.focusActive())));
+  imageViewerLoading.catch(() => (imageViewerLoading = null)); // offline before it was ever loaded: try again later
+  return imageViewerLoading;
+}
+/** A plain left click on a picture in a note opens it in the viewer. */
+function imageClicked(e: MouseEvent): void {
+  if (e.button !== 0 || e.ctrlKey || e.metaKey || e.shiftKey || e.altKey) return;
+  const img = e.target;
+  if (!(img instanceof HTMLImageElement) || !img.closest(".cm-image")) return;
+  loadImageViewer().then(
+    (v) => {
+      if (appearance.value.imageViewer && img.isConnected) v.openFromImage(img, imagesAround(img));
+    },
+    () => toast("The image viewer couldn't be loaded. Check the connection and try again.", "warn"),
+  );
+}
+/** The add-on was switched on or off. */
+function applyImageViewer(): void {
+  if (appearance.value.imageViewer) {
+    grid.el.addEventListener("click", imageClicked);
+    // Fetched once the app is idle, so the first click opens at once (and it works offline later).
+    const warm = (): void => {
+      if (appearance.value.imageViewer) loadImageViewer().catch(() => undefined);
+    };
+    if ("requestIdleCallback" in window) requestIdleCallback(warm, { timeout: 3000 });
+    else setTimeout(warm, 500);
+  } else {
+    grid.el.removeEventListener("click", imageClicked);
+    imageViewer?.dispose();
+    imageViewer = null;
+    imageViewerLoading = null;
+  }
+}
 /**
  * The player the music keys (F8, F9, F7, volume) work: the one that played last,
  * else whichever add-on is on.
@@ -1105,6 +1144,7 @@ appearance.onChange((a, changed) => {
   if (changed.includes("music")) applyMusic();
   else if (musicAddon && changed.some((k) => k.startsWith("music"))) musicAddon.applyPrefs(a);
   if (changed.includes("podcasts")) applyPodcasts();
+  if (changed.includes("imageViewer")) applyImageViewer();
   else if (podcastAddon && changed.some((k) => k.startsWith("podcast"))) podcastAddon.applyPrefs(a);
   const obsidian = changed.some((k) => k === "obsidian" || k.startsWith("obs"));
   if (obsidian || changed.some((k) => k === "lineNumbers" || k === "activeLine" || k === "spellcheck" || k === "closeBrackets" || k === "underscoreRules" || k === "minimap" || k === "performance")) {
@@ -1118,6 +1158,7 @@ appearance.onChange((a, changed) => {
   requestAnimationFrame(() => grid.remeasure());
 });
 applyObsidian();
+applyImageViewer();
 const main = h("main", { class: "main" }, topbar.el, banner.el, grid.el, terminalHost, musicSlots.bottom, podcastSlots.bottom, statusbar.el);
 sidebar.el.querySelector(".sidebar-foot")?.before(musicSlots.sidebar, podcastSlots.sidebar);
 const root = h("div", { class: "app" }, sidebar.el, resizer, scrim, main, switcher.el);
@@ -1191,6 +1232,14 @@ resizer.addEventListener("pointerdown", (e) => {
 window.addEventListener(
   "keydown",
   (e) => {
+    if (imageViewer?.isOpen) {
+      // The viewer is over everything: keys go to it and nowhere else (reload and the dev tools still work).
+      imageViewer.key(e);
+      const browsers = /^F(5|11|12)$/.test(e.key) || ((e.ctrlKey || e.metaKey) && /^[ri]$/i.test(e.key));
+      if (!browsers) e.preventDefault();
+      e.stopImmediatePropagation();
+      return;
+    }
     if (e.key === "Escape" && topbar.panel.isOpen) {
       e.preventDefault();
       topbar.panel.close();

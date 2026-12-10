@@ -72,6 +72,50 @@ export function imageUrl(src: string, note: string): string | null {
   return `/api/file?path=${encodeURIComponent(parts.join("/"))}`;
 }
 
+export interface NoteImage {
+  url: string;
+  alt: string;
+  /** Where its picture sits in the note (the end of its line). */
+  pos: number;
+}
+
+/**
+ * For the image viewer add-on: every picture in the note that `clicked` is
+ * shown in, in order, and which of them it is. Read from the text, since the
+ * editor only draws the pictures on screen.
+ */
+export function imagesAround(clicked: HTMLImageElement): { list: NoteImage[]; index: number } {
+  const url = clicked.getAttribute("src") ?? "";
+  const editor = clicked.closest(".cm-editor");
+  const view = editor instanceof HTMLElement ? EditorView.findFromDOM(editor) : null;
+  const list: NoteImage[] = [];
+  let index = -1;
+  if (view) {
+    const note = view.state.facet(notePath);
+    let pos = 0;
+    try {
+      pos = view.posAtDOM(clicked.parentElement ?? clicked);
+    } catch {
+      // The picture was redrawn under the click: its address alone picks it.
+    }
+    let from = 0;
+    for (const text of view.state.doc.iterLines()) {
+      const to = from + text.length;
+      if (text.includes("![")) {
+        for (const m of text.matchAll(IMAGE_RE)) {
+          const at = imageUrl(m[2], note);
+          if (!at) continue;
+          // The same picture twice in a note: the one nearest the click.
+          if (at === url && (index < 0 || Math.abs(to - pos) < Math.abs(list[index].pos - pos))) index = list.length;
+          list.push({ url: at, alt: m[1], pos: to });
+        }
+      }
+      from = to + 1;
+    }
+  }
+  return index < 0 ? { list: [{ url, alt: clicked.alt, pos: 0 }], index: 0 } : { list, index };
+}
+
 class ImageWidget extends WidgetType {
   readonly url: string;
   readonly alt: string;

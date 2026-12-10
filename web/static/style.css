@@ -1057,6 +1057,44 @@ html:not([data-ide="on"]) .minimap-btn { display: none; }
 .cm-image img { display: block; max-width: 100%; max-height: 420px; border-radius: var(--r-md); border: 1px solid var(--line); background: var(--panel); }
 .cm-image.missing { color: var(--faint); font: italic 12.5px var(--ui-font); }
 
+/* --- Image viewer (add-on; web/ui/imageviewer.ts) ---------------------------- */
+/* Over the whole app window, always dark: the theme's darker colour behind, its lighter one on top. */
+html[data-image-viewer="on"] .cm-image img { cursor: zoom-in; }
+.image-viewer {
+  --iv-bg: var(--ink);
+  --iv-ink: var(--bg);
+  position: fixed;
+  inset: 0;
+  z-index: 70;
+  overflow: hidden;
+  contain: strict;
+  background: var(--iv-bg);
+  color: var(--iv-ink);
+  cursor: zoom-in;
+  outline: 0;
+  touch-action: none;
+  user-select: none;
+  -webkit-user-select: none;
+}
+.image-viewer[data-dark="on"] { --iv-bg: var(--bg); --iv-ink: var(--ink); }
+.image-viewer[hidden], .image-viewer [hidden] { display: none; }
+.image-viewer.held { cursor: move; }
+/* Sized by width/height when the scale changes; moved by transform alone while the button is held. */
+.iv-img { position: absolute; left: 0; top: 0; max-width: none; transform-origin: 0 0; will-change: transform; pointer-events: none; }
+.iv-missing { position: absolute; inset: 0; display: grid; place-content: center; margin: 0; font: italic 14px var(--ui-font); opacity: 0.7; }
+.iv-btn { position: absolute; display: grid; place-items: center; width: 36px; height: 36px; padding: 0; border: 0; border-radius: var(--r-md); background: var(--iv-bg); color: var(--iv-ink); cursor: pointer; opacity: 0.6; }
+.iv-btn:hover, .iv-btn:focus-visible { opacity: 1; }
+.iv-btn:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.iv-btn:disabled { opacity: 0.2; cursor: default; }
+.iv-close { top: 10px; right: 10px; }
+.iv-prev, .iv-next { top: calc(50% - 18px); }
+.iv-prev { left: 10px; }
+.iv-next { right: 10px; }
+.iv-prev svg { transform: rotate(90deg); }
+.iv-next svg { transform: rotate(-90deg); }
+.iv-count { position: absolute; left: 50%; bottom: 10px; transform: translateX(-50%); padding: 2px 10px; border-radius: var(--r-md); background: var(--iv-bg); font: 12px var(--ui-font); font-variant-numeric: tabular-nums; opacity: 0.8; pointer-events: none; }
+.image-viewer.held .iv-btn, .image-viewer.held .iv-count { visibility: hidden; }
+
 /* --- Syntax colour choices in the Appearance panel ----------------------------- */
 .ap-syntax { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px; }
 .ap-syn { display: grid; gap: 2px; min-width: 0; padding: 6px 8px; text-align: left; border: 1px solid var(--line); border-radius: var(--r-md); background: var(--bg); color: var(--ink); cursor: pointer; }

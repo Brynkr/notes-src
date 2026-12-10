@@ -10,6 +10,7 @@ A Git-backed Markdown notes app for one owner on Windows, Linux, macOS and a Ras
 - The desktop opens a small native window (`desktop/`: WebView2, WebKitGTK, WKWebView). The phone uses the Pi's web UI over Tailscale. KindleHub (a KOReader plugin) talks to `docs/API.md`.
 - Two modes: notes in `Home/` and `Work/`. IDE mode turns the sidebar into a file tree for code, including "outside folders" that aren't in the repo.
 - Optional add-ons, all desktop only: terminal, music player, podcast player.
+- Image viewer add-on (per device, off by default, works everywhere): click a picture in a note to see it over the window, hold to zoom.
 - Obsidian extras (per device, off by default): link previews, heading links, #tags, unlinked mentions, link updates on rename, templates, callouts, word count, folding, random note.
 
 ## The running picture
@@ -60,8 +61,8 @@ The biggest files are marked ⚠. Search them with Grep and read line ranges rat
 - `main.ts` ⚠ (1.4k lines): wires the whole UI. The command and key table (`app(...)` entries), server events, the add-on loaders (`loadMusic`, `loadPodcasts`, `loadTerminal`), and dialogs loaded on demand.
 - `api.ts`: fetch wrappers, one per route.
 - `state/`: `buffers.ts` (one buffer per open file, autosave, crash stash), `workspace.ts` (layout, panes, tabs), `navhistory.ts` (Alt+Left/Right back and forward), `mode.ts`, `ide.ts`.
-- `editor/`: `cm.ts` (CodeMirror setup; panes sharing a buffer replay edits), `wikilinks.ts`, `images.ts`, `tasks.ts`, `jama.ts`, `commands.ts`, `symbols.ts`, `codeextras.ts`, `lazylang.ts` and `languages.ts` (parsers load on demand), `minimap.ts`, `tables.ts` (Markdown table styling and Tab/Enter keys; the editing in `tableedit.ts` loads once a table shows).
-- `ui/`: `panes.ts`, `sidebar.ts`, `statusbar.ts`, `switcher.ts`, `palette.ts`, `settings.ts`, `appearance.ts` (the Appearance dialog, including the add-on switches), `keyboard.ts`, `history.ts`, `trash.ts`, `diagnostics.ts`, `explorer.ts` and `findinfiles.ts` and `diffview.ts` (IDE mode), `terminal.ts`, `music.ts` ⚠, `musicedit.ts` (the song details / rename artist dialog), `musicdupes.ts` (Duplicates…: take extra copies out of the library), `podcasts.ts` ⚠ (1.9k lines), `dom.ts` (the `h()` helper and icons).
+- `editor/`: `cm.ts` (CodeMirror setup; panes sharing a buffer replay edits), `wikilinks.ts`, `images.ts` (paste, previews, and `imagesAround` for the viewer), `tasks.ts`, `jama.ts`, `commands.ts`, `symbols.ts`, `codeextras.ts`, `lazylang.ts` and `languages.ts` (parsers load on demand), `minimap.ts`, `tables.ts` (Markdown table styling and Tab/Enter keys; the editing in `tableedit.ts` loads once a table shows).
+- `ui/`: `panes.ts`, `sidebar.ts`, `statusbar.ts`, `switcher.ts`, `palette.ts`, `settings.ts`, `appearance.ts` (the Appearance dialog, including the add-on switches), `keyboard.ts`, `history.ts`, `trash.ts`, `diagnostics.ts`, `explorer.ts` and `findinfiles.ts` and `diffview.ts` (IDE mode), `terminal.ts`, `music.ts` ⚠, `musicedit.ts` (the song details / rename artist dialog), `musicdupes.ts` (Duplicates…: take extra copies out of the library), `podcasts.ts` ⚠ (1.9k lines), `imageviewer.ts` (the image viewer add-on, its own chunk; the zoom sums in `imagezoom.ts`), `dom.ts` (the `h()` helper and icons).
 - `appearance/prefs.ts` (every per-device pref, with validation) and `themes.ts` (colours, contrast-checked). `keys/keys.ts` is the rebindable key table.
 - Obsidian extras (Appearance switch; both load on demand): `editor/obsidian.ts` (hover preview, heading completion, #tags, callouts, folding) and `obsidianapp.ts` (word count, link-rename offer, templates, random note). Pure helpers in `shared/markdown.ts` (tags, headings, templates) and `shared/links.ts` (`renameLinks`, `findMentions`).
 - `pauseatzero.ts`: pause at volume 0 for both players (their own volume, and the computer's from `system-volume` events; wired in `main.ts`).
@@ -83,6 +84,7 @@ The biggest files are marked ⚠. Search them with Grep and read line ranges rat
   - A server object in `main.ts` behind `exposed()`, and routes in `http.ts` that answer 403 when it's missing.
   - An `AppInfo` flag, so the page knows the feature is available.
   - Events with a version number, and `listJson()` with an ETag and 304.
+  - A page-only add-on (the image viewer) needs just the first two, and must not pull start-up modules' values into its chunk (types only), or esbuild splits extra chunks into start-up.
 - **A new API route:**
   - the types in `shared/types.ts`
   - a `case` in `http.ts`

@@ -147,6 +147,8 @@ export interface Appearance {
   obsFolding: boolean;
   /** The "Open a random note" command. */
   obsRandom: boolean;
+  /** The image viewer add-on: clicking a picture in a note opens it over the window. Off = none of its code is loaded. */
+  imageViewer: boolean;
   /** The music player add-on (desktop only): off = none of its code is loaded. */
   music: boolean;
   /** Where the now-playing bar sits. */
@@ -285,6 +287,7 @@ export const DEFAULTS: Appearance = {
   musicBoldPlaying: false,
   musicGlobalKeys: true,
   pauseAtZeroVolume: true,
+  imageViewer: false,
   podcasts: false,
   podcastBar: "sidebar",
   podcastView: "updates",
@@ -381,6 +384,7 @@ export function validate(raw: unknown): Appearance {
     obsWordCount: typeof r.obsWordCount === "boolean" ? r.obsWordCount : d.obsWordCount,
     obsFolding: typeof r.obsFolding === "boolean" ? r.obsFolding : d.obsFolding,
     obsRandom: typeof r.obsRandom === "boolean" ? r.obsRandom : d.obsRandom,
+    imageViewer: typeof r.imageViewer === "boolean" ? r.imageViewer : d.imageViewer,
     music: typeof r.music === "boolean" ? r.music : d.music,
     musicBar: oneOf(r.musicBar, MUSIC_BARS, d.musicBar),
     musicView: oneOf(r.musicView, MUSIC_VIEWS, d.musicView),
@@ -526,6 +530,7 @@ export class AppearanceStore {
     root.dataset.scrollbars = a.scrollbars;
     root.dataset.corners = a.corners;
     root.dataset.perf = a.performance ? "on" : "off";
+    root.dataset.imageViewer = a.imageViewer ? "on" : "off";
     for (const meta of document.querySelectorAll<HTMLMetaElement>('meta[name="theme-color"]')) {
       meta.content = c.bg;
       meta.removeAttribute("media");
