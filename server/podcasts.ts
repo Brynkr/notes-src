@@ -236,6 +236,10 @@ export class Podcasts {
   private timers: ReturnType<typeof setTimeout>[] = [];
   private loaded: Promise<void>;
   private stopped = false;
+  /** Aborted by stop(): feed, directory and art requests still waiting on a server. */
+  private readonly stopping = new AbortController();
+  /** Feed reads in progress (refreshes start in the background: follows, imports, the timer), so stop() can wait for them. */
+  private readonly reading = new Set<Promise<void>>();
 
   constructor(opts: PodcastsOptions) {
     this.opts = opts;
@@ -267,7 +271,9 @@ export class Podcasts {
     this.stopped = true;
     for (const t of this.timers) clearTimeout(t);
     for (const d of this.active.values()) d.abort.abort();
-    await Promise.allSettled([...this.active.values()].map((d) => d.done));
+    this.stopping.abort();
+    // A refresh still running would write its feed after the save (or into a folder that's gone).
+    await Promise.allSettled([...this.active.values()].map((d) => d.done).concat([...this.reading]));
     await this.saveNow();
     await this.flushRepo();
   }
@@ -692,11 +698,19 @@ export class Podcasts {
     return this.refreshing;
   }
 
-  private async refreshOne(url: string, announce = true): Promise<void> {
+  private refreshOne(url: string, announce = true): Promise<void> {
+    if (this.stopped) return Promise.resolve();
+    const p = this.readFeed(url, announce).finally(() => this.reading.delete(p));
+    this.reading.add(p);
+    return p;
+  }
+
+  private async readFeed(url: string, announce: boolean): Promise<void> {
     const s = this.sub(url);
-    if (!s || this.stopped) return;
+    if (!s) return;
     const old = this.feeds.get(url) ?? null;
     const read = await this.read(url, old, s.fetchUrl);
+    if (this.stopped) return; // stopped while it was being read: nothing more is written
     if (read.movedTo && read.movedTo !== (s.fetchUrl ?? url)) s.fetchUrl = read.movedTo;
     if (!this.sub(url)) return; // unfollowed while it was being read
     if (read.cache) {
@@ -798,7 +812,7 @@ export class Podcasts {
   private async get(url: string, o: { headers?: Record<string, string>; max: number; timeout: number }): Promise<{ status: number; body: Uint8Array; headers: Headers; url: string; redirected: boolean }> {
     let res: Response;
     try {
-      res = await this.fetchFn(url, { headers: { "User-Agent": this.userAgent, ...o.headers }, redirect: "follow", signal: AbortSignal.timeout(o.timeout) });
+      res = await this.fetchFn(url, { headers: { "User-Agent": this.userAgent, ...o.headers }, redirect: "follow", signal: AbortSignal.any([AbortSignal.timeout(o.timeout), this.stopping.signal]) });
     } catch (err) {
       const e = err as Error & { cause?: { code?: string } };
       const code = e.cause?.code ?? "";

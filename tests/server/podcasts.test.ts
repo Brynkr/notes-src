@@ -314,6 +314,29 @@ describe("podcasts: following, refreshing, downloads, the directory", () => {
     await p.stop();
   });
 
+  test("stop() during a background refresh: the read is cancelled and nothing is written after it", async () => {
+    // A slow feed server: the refresh the import starts is still reading when stop() comes, and the feed arrives just after.
+    const body = await (await fetch(fake.feedUrl("kiwi"))).text();
+    let asked = 0;
+    let answer: () => void = () => undefined;
+    const slow = (_url: string, init?: RequestInit) =>
+      new Promise<Response>((resolve, reject) => {
+        asked++;
+        answer = () => resolve(new Response(body, { headers: { "Content-Type": "application/rss+xml" } }));
+        init?.signal?.addEventListener("abort", () => reject(init.signal!.reason));
+      });
+    const p = await make({ fetch: slow });
+    await p.importOpml(buildOpml([{ url: "https://example.com/slow.xml", title: "Slow" }]));
+    await new Promise((r) => setTimeout(r, 20));
+    assert.equal(asked, 1, "the background refresh is reading");
+    const stopping = p.stop();
+    answer();
+    await stopping;
+    await new Promise((r) => setTimeout(r, 100));
+    // It used to write the feed after stop() returned (in the HTTP test, into a folder already deleted).
+    assert.ok(!fs.existsSync(`${dir}/feeds`) || fs.readdirSync(`${dir}/feeds`).length === 0, "no feed written after stop");
+  });
+
   test("a feed that can't be read keeps its last episodes and says why", async () => {
     const p = await make();
     await p.subscribe(fake.feedUrl("code"));
