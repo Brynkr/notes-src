@@ -51,6 +51,7 @@ import { terminalCwd, type Terminals } from "./terminal.ts";
 import { audioType, type MusicLibrary } from "./music.ts";
 import { PodcastError, type Podcasts } from "./podcasts.ts";
 import { MUSIC_KEY_COMMANDS, type GlobalKeys } from "./hotkeys.ts";
+import type { SystemVolume } from "./sysvolume.ts";
 import { JamaError, type JamaClient } from "./jama.ts";
 import { validateJamaUrl } from "./settings.ts";
 import { acceptWebSocket } from "./ws.ts";
@@ -98,6 +99,8 @@ export interface AppContext {
   podcasts?(): Podcasts | null;
   /** System-wide music keys (Windows desktop only); null elsewhere. */
   globalKeys?(): GlobalKeys | null;
+  /** Watching the computer's volume (desktop only); null when other machines can reach this server. */
+  systemVolume?(): SystemVolume | null;
   /** Jama lookups for hover previews. */
   jama?(): JamaClient | null;
   /** The saved Jama address (so a test against another address can't be sent the saved secret). */
@@ -548,6 +551,15 @@ export function createApp(ctx: AppContext) {
         const gk = ctx.globalKeys?.();
         if (!gk?.available) return send(res, 200, { available: false, active: false, taken: [], unsupported: [] });
         return send(res, 200, { available: true, ...(await gk.claim(body.client, keys, body.playing === true, body.used === true)) });
+      }
+      case "POST /api/system-volume": {
+        // A window that's playing asks for the computer's volume to be watched (watch: false when it stops).
+        const sv = ctx.systemVolume?.();
+        if (!sv) throw new HttpError(403, "Only on the computer Notes runs on.");
+        const body = await readJson<{ client?: unknown; watch?: unknown }>(req);
+        if (typeof body.client !== "string" || !/^[\w-]{8,64}$/.test(body.client)) throw new HttpError(400, "client is required");
+        if (!sv.available) return send(res, 200, { available: false, silent: null });
+        return send(res, 200, { available: true, silent: sv.watch(body.client, body.watch === true) });
       }
       case "POST /api/music/rescan": {
         const m = music();
@@ -1169,6 +1181,7 @@ export function createApp(ctx: AppContext) {
           if (named && byClient.get(named) === res) {
             byClient.delete(named);
             ctx.globalKeys?.()?.release(named);
+            ctx.systemVolume?.()?.release(named);
           }
         });
         return;

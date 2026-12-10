@@ -30,6 +30,10 @@ const env = {
   NOTES_HOTKEYS_HELPER: path.resolve("tests/ui/fake-hotkeys.mjs"),
   FAKE_HOTKEYS_LOG: path.join(root, "hotkeys.log"),
   FAKE_HOTKEYS_FIRE: path.join(root, "hotkeys.fire"),
+  // The computer's volume through a stand-in too (pause at 0).
+  NOTES_VOLUME_HELPER: path.resolve("tests/ui/fake-volume.mjs"),
+  FAKE_VOLUME_LOG: path.join(root, "volume.log"),
+  FAKE_VOLUME: path.join(root, "volume.now"),
 };
 const fakeJama = await startFakeJama();
 // Podcast feeds, audio and the directory, all on this computer (nothing goes online).
@@ -797,6 +801,77 @@ try {
     await page.keyboard.press("F9");
     await page.keyboard.up("Control");
     await waitFor(async () => (await vol()) === v0, "Ctrl+F9: louder");
+
+    // Pause when the volume is turned to 0 (on by default): the player's own slider or
+    // mute, and the computer's (through the stand-in helper). The test songs are a second
+    // long, so they loop here to stay playing.
+    await page.evaluate(() => {
+      const play = HTMLMediaElement.prototype.play;
+      HTMLMediaElement.prototype.play = function () {
+        this.loop = true;
+        return play.call(this);
+      };
+    });
+    const playAgain = async (why) => {
+      if (await playing()) {
+        await page.keyboard.press("F8");
+        await waitFor(async () => !(await playing()), "paused, to play afresh");
+      }
+      await page.keyboard.press("F8");
+      await waitFor(playing, why);
+    };
+    const setVol = (v) =>
+      page.$eval(".np-bottom .np-volume", (e, v) => {
+        e.value = String(v);
+        e.dispatchEvent(new Event("input", { bubbles: true }));
+      }, v);
+    const volumeLog = () => (fs.existsSync(env.FAKE_VOLUME_LOG) ? fs.readFileSync(env.FAKE_VOLUME_LOG, "utf8").trim().split(/\r?\n/) : []);
+    fs.writeFileSync(env.FAKE_VOLUME, "0.5 0");
+    await playAgain("playing (looped)");
+    await setVol(0);
+    await waitFor(async () => !(await playing()), "the player's volume to 0 pauses it");
+    await setVol(v0);
+    await sleep(500);
+    assert.equal(await playing(), false, "turning it back up doesn't start it");
+    await playAgain("playing again");
+    await page.click(".np-bottom .np-mute");
+    await waitFor(async () => !(await playing()), "muting the player pauses it");
+    await page.click(".np-bottom .np-mute"); // unmuted, still paused
+    await playAgain("playing again");
+    await waitFor(() => volumeLog().at(-1) === "started", "playing: the computer's volume is watched");
+    await sleep(300); // the stand-in's first reading reached the page
+    fs.writeFileSync(env.FAKE_VOLUME, "0 0");
+    await waitFor(async () => !(await playing()), "the computer's volume to 0 pauses it");
+    await waitFor(() => volumeLog().at(-1) === "stopped", "paused: no longer watched");
+    fs.writeFileSync(env.FAKE_VOLUME, "0.5 0");
+    await playAgain("playing again");
+    await waitFor(() => volumeLog().at(-1) === "started", "watched again");
+    await sleep(300);
+    fs.writeFileSync(env.FAKE_VOLUME, "0.5 1");
+    await waitFor(async () => !(await playing()), "muting the computer pauses it");
+    fs.writeFileSync(env.FAKE_VOLUME, "0 1");
+    await page.keyboard.press("F8");
+    await waitFor(playing, "play pressed with the computer silent: it plays");
+    await sleep(600);
+    assert.equal(await playing(), true, "and isn't paused again");
+    fs.writeFileSync(env.FAKE_VOLUME, "0.5 0");
+    // The setting off: neither pauses, and the volume isn't watched.
+    await page.click(".appearance-btn");
+    const pauseBox = await page.waitForSelector("xpath/.//label[contains(., 'Pause when the volume is turned to 0')]/input");
+    assert.equal(await pauseBox.evaluate((e) => e.checked), true, "on by default");
+    await (await page.$("xpath/.//label[contains(., 'Pause when the volume is turned to 0')]")).scrollIntoView();
+    await shot("45a-music-pause-at-zero");
+    await pauseBox.click();
+    await page.keyboard.press("Escape");
+    await waitFor(() => volumeLog().at(-1) === "stopped", "off: not watched");
+    await setVol(0);
+    await sleep(500);
+    assert.equal(await playing(), true, "off: the slider to 0 doesn't pause");
+    await setVol(v0);
+    await page.click(".appearance-btn");
+    await (await page.waitForSelector("xpath/.//label[contains(., 'Pause when the volume is turned to 0')]/input")).click();
+    await page.keyboard.press("Escape");
+    await page.click(".pane.active .cm-content");
 
     // System-wide keys (on by default): the page gave the server its keys; a press made
     // in another program reaches the player; the Appearance tickbox turns them off and on.

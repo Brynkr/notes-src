@@ -17,6 +17,7 @@ import type { SyncStatusDto } from "../../shared/types.ts";
 import { Terminals } from "../../server/terminal.ts";
 import { MusicLibrary } from "../../server/music.ts";
 import type { GlobalKeys } from "../../server/hotkeys.ts";
+import { SystemVolume } from "../../server/sysvolume.ts";
 import { PNG, wav } from "../musicfiles.ts";
 import { tempDir } from "../helpers.ts";
 import { JamaClient } from "../../server/jama.ts";
@@ -28,7 +29,7 @@ import { startFakePodcasts } from "../fakepodcasts.mjs";
 
 const status: SyncStatusDto = { state: "synced", lastSyncMs: 0, lastAttemptMs: 0, message: null, conflicts: [], ahead: 0, skipped: [] };
 
-async function start(passwordHash?: string, opts: { allowedHosts?: string[]; noRuntime?: boolean; onShutdown?: () => void; outside?: OutsideFolders | null; starting?: () => boolean; terminals?: Terminals | null; music?: MusicLibrary | null; podcasts?: Podcasts | null; jama?: JamaClient; jamaUrl?: string; globalKeys?: GlobalKeys | null; pageError?: (line: string) => void } = {}) {
+async function start(passwordHash?: string, opts: { allowedHosts?: string[]; noRuntime?: boolean; onShutdown?: () => void; outside?: OutsideFolders | null; starting?: () => boolean; terminals?: Terminals | null; music?: MusicLibrary | null; podcasts?: Podcasts | null; jama?: JamaClient; jamaUrl?: string; globalKeys?: GlobalKeys | null; systemVolume?: SystemVolume | null; pageError?: (line: string) => void } = {}) {
   const dir = await tempDir("notes-http-");
   const store = new NoteStore({ root: dir, worktreeLock: new Queue(), machineName: "t" });
   const saved: string[][] = [];
@@ -72,6 +73,7 @@ async function start(passwordHash?: string, opts: { allowedHosts?: string[]; noR
     music: () => opts.music ?? null,
     podcasts: () => opts.podcasts ?? null,
     globalKeys: () => opts.globalKeys ?? null,
+    systemVolume: () => opts.systemVolume ?? null,
     jama: () => opts.jama ?? null,
     jamaUrl: () => opts.jamaUrl ?? "",
     starting: opts.starting,
@@ -691,6 +693,46 @@ describe("HTTP API: music", () => {
       await s.close();
       fs.rmSync(s.dir, { recursive: true, force: true });
       fs.rmSync(cache, { force: true });
+    }
+  });
+
+  test("system volume: a playing window asks for it to be watched; changes reach every window; a closed window stops it", async () => {
+    let now = { level: 0.5, muted: false };
+    let s: Awaited<ReturnType<typeof start>> | null = null;
+    const sv = new SystemVolume({ readers: [async () => now], interval: 10, onChange: (silent) => s!.app.broadcast({ type: "system-volume", silent }) });
+    s = await start(undefined, { systemVolume: sv });
+    const n = await start(undefined, { systemVolume: null });
+    const H = { "Content-Type": "application/json", "X-Notes-App": "1" };
+    const post = (base: string, body: unknown) => fetch(`${base}/api/system-volume`, { method: "POST", headers: H, body: JSON.stringify(body) });
+    const got: boolean[] = [];
+    const req = http.get({ host: "127.0.0.1", port: new URL(s.base).port, path: `/api/events?client=window-aaaa` }, (res) => {
+      res.setEncoding("utf8").on("data", (c: string) => {
+        for (const line of c.split("\n")) {
+          if (!line.startsWith("data: ")) continue;
+          const ev = JSON.parse(line.slice(6));
+          if (ev.type === "system-volume") got.push(ev.silent);
+        }
+      });
+    });
+    try {
+      assert.equal((await post(s.base, { watch: true })).status, 400, "needs a window id");
+      assert.equal((await post(n.base, { client: "window-aaaa", watch: true })).status, 403, "refused over the network");
+      await new Promise((r) => setTimeout(r, 100));
+      assert.deepEqual(await (await post(s.base, { client: "window-aaaa", watch: true })).json(), { available: true, silent: null });
+      await new Promise((r) => setTimeout(r, 60));
+      now = { level: 0.5, muted: true };
+      await new Promise((r) => setTimeout(r, 60));
+      assert.deepEqual(got, [false, true]);
+      req.destroy();
+      await new Promise((r) => setTimeout(r, 200));
+      assert.equal(sv.silent, null, "the window closed: no longer watched");
+    } finally {
+      req.destroy();
+      sv.stop();
+      await s.close();
+      await n.close();
+      fs.rmSync(s.dir, { recursive: true, force: true });
+      fs.rmSync(n.dir, { recursive: true, force: true });
     }
   });
 

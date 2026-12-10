@@ -457,6 +457,12 @@ export class AppearancePanel {
                   h("p", { class: "ap-hint" }, "F8, F9, F7 and Ctrl+F7/F9 (or your own, in Settings → Keyboard) control the music or podcast wherever you are. Other programs then can't use those keys."),
                 ]
               : []),
+            ...((musicAvailable && a.music) || (podcastsAvailable && a.podcasts)
+              ? [
+                  this.switchRow("Pause when the volume is turned to 0", a.pauseAtZeroVolume, (v) => this.store.set({ pauseAtZeroVolume: v })),
+                  h("p", { class: "ap-hint" }, "The player's own volume or the computer's, or muting either. Turning it back up doesn't start playing again."),
+                ]
+              : []),
           )
         : "",
       h(

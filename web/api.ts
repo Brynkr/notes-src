@@ -104,6 +104,7 @@ export const api = {
   /** This window's music keys, system-wide (empty = none); see POST /api/music/keys. */
   musicKeys: (client: string, keys: Record<string, string>, playing: boolean, used: boolean) =>
     call<{ available: boolean; active: boolean; taken: string[]; unsupported: string[] }>("POST", "/api/music/keys", { client, keys, playing, used }),
+  systemVolume: (client: string, watch: boolean) => call<{ available: boolean; silent: boolean | null }>("POST", "/api/system-volume", { client, watch }),
   jamaItem: (id: string) => call<JamaItemDto>("GET", `/api/jama/item?id=${q(id)}`),
   jamaTest: (body: { url?: string; clientId?: string; secret?: string }) => call<{ message: string }>("POST", "/api/jama/test", body),
   info: () => call<AppInfo>("GET", "/api/info"),

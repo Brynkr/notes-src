@@ -165,6 +165,8 @@ export interface Appearance {
   musicBoldPlaying: boolean;
   /** The music keys work in other programs too (Windows: system-wide hotkeys). */
   musicGlobalKeys: boolean;
+  /** The music and podcast players pause when their volume, or the computer's, is turned to 0 or muted. */
+  pauseAtZeroVolume: boolean;
   /** The podcast player add-on (desktop only): off = none of its code is loaded. */
   podcasts: boolean;
   /** Where its playing bar sits. */
@@ -282,6 +284,7 @@ export const DEFAULTS: Appearance = {
   musicRestartQueue: true,
   musicBoldPlaying: false,
   musicGlobalKeys: true,
+  pauseAtZeroVolume: true,
   podcasts: false,
   podcastBar: "sidebar",
   podcastView: "updates",
@@ -387,6 +390,7 @@ export function validate(raw: unknown): Appearance {
     musicRestartQueue: typeof r.musicRestartQueue === "boolean" ? r.musicRestartQueue : d.musicRestartQueue,
     musicBoldPlaying: typeof r.musicBoldPlaying === "boolean" ? r.musicBoldPlaying : d.musicBoldPlaying,
     musicGlobalKeys: typeof r.musicGlobalKeys === "boolean" ? r.musicGlobalKeys : d.musicGlobalKeys,
+    pauseAtZeroVolume: typeof r.pauseAtZeroVolume === "boolean" ? r.pauseAtZeroVolume : d.pauseAtZeroVolume,
     podcasts: typeof r.podcasts === "boolean" ? r.podcasts : d.podcasts,
     podcastBar: oneOf(r.podcastBar, MUSIC_BARS, d.podcastBar),
     podcastView: oneOf(r.podcastView, PODCAST_VIEWS, d.podcastView),

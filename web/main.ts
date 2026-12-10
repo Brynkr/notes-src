@@ -9,6 +9,7 @@ import { IdeStore } from "./state/ide.ts";
 import type { ChangesScope, Explorer } from "./ui/explorer.ts";
 import type { DiffDialog } from "./ui/diffview.ts";
 import { api, ApiError, subscribe, WINDOW_ID } from "./api.ts";
+import { pauseWhenTurnedDown, SystemSilence } from "./pauseatzero.ts";
 import { BufferStore } from "./state/buffers.ts";
 import { Workspace } from "./state/workspace.ts";
 import { NavHistory } from "./state/navhistory.ts";
@@ -848,6 +849,7 @@ function loadMusic(): Promise<import("./ui/music.ts").MusicAddon> {
       if (!addon.view.el.hidden) podcastAddon?.view.close(); // one over the panes at a time
     }).observe(addon.view.el, { attributes: true, attributeFilter: ["hidden"] });
     musicAddon = addon;
+    pauseWhenTurnedDown(addon.player.audio, () => appearance.value.pauseAtZeroVolume, () => addon.player.audio.pause());
     addon.player.onChange((kind) => {
       if (kind !== "state") return;
       if (addon.player.playing) {
@@ -855,6 +857,7 @@ function loadMusic(): Promise<import("./ui/music.ts").MusicAddon> {
         podcastAddon?.player.pause(); // one thing playing at a time
       }
       syncGlobalKeys();
+      syncVolumeWatch();
     });
     syncGlobalKeys();
     return addon;
@@ -919,6 +922,7 @@ function loadPodcasts(): Promise<import("./ui/podcasts.ts").PodcastAddon> {
     });
     new MutationObserver(() => podcastBtn.setAttribute("aria-pressed", String(!addon.view.el.hidden))).observe(addon.view.el, { attributes: true, attributeFilter: ["hidden"] });
     podcastAddon = addon;
+    pauseWhenTurnedDown(addon.player.audio, () => appearance.value.pauseAtZeroVolume, () => addon.player.pause());
     addon.player.onChange((kind) => {
       if (kind !== "state") return;
       if (addon.player.playing) {
@@ -926,6 +930,7 @@ function loadPodcasts(): Promise<import("./ui/podcasts.ts").PodcastAddon> {
         musicAddon?.player.audio.pause();
       }
       syncGlobalKeys();
+      syncVolumeWatch();
     });
     syncGlobalKeys();
     return addon;
@@ -1020,6 +1025,40 @@ function syncGlobalKeys(claim = false): void {
   }, 50);
 }
 onKeysChanged(() => syncGlobalKeys());
+
+// "Pause when the volume is turned to 0" for the computer's volume: while this window is
+// playing, the server watches it and says when it goes silent (web/pauseatzero.ts; the
+// players' own volume is handled where they load).
+let systemVolumeAvailable = false;
+const systemSilence = new SystemSilence();
+let volumeWatching = false;
+let volumeWatchTimer: ReturnType<typeof setTimeout> | null = null;
+/** `again`: the server restarted, so ask again if this window is watching. */
+function syncVolumeWatch(again = false): void {
+  if (!systemVolumeAvailable) return;
+  if (volumeWatchTimer) clearTimeout(volumeWatchTimer);
+  // A short wait, so the pause and play between songs don't stop and start the watching.
+  volumeWatchTimer = setTimeout(() => {
+    volumeWatchTimer = null;
+    const playing = (musicAddon?.player.playing ?? false) || (podcastAddon?.player.playing ?? false);
+    const want = appearance.value.pauseAtZeroVolume && playing;
+    if (want === volumeWatching && !(again && want)) return;
+    volumeWatching = want;
+    if (want) systemSilence.start();
+    else systemSilence.stop();
+    api.systemVolume(WINDOW_ID, want).then(
+      (r) => {
+        if (!r.available) systemVolumeAvailable = false;
+        else if (want && volumeWatching) systemSilence.answered(r.silent);
+      },
+      () => {
+        // Try again on the next change.
+        if (volumeWatching === want) volumeWatching = !want;
+        if (want) systemSilence.stop();
+      },
+    );
+  }, 300);
+}
 onSuspend(() => syncGlobalKeys()); // recording a shortcut in Settings: let F8 and friends through
 window.addEventListener("focus", () => syncGlobalKeys(true)); // the window used last gets the keys (unless another is playing)
 let volumeHintTimer: ReturnType<typeof setTimeout> | null = null;
@@ -1062,6 +1101,7 @@ appearance.onChange((a, changed) => {
   }
   terminalPanel?.retheme();
   if (changed.includes("musicGlobalKeys")) syncGlobalKeys();
+  if (changed.includes("pauseAtZeroVolume")) syncVolumeWatch();
   if (changed.includes("music")) applyMusic();
   else if (musicAddon && changed.some((k) => k.startsWith("music"))) musicAddon.applyPrefs(a);
   if (changed.includes("podcasts")) applyPodcasts();
@@ -1349,6 +1389,13 @@ const connectEvents = () => subscribe(
       case "podcast-progress":
         podcastAddon?.progressFrom(ev.id, ev.state);
         break;
+      case "system-volume":
+        // The computer's volume was turned to 0 or muted while this window was playing.
+        if (systemSilence.event(ev.silent)) {
+          musicAddon?.player.audio.pause();
+          podcastAddon?.player.pause();
+        }
+        break;
       case "music-key":
         // A system-wide music key, pressed in any program (it works the podcast player when that played last).
         if ((musicAddon || podcastAddon) && MUSIC_KEYS.includes(ev.command)) allCommands().find((c) => c.id === `app.${ev.command}`)?.run();
@@ -1361,7 +1408,10 @@ const connectEvents = () => subscribe(
   },
   (connected) => {
     statusbar.setConnected(connected);
-    if (connected) syncGlobalKeys(true); // a restarted server has forgotten the claim
+    if (connected) {
+      syncGlobalKeys(true); // a restarted server has forgotten the claim
+      syncVolumeWatch(true); // and what it was watching
+    }
     if (connected && !wasConnected) {
       // Catch up on anything missed while disconnected.
       void refreshNotes();
@@ -1477,6 +1527,7 @@ async function boot(): Promise<void> {
   setMusicAvailable(musicAvailable, globalKeysAvailable);
   applyMusic();
   podcastsAvailable = info.podcasts === true;
+  systemVolumeAvailable = info.systemVolume === true;
   setPodcastsAvailable(podcastsAvailable);
   applyPodcasts();
   // Open last time: bring it back once the notes are showing.

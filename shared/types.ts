@@ -157,6 +157,8 @@ export interface AppInfo {
   globalKeys?: boolean;
   /** The podcast player can be used (desktop only, like the music player). */
   podcasts?: boolean;
+  /** The server can watch the computer's volume, so the players can pause when it's turned to 0 (desktop only). */
+  systemVolume?: boolean;
   /** Jama Connect address for linking Jama IDs; "" when not set. */
   jamaUrl: string;
   /** Hover previews can be shown: the address, an API client ID and its secret are all set. */
@@ -244,6 +246,8 @@ export type ServerEvent =
   | { type: "music-changed"; version: number }
   /** A system-wide music key was pressed (sent only to the window that gets them; see POST /api/music/keys). */
   | { type: "music-key"; command: string }
+  /** The computer's volume went to 0 or was muted (silent), or came back. Only while a window watches it (POST /api/system-volume). */
+  | { type: "system-volume"; silent: boolean }
   /** Podcasts changed (subscribed, refreshed, a download finished): GET /api/podcasts again unless you have this version. */
   | { type: "podcasts-changed"; version: number }
   /** A podcast episode is downloading: bytes so far, of `size` (0 = not known). About once a second. */

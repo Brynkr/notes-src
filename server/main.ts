@@ -33,6 +33,7 @@ import { Terminals } from "./terminal.ts";
 import { MusicLibrary } from "./music.ts";
 import { Podcasts } from "./podcasts.ts";
 import { GlobalKeys } from "./hotkeys.ts";
+import { SystemVolume } from "./sysvolume.ts";
 import { JAMA_SECRET_KEY, JamaClient } from "./jama.ts";
 import { MemorySecrets, systemSecrets } from "./secrets.ts";
 import { isSea, seaAsset } from "./sea.ts";
@@ -197,6 +198,7 @@ async function serve(cli: Cli, initialFileCfg: Partial<Config>): Promise<void> {
       music: !exposed(),
       podcasts: !exposed(),
       globalKeys: !exposed() && globalKeys.available,
+      systemVolume: !exposed() && systemVolume.available,
       jamaUrl: cfg.jamaUrl ?? "",
       // Still being read from the credential store (undefined) counts as set: a missing one shows in the card.
       jamaPreview: Boolean(cfg.jamaUrl && cfg.jamaClientId && cfg.jamaSecretUrl === cfg.jamaUrl && jamaSecret !== null),
@@ -421,12 +423,25 @@ async function serve(cli: Cli, initialFileCfg: Partial<Config>): Promise<void> {
     spawnHelper: hotkeysHelper?.endsWith(".mjs") ? (file) => spawn(process.execPath, [file], { stdio: ["pipe", "pipe", "ignore"], windowsHide: true }) : undefined,
   });
 
+  // The computer's volume, watched while a window is playing, so the players can pause at 0.
+  // Windows reads it with a helper beside the window exe; NOTES_VOLUME_HELPER (tests): "off", or a
+  // .mjs stand-in run with this Node. Linux and macOS ask their audio tools (server/sysvolume.ts).
+  const volumeEnv = process.env.NOTES_VOLUME_HELPER;
+  const volumeHelper = volumeEnv === "off" ? null : volumeEnv ? volumeEnv : process.platform === "win32" ? path.join(SEA ? dataDir() : APP_DIR, "window", "notes-volume.exe") : null;
+  const systemVolume = new SystemVolume({
+    helper: volumeHelper && fs.existsSync(volumeHelper) ? volumeHelper : null,
+    readers: volumeEnv === "off" || process.platform === "win32" ? [] : undefined,
+    onChange: (silent) => app.broadcast({ type: "system-volume", silent }),
+    spawnHelper: volumeHelper?.endsWith(".mjs") ? (file) => spawn(process.execPath, [file], { stdio: ["pipe", "pipe", "ignore"], windowsHide: true }) : undefined,
+  });
+
   const app = createApp({
     controlToken,
     terminals: () => (exposed() ? null : terminals),
     music: () => (exposed() ? null : music),
     podcasts: () => (exposed() ? null : podcasts),
     globalKeys: () => (exposed() ? null : globalKeys),
+    systemVolume: () => (exposed() ? null : systemVolume),
     jama: () => jama,
     jamaUrl: () => cfg.jamaUrl ?? "",
     starting: () => starting,
@@ -496,6 +511,7 @@ async function serve(cli: Cli, initialFileCfg: Partial<Config>): Promise<void> {
     outside.stopAll();
     terminals.stopAll();
     globalKeys.stop();
+    systemVolume.stop();
     await podcasts.stop().catch(() => undefined);
     await switching;
     await runtime?.stop(10_000);

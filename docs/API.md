@@ -33,7 +33,7 @@ Raspberry Pi (web UI + API) ──────git───┘
 
 | Method and path | Body / query | Returns |
 | --- | --- | --- |
-| `GET /api/info` | | `{ machineName, repoPath, notesDir, remote, branch, version, build, local, jamaUrl, jamaPreview, terminal, music, podcasts, globalKeys }` (`jamaUrl` is the Jama address from Settings, `""` when not set; `jamaPreview` says an API client is set up for hover previews; `terminal`, `music` and `podcasts` say whether those desktop-only features can be used; `globalKeys` whether the music keys can be made system-wide here: Windows, with `notes-hotkeys.exe` built) |
+| `GET /api/info` | | `{ machineName, repoPath, notesDir, remote, branch, version, build, local, jamaUrl, jamaPreview, terminal, music, podcasts, globalKeys, systemVolume }` (`jamaUrl` is the Jama address from Settings, `""` when not set; `jamaPreview` says an API client is set up for hover previews; `terminal`, `music` and `podcasts` say whether those desktop-only features can be used; `globalKeys` whether the music keys can be made system-wide here: Windows, with `notes-hotkeys.exe` built; `systemVolume` whether the server can watch the computer's volume, for the players' pause at 0: desktop only, Windows with `notes-volume.exe` built, Linux and macOS with their audio tools) |
 | `GET /api/status` | | sync status (see below) |
 | `GET /api/notes[?mode=home\|work]` | | `NoteMeta[]`, newest first; optionally only one mode |
 | `GET /api/note?path=P` | | `{ path, text, hash, indent? }` (`path` is where the note is now; see Home and Work). Code files only: `indent: { style: "tab"\|"space", size, tabWidth }` when an `.editorconfig` in the file's folder or above it (up to the notes or outside folder, or one with `root = true`) sets `indent_style`, `indent_size` or `tab_width` |
@@ -88,6 +88,7 @@ Raspberry Pi (web UI + API) ──────git───┘
 | `GET /api/jama/item?id=ID` | | `{ id, jamaId, documentKey, globalId, name, type, project, description, modified, url }`: a Jama item for a hover preview, looked up through Jama's REST API (see below); `404` if Jama has no such item, `409` if no API client is set up, `502` if Jama refuses or can't be reached |
 | `POST /api/jama/test` | `{ url?, clientId?, secret? }` | `{ message }`: checks the address and API client (unsaved values override the saved ones) |
 | `GET /api/music` | | `{ folders, folder, version, scanning, error, missing, hidden, tracks: [{ id, root, path, title, artist, album, albumArtist, track, disc, year, genre, duration, cover, folder }] }`: the music player's library (desktop only, see below). `ETag` is `"music-<version>"`; `If-None-Match` with it gets `304` |
+| `POST /api/system-volume` | `{ client, watch }` | `{ available, silent }`: a window that is playing asks for the computer's volume to be watched (`watch: false` when it stops); `silent` is the state now, `null` before the first reading. Changes come as `system-volume` events. Desktop only (403 when other machines can reach the server); see below |
 | `POST /api/music/keys` | `{ client, keys: { musicPlay: "F8", … }, playing, used }` | `{ available, active, taken, unsupported }`: this window wants these music keys system-wide (desktop only, Windows; see below). `keys` empty = none |
 | `POST /api/music/rescan` | | read the music folders again; answers at once with the library as it is (`scanning: true`) |
 | `POST /api/music/tags` | `{ edits: [{ id, tags: { title?, artist?, album?, albumArtist?, genre?, year?, track?, disc? } }] }` (up to 5000) | writes the tags into the songs' files (desktop only). A field left out stays; `""` (text) or `null` (numbers) removes it. Answers `{ tracks, failed: [{ id, path, error }], version }`: `tracks` as they are now; a failed song's file is unchanged |
@@ -162,6 +163,7 @@ Line endings: send `\n`. If the file on disk uses CRLF, the server writes CRLF.
 - `{ "type": "reconfigured" }`: settings switched folder or sync setup; start over
 - `{ "type": "music-changed", "version": 1764767000123 }`: the music library changed (scan progress, a rescan, other folders); re-fetch `/api/music` unless you already have that `version`
 - `{ "type": "music-key", "command": "musicPlay" }`: a system-wide music key was pressed. Sent only to the window that has the keys (`GET /api/events?client=<id>`, the same id as in `POST /api/music/keys`)
+- `{ "type": "system-volume", "silent": true }`: the computer's volume was turned to 0 or muted (`silent: true`), or back up. Sent to every window while at least one watches (`POST /api/system-volume`), and once for the first reading after watching starts
 - `{ "type": "podcasts-changed", "version": 1764767000123 }`: the podcast library changed (followed, refreshed, a download finished, progress from another window); re-fetch `/api/podcasts` unless you already have that `version`
 - `{ "type": "podcast-download", "id": "E", "got": 1048576, "size": 29000000 }`: a download's progress (`size` is `0` when unknown)
 - `{ "type": "podcast-progress", "id": "E", "state": { "pos", "dur", "played", "at" } }`: where a window is up to in an episode was saved (other windows move their progress bars)
@@ -171,6 +173,10 @@ Offline-first clients don't need events. Polling `/api/notes` when you sync is e
 ### System-wide music keys (Windows desktop)
 
 A page names itself with a random id (`GET /api/events?client=<id>`). Each window with the music player sends `POST /api/music/keys` with its own bindings for `musicPlay`, `musicNext`, `musicPrev`, `musicVolumeDown` and `musicVolumeUp` (strokes like `F8`, `Ctrl-F7`), whether it is `playing`, and `used: true` when it was just focused. The server registers one window's keys with Windows through `notes-hotkeys.exe` and sends each press to that window as a `music-key` event. The window chosen is one that is playing; else the one that played last (so pausing and pressing again resumes it); else, before any has played, the latest used. A window whose event stream ends gives up its claim, and with none left the keys are released. `taken` lists commands whose key another program already has (they still work inside Notes); `unsupported` lists ones that can't be system-wide: chords, and letters, digits or arrows without Ctrl, Alt or Win (they would stop typing elsewhere). F-keys and media keys can go alone.
+
+### Pause at volume 0 (desktop)
+
+The players pause when their own volume, or the computer's, is turned to 0 or muted (Appearance, on by default, per device). A page can't see the computer's volume, so while a window is playing it sends `POST /api/system-volume` with `watch: true`, and `watch: false` when it stops; a window whose event stream ends stops watching too. While any window watches, the server reads the volume (Windows: `notes-volume.exe`; Linux: `wpctl`, `pactl` or `amixer`, once a second; macOS: `osascript`, once a second) and sends a `system-volume` event when it goes silent or comes back. Only the turn to silent pauses: playing with the volume already at 0 plays, and turning it up starts nothing. `available: false` means there is no way to read it here.
 
 ### Terminal (desktop only)
 

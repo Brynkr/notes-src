@@ -60,7 +60,7 @@ export function openAppWindow(url: string, appDir: string): void {
   openInBrowser(url);
 }
 
-export const WINDOW_FILES = ["Notes.exe", "Microsoft.Web.WebView2.Core.dll", "Microsoft.Web.WebView2.WinForms.dll", "WebView2Loader.dll", "notes-pty.exe", "notes-hotkeys.exe"];
+export const WINDOW_FILES = ["Notes.exe", "Microsoft.Web.WebView2.Core.dll", "Microsoft.Web.WebView2.WinForms.dll", "WebView2Loader.dll", "notes-pty.exe", "notes-hotkeys.exe", "notes-volume.exe"];
 
 /**
  * The portable exe carries the window inside it: write it to <dataDir>/window,

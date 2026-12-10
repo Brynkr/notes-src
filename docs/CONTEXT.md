@@ -49,7 +49,7 @@ The biggest files are marked ⚠. Search them with Grep and read line ranges rat
 - `watcher.ts` (fs.watch and rescans), `search.ts` (FTS5), `settings.ts` (validate, clone or adopt, remote), `config.ts` (config, flags, dirs, password hash).
 - `log.ts` (event log), `diagnostics.ts` (route timings), `appwindow.ts` (opening the native window), `sea.ts` (single-executable mode).
 - IDE mode: `folders.ts` (outside folders), `projectgit.ts` (git for those: commit, pull, push; never destructive), `editorconfig.ts`.
-- Add-ons: `terminal.ts` and `ws.ts` (PTY helper and WebSocket), `music.ts`, `musictags.ts` (library and tag readers) and `musicwrite.ts` (writes edited tags into the owner's files; loaded on first edit), `podcasts.ts` ⚠ and `feeds.ts` (podcast library, Apple directory, RSS/Atom/OPML parser), `hotkeys.ts` (system-wide keys via `notes-hotkeys.exe`), `jama.ts` (Jama hover previews), `secrets.ts`.
+- Add-ons: `terminal.ts` and `ws.ts` (PTY helper and WebSocket), `music.ts`, `musictags.ts` (library and tag readers) and `musicwrite.ts` (writes edited tags into the owner's files; loaded on first edit), `podcasts.ts` ⚠ and `feeds.ts` (podcast library, Apple directory, RSS/Atom/OPML parser), `hotkeys.ts` (system-wide keys via `notes-hotkeys.exe`), `sysvolume.ts` (watches the computer's volume while a window plays, for pause at 0: `notes-volume.exe`, `wpctl`/`pactl`/`amixer`, `osascript`), `jama.ts` (Jama hover previews), `secrets.ts`.
 
 **shared/** (used by both sides; pure, unit-tested)
 - `types.ts`: every API and event type. Change this first when an API changes.
@@ -64,10 +64,11 @@ The biggest files are marked ⚠. Search them with Grep and read line ranges rat
 - `ui/`: `panes.ts`, `sidebar.ts`, `statusbar.ts`, `switcher.ts`, `palette.ts`, `settings.ts`, `appearance.ts` (the Appearance dialog, including the add-on switches), `keyboard.ts`, `history.ts`, `trash.ts`, `diagnostics.ts`, `explorer.ts` and `findinfiles.ts` and `diffview.ts` (IDE mode), `terminal.ts`, `music.ts` ⚠, `musicedit.ts` (the song details / rename artist dialog), `musicdupes.ts` (Duplicates…: take extra copies out of the library), `podcasts.ts` ⚠ (1.9k lines), `dom.ts` (the `h()` helper and icons).
 - `appearance/prefs.ts` (every per-device pref, with validation) and `themes.ts` (colours, contrast-checked). `keys/keys.ts` is the rebindable key table.
 - Obsidian extras (Appearance switch; both load on demand): `editor/obsidian.ts` (hover preview, heading completion, #tags, callouts, folding) and `obsidianapp.ts` (word count, link-rename offer, templates, random note). Pure helpers in `shared/markdown.ts` (tags, headings, templates) and `shared/links.ts` (`renameLinks`, `findMentions`).
+- `pauseatzero.ts`: pause at volume 0 for both players (their own volume, and the computer's from `system-volume` events; wired in `main.ts`).
 - `native.ts` (requests to the desktop window, such as folder pickers), `perfmon.ts`, `errorlog.ts`, `ide.ts` (the IDE chunk's entry).
 
 **Elsewhere**
-- `desktop/`: `windows/NotesWindow.cs` (WebView2 host), `NotesPty.cs`, `NotesHotkeys.cs` (all C# 5, built by `scripts/build-window.mjs`); `notes-window.py` (GTK); `macos/NotesWindow.swift`.
+- `desktop/`: `windows/NotesWindow.cs` (WebView2 host), `NotesPty.cs`, `NotesHotkeys.cs`, `NotesVolume.cs` (all C# 5, built by `scripts/build-window.mjs`); `notes-window.py` (GTK); `macos/NotesWindow.swift`.
 - `scripts/`: `build.mjs` (esbuild; prints app.js size and chunks), `update.mjs`, `package.mjs`, `build-exe.mjs`, `icons.mjs`, `git-hooks/post-merge` (auto-install after main changes).
 - `installer/`: `install.ps1`, `install.sh`, uninstallers, icons.
 

@@ -148,7 +148,7 @@ while (@(Get-NotesWindow).Count -and (Get-Date) -lt $deadline) { Start-Sleep -Mi
 if (@(Get-NotesWindow).Count) { throw 'The Notes window is still open. Close it, then run the installer again.' }
 # The server's helpers (terminal, system-wide music keys) end with it; a running .exe can't be replaced,
 # so give them a moment, then end any left over (they hold nothing of yours).
-function Get-NotesHelpers { @(Get-Process -Name notes-hotkeys, notes-pty -ErrorAction SilentlyContinue | Where-Object { $_.Path -and $_.Path.StartsWith($Dest, [StringComparison]::OrdinalIgnoreCase) }) }
+function Get-NotesHelpers { @(Get-Process -Name notes-hotkeys, notes-volume, notes-pty -ErrorAction SilentlyContinue | Where-Object { $_.Path -and $_.Path.StartsWith($Dest, [StringComparison]::OrdinalIgnoreCase) }) }
 $deadline = (Get-Date).AddSeconds(5)
 while (@(Get-NotesHelpers).Count -and (Get-Date) -lt $deadline) { Start-Sleep -Milliseconds 200 }
 Get-NotesHelpers | Stop-Process -Force -ErrorAction SilentlyContinue
