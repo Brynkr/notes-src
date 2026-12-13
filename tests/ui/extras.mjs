@@ -487,6 +487,54 @@ try {
     assert.equal(await page.$(".image-viewer"), null, "off: nothing opens");
   });
 
+  await step("images in the Linux window: an empty paste asks the window for the clipboard's image; text is pasted as text", async () => {
+    // WebKitGTK gives a paste event nothing for an image on the clipboard: no files, not even a type. The page then
+    // asks the window, which reads the clipboard itself (desktop/notes-window.py); the window is faked here.
+    // (After the image viewer step, which counts this note's pictures.)
+    await openTasks();
+    await page.click(".pane.active .cm-content");
+    await page.keyboard.down("Control");
+    await page.keyboard.press("End");
+    await page.keyboard.up("Control");
+    const images = () => fs.readdirSync(path.join(repo, "Home", "images")).length;
+    const inNote = () => (read(TASKS).match(/!\[\]\(images\//g) ?? []).length;
+    const [files, pictures, shown] = [images(), inNote(), (await page.$$(".pane.active .cm-image img")).length];
+    const asked = await page.evaluate(() => {
+      const c = document.createElement("canvas");
+      c.width = 300;
+      c.height = 200;
+      const g = c.getContext("2d");
+      g.fillStyle = "#b04a3a";
+      g.fillRect(0, 0, 300, 200);
+      const png = c.toDataURL("image/png");
+      const asked = [];
+      window.webkit = {
+        messageHandlers: {
+          notes: {
+            postMessage: (m) => {
+              asked.push(m.split(":")[0]);
+              if (m.startsWith("clipboardImage:")) setTimeout(() => window.__notesNative.reply(m.split(":")[1], png), 50);
+            },
+          },
+        },
+      };
+      const ed = document.querySelector(".pane.active .cm-content");
+      const paste = (dt) => ed.dispatchEvent(new ClipboardEvent("paste", { clipboardData: dt, bubbles: true, cancelable: true }));
+      const text = new DataTransfer();
+      text.setData("text/plain", "pasted words");
+      paste(text);
+      const forText = asked.length;
+      paste(new DataTransfer());
+      return { forText, all: asked };
+    });
+    assert.equal(asked.forText, 0, "pasting text doesn't ask the window");
+    assert.deepEqual(asked.all, ["clipboardImage"], "an empty paste asks the window for the clipboard's image");
+    await waitFor(() => images() === files + 1, "the window's image saved");
+    await waitFor(() => inNote() === pictures + 1 && read(TASKS).includes("pasted words"), "inserted after the pasted text");
+    await page.evaluate(() => delete window.webkit);
+    await page.waitForFunction((n) => document.querySelectorAll(".pane.active .cm-image img").length === n, {}, shown + 1);
+  });
+
   await step("Appearance → Smooth scrolling off: a wheel step scrolls at once", async () => {
     await page.click(`.note-item[data-path="${LONG}"]`);
     await waitFor(async () => (await page.$eval(".pane.active .pane-title", (e) => e.textContent)) === "Long", "long note open");
@@ -702,8 +750,15 @@ try {
     assert.ok(Math.abs(row.bottom - status.top) < 2, "full-width bar sits just above the status bar");
     await shot("42-music-bottom-bar");
 
-    // Clicking the song in the bar opens its album; Space plays and pauses there.
+    // Clicking the song in the bar opens the queue at that song (it has the focus); "Show album" goes to its album.
+    // Space plays and pauses there.
     await page.click(".np-info");
+    await page.waitForSelector(".music-view:not([hidden]) .music-queue .music-track.current");
+    assert.equal(await page.$eval('.music-tabs [data-view="queue"]', (e) => e.getAttribute("aria-selected")), "true", "the Queue tab");
+    assert.deepEqual(await page.$$eval(".music-queue .music-track .mt-title", (els) => els.map((e) => e.textContent)), ["Beep", "Boop"], "the whole queue");
+    assert.equal(await page.evaluate(() => document.activeElement?.matches(".music-queue .music-track.current") && document.activeElement.querySelector(".mt-title").textContent), "Boop", "at the playing song");
+    await shot("42a-music-queue-from-bar");
+    await page.click(".music-queue-album");
     await page.waitForSelector(".music-view:not([hidden]) .music-detail-head");
     assert.equal(await page.$eval(".music-detail-text h3", (e) => e.textContent), "Tests");
     await page.$eval(".music-body", (e) => e.focus());
@@ -866,6 +921,56 @@ try {
     await page.click(".np-bottom .np-shuffle");
     q = await queueNow();
     assert.equal(q.titles[q.cur + 1], "Hoot", "unshuffled again: still next");
+
+    // Drag a song to another place in the queue (a line shows where it goes); Alt+↓ moves the focused one.
+    // The playing song stays the current one wherever it ends up.
+    const dragInQueue = async (from, to, below, shotName) => {
+      const line = await page.evaluate(
+        (from, to, below) => {
+          const rows = document.querySelectorAll(".music-queue .music-track");
+          const dt = (window.__qdt = new DataTransfer());
+          const r = rows[to].getBoundingClientRect();
+          window.__qat = { clientX: r.left + 30, clientY: below ? r.bottom - 4 : r.top + 4 };
+          window.__qrows = [rows[from], rows[to]];
+          rows[from].dispatchEvent(new DragEvent("dragstart", { bubbles: true, cancelable: true, dataTransfer: dt }));
+          rows[to].dispatchEvent(new DragEvent("dragover", { bubbles: true, cancelable: true, dataTransfer: dt, ...window.__qat }));
+          return rows[to].classList.contains(below ? "drop-after" : "drop-before");
+        },
+        from,
+        to,
+        below,
+      );
+      if (shotName) await shot(shotName);
+      await page.evaluate(() => {
+        const [src, dst] = window.__qrows;
+        dst.dispatchEvent(new DragEvent("drop", { bubbles: true, cancelable: true, dataTransfer: window.__qdt, ...window.__qat }));
+        src.dispatchEvent(new DragEvent("dragend", { bubbles: true, dataTransfer: window.__qdt }));
+      });
+      return line;
+    };
+    q = await queueNow();
+    const playingTitle = q.titles[q.cur];
+    const lastI = q.titles.length - 1;
+    assert.equal(await dragInQueue(lastI, 0, false, "43b-music-queue-drag"), true, "a line above the first row while dragging");
+    let moved = await queueNow();
+    assert.deepEqual(moved.titles, [q.titles[lastI], ...q.titles.slice(0, lastI)], "the last song dragged to the top");
+    assert.equal(moved.cur, q.cur === lastI ? 0 : q.cur + 1, "the playing song is still the current one");
+    assert.equal(moved.titles[moved.cur], playingTitle);
+    assert.equal(await page.$$eval(".music-queue .drop-before, .music-queue .drop-after, .music-queue .dragging", (els) => els.length), 0, "no line left behind");
+    // And back down, below the second row.
+    q = moved;
+    assert.equal(await dragInQueue(0, 1, true), true, "a line below the second row");
+    moved = await queueNow();
+    assert.deepEqual(moved.titles, [q.titles[1], q.titles[0], ...q.titles.slice(2)], "dropped below the second row");
+    // Alt+↓ on the focused row: one place down, and the focus goes with it.
+    q = moved;
+    await page.focus(".music-queue .music-track");
+    await combo(["Alt"], "ArrowDown");
+    await waitFor(async () => (await page.$$eval(".music-queue .music-track .mt-title", (els) => els.map((e) => e.textContent))).join() === [q.titles[1], q.titles[0], ...q.titles.slice(2)].join(), "Alt+Down moves the song down");
+    assert.equal(await page.evaluate(() => document.activeElement?.dataset.i), "1", "the moved song keeps the focus");
+    await combo(["Alt"], "ArrowUp");
+    await waitFor(async () => (await page.$$eval(".music-queue .music-track .mt-title", (els) => els.map((e) => e.textContent))).join() === q.titles.join(), "Alt+Up moves it back");
+    assert.equal(await page.$eval(".music-queue .music-track.current .mt-title", (e) => e.textContent), playingTitle, "still the same song playing");
     await page.click('.music-tabs [data-view="albums"]');
 
     // Picking a note in the sidebar closes the library and shows the note.

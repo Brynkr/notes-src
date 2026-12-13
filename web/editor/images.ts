@@ -1,11 +1,13 @@
 // Images in notes: paste or drop an image (or use the pane's image button) and
 // it's shrunk in the browser, saved next to the notes (synced by git like
 // everything else) and embedded as ordinary Markdown: ![](images/….webp).
-// Each image line shows the picture below it.
+// Each image line shows the picture below it. In the Linux window a pasted
+// image comes from the window itself (see pasteFromWindow).
 
 import { Facet, StateField, type EditorState, type Extension, type Range, type Text } from "@codemirror/state";
 import { Decoration, EditorView, WidgetType, type DecorationSet } from "@codemirror/view";
 import { api } from "../api.ts";
+import { clipboardImageNatively, hasNativeClipboard } from "../native.ts";
 import { toast } from "../ui/dom.ts";
 
 /** The note an editor shows (images are stored beside it and resolved relative to it). */
@@ -34,7 +36,7 @@ export async function shrinkImage(file: Blob): Promise<Blob> {
 }
 
 /** Shrink, upload and insert images at `pos` (default: the cursor). */
-export async function insertImages(view: EditorView, files: File[], pos?: number): Promise<void> {
+export async function insertImages(view: EditorView, files: Blob[], pos?: number): Promise<void> {
   const note = view.state.facet(notePath);
   if (!note) return;
   const parts: string[] = [];
@@ -57,8 +59,28 @@ export async function insertImages(view: EditorView, files: File[], pos?: number
   view.dispatch({ changes: { from: at, insert }, selection: { anchor: at + insert.length }, userEvent: "input.paste", scrollIntoView: true });
 }
 
-const imageFiles = (list: DataTransfer | null): File[] =>
-  list ? [...list.files].filter((f) => /^image\/(png|jpeg|webp|gif|bmp)$/.test(f.type)) : [];
+const IMAGE_TYPE = /^image\/(png|jpeg|webp|gif|bmp|avif|tiff)$/;
+
+/** The images in a paste or drop: its files, or (when a browser lists them only there) its file items. */
+function imageFiles(list: DataTransfer | null): File[] {
+  if (!list) return [];
+  const files = [...list.files].filter((f) => IMAGE_TYPE.test(f.type));
+  if (files.length) return files;
+  return [...list.items].filter((i) => i.kind === "file" && IMAGE_TYPE.test(i.type)).flatMap((i) => i.getAsFile() ?? []);
+}
+
+/** Text that a paste would put in (CodeMirror pastes these two). */
+const pastesText = (d: DataTransfer | null) => !!d && !!(d.getData("text/plain") || d.getData("text/uri-list"));
+
+/**
+ * A paste with no image and no text in it, in a WebKit window: the window reads the clipboard's image itself.
+ * WebKitGTK (the Linux window) gives the paste event nothing for an image, not even its type (copied
+ * screenshots, "Copy image" in a browser), and refuses navigator.clipboard.read() from the page.
+ */
+async function pasteFromWindow(view: EditorView): Promise<void> {
+  const image = await clipboardImageNatively();
+  if (image && view.dom.isConnected) await insertImages(view, [image]);
+}
 
 /** Where an image's Markdown points: our /api/file for paths beside the note, or a web address. */
 export function imageUrl(src: string, note: string): string | null {
@@ -191,9 +213,14 @@ export function noteImages(path: string): Extension {
     EditorView.domEventHandlers({
       paste(e, view) {
         const files = imageFiles(e.clipboardData);
-        if (!files.length) return false;
+        if (files.length) {
+          e.preventDefault();
+          void insertImages(view, files);
+          return true;
+        }
+        if (pastesText(e.clipboardData) || !hasNativeClipboard()) return false;
         e.preventDefault();
-        void insertImages(view, files);
+        void pasteFromWindow(view);
         return true;
       },
       drop(e, view) {

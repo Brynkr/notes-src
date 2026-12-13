@@ -8,6 +8,7 @@ gir1.2-webkit2-4.1). No web browser is involved; links to other sites open in
 the default browser. Opening Notes again brings this window to the front.
 """
 
+import base64
 import faulthandler
 import json
 import os
@@ -160,6 +161,11 @@ def origin(url):
     return (parts.scheme, parts.netloc)
 
 
+def clean_id(message):
+    """The request id after "kind:", letters and digits only (it goes back into a script)."""
+    return "".join(ch for ch in message.split(":", 1)[1] if ch.isalnum())[:32]
+
+
 class NotesWindow(Gtk.Application):
     def __init__(self, url, marker):
         port = urlsplit(url).port or 80
@@ -192,7 +198,7 @@ class NotesWindow(Gtk.Application):
             context.set_spell_checking_languages(list(dict.fromkeys(languages)))
             context.set_spell_checking_enabled(True)
 
-        # The page asks for native things by name: "pickFolder:<id>" / "pickFolders:<id>" (on_message).
+        # The page asks for native things by name: "pickFolder:<id>" / "pickFolders:<id>", "clipboardImage:<id>" (on_message).
         content = WebKit2.UserContentManager()
         content.register_script_message_handler("notes")
         content.connect("script-message-received::notes", self.on_message)
@@ -271,11 +277,16 @@ class NotesWindow(Gtk.Application):
             if re.fullmatch(r"[a-z]{1,20}(-hue[0-9]{1,3})?", name):
                 self.set_app_icon(name)
             return
+        # "clipboardImage:<id>" (pasting into a note): WebKitGTK gives the page's paste event nothing for an
+        # image on the clipboard, and refuses the page's own clipboard read, so the window reads it.
+        if message.startswith("clipboardImage:"):
+            self.send_clipboard_image(clean_id(message))
+            return
         # "pickFolder:<id>" (IDE -> Add folder) answers with one path, "pickFolders:<id>" (Music -> Add folder) with a list.
         many = message.startswith("pickFolders:")
         if not (many or message.startswith("pickFolder:")):
             return
-        request = "".join(ch for ch in message.split(":", 1)[1] if ch.isalnum())[:32]
+        request = clean_id(message)
         title = "Add music folders (Ctrl+click to choose several)" if many else "Choose a project folder to show in Notes"
         dialog = Gtk.FileChooserNative.new(title, self.window, Gtk.FileChooserAction.SELECT_FOLDER, "Add folders" if many else "Add folder", "Cancel")
         dialog.set_create_folders(True)
@@ -285,11 +296,46 @@ class NotesWindow(Gtk.Application):
         else:
             picked = None
         dialog.destroy()
-        script = f"window.__notesNative && window.__notesNative.reply({json.dumps(request)}, {json.dumps(picked)})"
+        self.reply(request, picked)
+
+    def reply(self, request, answer):
+        script = f"window.__notesNative && window.__notesNative.reply({json.dumps(request)}, {json.dumps(answer)})"
         if hasattr(self.view, "evaluate_javascript"):
             self.view.evaluate_javascript(script, -1, None, None, None, None, None)
         else:
             self.view.run_javascript(script, None, None, None)
+
+    def send_clipboard_image(self, request):
+        """Answer with the clipboard's image as a PNG data URL (None when there's no image)."""
+
+        def got(_clipboard, pixbuf):
+            if pixbuf is None:
+                self.reply(request, None)
+                return
+            # The page shrinks images to 1600 px on the longest side anyway (web/editor/images.ts); doing it
+            # here first keeps a 4K screenshot from being a 10 MB message. Encoding runs off the main thread.
+            w, h = pixbuf.get_width(), pixbuf.get_height()
+            scale = min(1.0, 1600 / max(w, h, 1))
+            if scale < 1:
+                pixbuf = pixbuf.scale_simple(max(1, round(w * scale)), max(1, round(h * scale)), GdkPixbuf.InterpType.BILINEAR)
+
+            def encode():
+                try:
+                    ok, data = pixbuf.save_to_bufferv("png", [], [])
+                    answer = "data:image/png;base64," + base64.b64encode(data).decode("ascii") if ok else None
+                except GLib.Error as err:
+                    print(f"notes-window: couldn't read the clipboard image: {err}", file=sys.stderr)
+                    answer = None
+
+                def send():
+                    self.reply(request, answer)
+                    return False
+
+                GLib.idle_add(send)
+
+            threading.Thread(target=encode, daemon=True).start()
+
+        Gtk.Clipboard.get(Gdk.SELECTION_CLIPBOARD).request_image(got)
 
     def set_app_icon(self, name):
         scheme, host = origin(self.url)

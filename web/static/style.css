@@ -1423,7 +1423,19 @@ html[data-motion="off"] .np-play.np-loading::after { animation: none; border-rig
 .music-table:not(.music-queue) .music-track { grid-template-columns: 40px minmax(0, 2fr) 64px 28px 28px 28px; }
 .music-table.with-artist:not(.music-queue) .music-track { grid-template-columns: 40px minmax(0, 2fr) minmax(0, 1.2fr) 64px 28px 28px 28px; }
 .music-table.with-album.with-artist:not(.music-queue) .music-track { grid-template-columns: 40px minmax(0, 2fr) minmax(0, 1.2fr) minmax(0, 1.2fr) 64px 28px 28px 28px; }
-.music-queue .music-track { grid-template-columns: 40px minmax(0, 2fr) minmax(0, 1.2fr) 64px 28px 28px; }
+.music-queue .music-track { grid-template-columns: 40px minmax(0, 2fr) minmax(0, 1.2fr) minmax(0, 1.2fr) 64px 28px; }
+/* The queue: drag a song to another place in it; a line above or below the row under the pointer shows where it goes. */
+.music-queue-head { display: flex; align-items: center; gap: 10px; margin: 0 0 8px; padding: 0 8px; font-size: 12.5px; color: var(--muted); }
+.music-queue-hint { color: var(--faint); }
+.music-queue .music-track { position: relative; cursor: grab; }
+.music-queue .music-track.dragging { opacity: 0.5; }
+.music-queue .music-track:is(.drop-before, .drop-after)::after { content: ""; position: absolute; left: 0; right: 0; height: 2px; background: var(--accent); pointer-events: none; }
+.music-queue .music-track.drop-before::after { top: 0; }
+.music-queue .music-track.drop-after::after { bottom: 0; }
+/* On the filled playing row the line is the row's text colour, a little inside its edge (at the edge it merged with the page). */
+.strong-playing .music-queue .music-track.current:is(.drop-before, .drop-after)::after { background: var(--on-accent); left: 6px; right: 6px; }
+.strong-playing .music-queue .music-track.current.drop-before::after { top: 3px; }
+.strong-playing .music-queue .music-track.current.drop-after::after { bottom: 3px; }
 .music-edit-dialog { width: min(480px, 100%); }
 /* Music → Duplicates…: one group per song, a radio per copy (which to keep). */
 .music-dupes-dialog { width: min(720px, 100%); max-height: min(80vh, 900px); }

@@ -1,9 +1,10 @@
 // The music player add-on (desktop only), loaded on demand when it's switched
 // on in Appearance. Three parts:
 //   Player       an <audio> element with a queue, shuffle, repeat, volume, media keys
-//   NowPlaying   the playing bar, in the sidebar, the status bar, or full width
+//   NowPlaying   the playing bar, in the sidebar, the status bar, or full width;
+//                clicking the song in it opens the queue
 //   LibraryView  a simple MusicBee/Resonance-style library over the panes:
-//                albums, artists, songs, folders and the queue; pick what to play
+//                albums, artists, songs, folders and the queue (drag to reorder); pick what to play
 // Files come from the server's music folder (server/music.ts).
 
 import type { MusicLibraryDto, MusicTagResultDto, MusicTrackDto } from "../../shared/types.ts";
@@ -13,6 +14,8 @@ import { hasNativeFolderPicker, pickFolderNatively, pickFoldersNatively } from "
 import { h, icons, toast } from "./dom.ts";
 
 const STORE = "notes-app:music:v1";
+/** A song being dragged within the queue (our own type: panes and editors ignore it). Data: its place in the queue. */
+const QUEUE_DRAG = "application/x-notes-queue";
 type Repeat = "off" | "all" | "one";
 
 const icon = (d: string) =>
@@ -298,6 +301,22 @@ export class Player {
     this.changed();
   }
 
+  /**
+   * Move the queued song at `from` to position `to` (dragged in the queue). The playing song keeps playing
+   * and stays the current one wherever it ends up. With shuffle on this changes the shuffled order only:
+   * turning shuffle off goes back to the order before shuffling, as it always has.
+   */
+  move(from: number, to: number): void {
+    const n = this.queue.length;
+    if (from === to || from < 0 || from >= n || to < 0 || to >= n) return;
+    const [id] = this.queue.splice(from, 1);
+    this.queue.splice(to, 0, id);
+    if (this.index === from) this.index = to;
+    else if (from < this.index && to >= this.index) this.index--;
+    else if (from > this.index && to <= this.index) this.index++;
+    this.changed();
+  }
+
   jump(i: number): void {
     if (i < 0 || i >= this.queue.length) return;
     this.index = i;
@@ -578,12 +597,12 @@ export class NowPlaying {
   /** What's on screen, so an update only touches what changed. */
   private shown: Record<string, string | boolean> = {};
   private lastTimeUpdate = 0;
-  private readonly openCurrent: () => void;
+  private readonly openQueue: () => void;
 
-  constructor(player: Player, openLibrary: () => void, openCurrent: () => void) {
+  constructor(player: Player, openLibrary: () => void, openQueue: () => void) {
     this.player = player;
     this.openLibrary = openLibrary;
-    this.openCurrent = openCurrent;
+    this.openQueue = openQueue;
     this.el = h("div", { class: "now-playing", role: "region", "aria-label": "Music player" });
     player.onChange((kind) => {
       // Nobody can see the window: the position catches up when it shows again.
@@ -628,7 +647,8 @@ export class NowPlaying {
     const prev = this.btn("prev", "Previous", ICONS.prev, () => p.prev());
     const next = this.btn("next", "Next", ICONS.next, () => p.next());
     const coverEl = h("span", { class: "np-cover-slot" });
-    const info = h("button", { class: "np-info", title: "Show this album in the library", onclick: () => (p.current ? this.openCurrent() : this.openLibrary()) }, coverEl, h("span", { class: "np-text" }, title, artist));
+    // The playing song opens the queue: the whole list being played, at this song (drag songs there to reorder them).
+    const info = h("button", { class: "np-info", title: "Show the queue", onclick: () => (p.current ? this.openQueue() : this.openLibrary()) }, coverEl, h("span", { class: "np-text" }, title, artist));
     let seek: HTMLInputElement | null = null;
     let progress: HTMLElement | null = null;
     let time: HTMLElement | null = null;
@@ -864,6 +884,20 @@ export class LibraryView {
       e.preventDefault();
       this.player.toggle();
     });
+  }
+
+  /** The library at the queue, scrolled to the playing song (which has the focus, so the keys work there). */
+  showQueue(): void {
+    this.view = "queue";
+    this.detail = null;
+    this.query = "";
+    this.search.value = "";
+    if (this.isOpen) this.render();
+    else this.open();
+    const row = this.body.querySelector<HTMLElement>(".music-queue .music-track.current");
+    if (!row) return;
+    row.focus({ preventScroll: true });
+    row.scrollIntoView({ block: "center" });
   }
 
   /** The library at the playing song's album. */
@@ -1128,7 +1162,7 @@ export class LibraryView {
    * `box` with the first rows of `items` now and the rest as the end scrolls near
    * (thousands of rows at once take seconds; nobody scrolls through them all).
    */
-  private lazy<T>(box: HTMLElement, items: T[], make: (item: T, i: number) => Node): HTMLElement {
+  private lazy<T>(box: HTMLElement, items: T[], make: (item: T, i: number) => Node, first = FIRST_ROWS): HTMLElement {
     let n = 0;
     const sentinel = h("div", { class: "music-more", "aria-hidden": "true" });
     const more = (count: number) => {
@@ -1137,7 +1171,7 @@ export class LibraryView {
       box.insertBefore(frag, sentinel.parentNode === box ? sentinel : null);
       if (n >= items.length) sentinel.remove();
     };
-    more(FIRST_ROWS);
+    more(first);
     if (n >= items.length) return box;
     box.append(sentinel);
     const near = (bottom: number) => sentinel.isConnected && sentinel.getBoundingClientRect().top - this.body.getBoundingClientRect().top + this.body.scrollTop < bottom;
@@ -1411,20 +1445,125 @@ export class LibraryView {
     );
   }
 
+  /** What's playing and what's next, in play order. Drag a song (or Alt+↑/↓) to change the order. */
   private queueList(): HTMLElement {
     const p = this.player;
     if (!p.queue.length) return h("div", { class: "music-empty" }, h("p", {}, "The queue is empty. Play an album, a song or a folder."));
-    return this.lazy(h("div", { class: "music-table music-queue", role: "grid", "aria-label": "Queue" }), p.queue, (id, i) => {
-      const t = p.track(id);
-      return h(
-        "div",
-        { class: `music-track${i === p.index ? " current" : ""}`, "data-id": id, role: "row", tabindex: "0", ondblclick: () => p.jump(i), onkeydown: (e: KeyboardEvent) => e.key === "Enter" && p.jump(i) },
-        h("span", { class: "mt-num" }, String(i + 1)),
-        h("span", { class: "mt-title" }, t?.title ?? id),
-        h("span", { class: "mt-artist" }, t?.artist ?? ""),
-        h("span", { class: "mt-time" }, formatTime(t?.duration)),
-        h("button", { class: "icon-btn mt-action", title: "Remove from the queue", "aria-label": "Remove from the queue", html: icons.close, onclick: () => (p.removeAt(i), this.render()) }),
-      );
+    const n = p.queue.length;
+    const total = p.queue.reduce((s, id) => s + (p.track(id)?.duration ?? 0), 0);
+    const cur = p.current;
+    const head = h(
+      "div",
+      { class: "music-queue-head" },
+      h("span", {}, [`${n} song${n === 1 ? "" : "s"}`, total ? formatTime(total) : ""].filter(Boolean).join(" · ")),
+      h("span", { class: "music-queue-hint" }, "Drag a song to change the order (or Alt+↑ / Alt+↓)"),
+      h("span", { class: "spacer" }),
+      cur ? h("button", { class: "btn btn-small music-queue-album", title: `Show ${cur.album || "the playing song's album"} in the library`, onclick: () => this.showAlbumOf(cur) }, "Show album") : "",
+    );
+    const box = h("div", { class: "music-table music-queue", role: "grid", "aria-label": "Queue" });
+    this.queueDrag(box);
+    const rows = this.lazy(
+      box,
+      p.queue,
+      (id, i) => {
+        const t = p.track(id);
+        return h(
+          "div",
+          {
+            class: `music-track${i === p.index ? " current" : ""}`,
+            "data-id": id,
+            "data-i": String(i),
+            role: "row",
+            tabindex: "0",
+            draggable: "true",
+            ondblclick: () => p.jump(i),
+            onkeydown: (e: KeyboardEvent) => this.queueKey(e, i),
+          },
+          h("span", { class: "mt-num" }, String(i + 1)),
+          h("span", { class: "mt-title" }, t?.title ?? id),
+          h("span", { class: "mt-artist" }, t?.artist ?? ""),
+          h("span", { class: "mt-album" }, t?.album ?? ""),
+          h("span", { class: "mt-time" }, formatTime(t?.duration)),
+          h("button", { class: "icon-btn mt-action", title: "Remove from the queue", "aria-label": "Remove from the queue", html: icons.close, onclick: () => (p.removeAt(i), this.render()) }),
+        );
+      },
+      // At least as far as the playing song, so it's there to scroll to.
+      Math.max(FIRST_ROWS, p.index + 30),
+    );
+    return h("div", {}, head, rows);
+  }
+
+  private queueKey(e: KeyboardEvent, i: number): void {
+    const row = e.currentTarget as HTMLElement;
+    if (e.key === "Enter") this.player.jump(i);
+    else if (e.altKey && (e.key === "ArrowUp" || e.key === "ArrowDown")) this.moveInQueue(i, e.key === "ArrowUp" ? i - 1 : i + 1);
+    else if (e.ctrlKey || e.metaKey || e.altKey) return;
+    else if (e.key === "ArrowDown") (row.nextElementSibling as HTMLElement | null)?.focus();
+    else if (e.key === "ArrowUp") (row.previousElementSibling as HTMLElement | null)?.focus();
+    else return;
+    e.preventDefault();
+    e.stopPropagation();
+  }
+
+  /** Move a queued song and keep the focus on it in its new place. */
+  private moveInQueue(from: number, to: number): void {
+    if (from === to || to < 0 || to >= this.player.queue.length) return;
+    this.player.move(from, to);
+    this.render();
+    this.body.querySelector<HTMLElement>(`.music-queue .music-track[data-i="${to}"]`)?.focus();
+  }
+
+  /**
+   * Drag and drop inside the queue (HTML drag events, as the sidebar's notes use; they work in every window).
+   * A line above or below the row under the pointer shows where the song goes. Our own type of drag, so
+   * panes and editors ignore it; and only drags that started in this list are taken.
+   */
+  private queueDrag(box: HTMLElement): void {
+    let from = -1;
+    let marked: HTMLElement | null = null;
+    const mark = (row: HTMLElement | null, below = false) => {
+      if (marked && marked !== row) marked.classList.remove("drop-before", "drop-after");
+      marked = row;
+      if (!row) return;
+      row.classList.toggle("drop-after", below);
+      row.classList.toggle("drop-before", !below);
+    };
+    const rowAt = (e: DragEvent) => (e.target instanceof Element ? e.target.closest<HTMLElement>(".music-queue .music-track") : null);
+    const below = (row: HTMLElement, e: DragEvent) => e.clientY > row.getBoundingClientRect().top + row.offsetHeight / 2;
+    box.addEventListener("dragstart", (e) => {
+      const row = rowAt(e);
+      if (!row || !e.dataTransfer) return;
+      from = Number(row.dataset.i);
+      e.dataTransfer.setData(QUEUE_DRAG, String(from));
+      e.dataTransfer.effectAllowed = "move";
+      row.classList.add("dragging");
+    });
+    box.addEventListener("dragover", (e) => {
+      const row = rowAt(e);
+      if (from < 0 || !row) return;
+      e.preventDefault();
+      if (e.dataTransfer) e.dataTransfer.dropEffect = "move";
+      mark(row, below(row, e));
+      // Near the top or bottom of the list: scroll it (dragover keeps coming while the pointer rests there).
+      const r = this.body.getBoundingClientRect();
+      if (e.clientY < r.top + 40) this.body.scrollTop -= 14;
+      else if (e.clientY > r.bottom - 40) this.body.scrollTop += 14;
+    });
+    box.addEventListener("drop", (e) => {
+      const row = rowAt(e);
+      if (from < 0 || !row) return;
+      e.preventDefault();
+      let to = Number(row.dataset.i) + (below(row, e) ? 1 : 0);
+      if (to > from) to--;
+      const start = from;
+      from = -1;
+      mark(null);
+      this.moveInQueue(start, to);
+    });
+    box.addEventListener("dragend", () => {
+      from = -1;
+      mark(null);
+      box.querySelector(".dragging")?.classList.remove("dragging");
     });
   }
 
@@ -1496,10 +1635,7 @@ export class MusicAddon {
     this.bar = new NowPlaying(
       this.player,
       () => this.toggleView(),
-      () => {
-        const t = this.player.current;
-        if (t) this.view.showAlbumOf(t);
-      },
+      () => this.view.showQueue(),
     );
     this.bar.onHidden = (hidden) => {
       const slot = this.bar.el.parentElement;

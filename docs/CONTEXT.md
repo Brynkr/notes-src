@@ -66,7 +66,7 @@ The biggest files are marked ⚠. Search them with Grep and read line ranges rat
 - `appearance/prefs.ts` (every per-device pref, with validation) and `themes.ts` (colours, contrast-checked). `keys/keys.ts` is the rebindable key table.
 - Obsidian extras (Appearance switch; both load on demand): `editor/obsidian.ts` (hover preview, heading completion, #tags, callouts, folding) and `obsidianapp.ts` (word count, link-rename offer, templates, random note). Pure helpers in `shared/markdown.ts` (tags, headings, templates) and `shared/links.ts` (`renameLinks`, `findMentions`).
 - `pauseatzero.ts`: pause at volume 0 for both players (their own volume, and the computer's from `system-volume` events; wired in `main.ts`).
-- `native.ts` (requests to the desktop window, such as folder pickers), `perfmon.ts`, `errorlog.ts`, `ide.ts` (the IDE chunk's entry).
+- `native.ts` (requests to the desktop window: folder pickers, the window icon, and the clipboard's image for pastes in the Linux window, whose WebKitGTK hides it from the page), `perfmon.ts`, `errorlog.ts`, `ide.ts` (the IDE chunk's entry).
 
 **Elsewhere**
 - `desktop/`: `windows/NotesWindow.cs` (WebView2 host), `NotesPty.cs`, `NotesHotkeys.cs`, `NotesVolume.cs` (all C# 5, built by `scripts/build-window.mjs`); `notes-window.py` (GTK); `macos/NotesWindow.swift`.
