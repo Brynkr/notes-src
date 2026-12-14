@@ -896,6 +896,11 @@ html[data-hover="strong"] .pane:not(.active):hover .pane-head .icon-btn { opacit
 
 .app.narrow .goto { width: auto; flex: 1; }
 .app.narrow .goto kbd { display: none; }
+/* Small phones: Settings is in the top bar too, so there's no room for the words. The search icon alone opens Go to. */
+@media (max-width: 440px) {
+  .app.narrow .goto { flex: none; padding: 0 9px; }
+  .app.narrow .goto-text { display: none; }
+}
 .app.narrow .appearance-anchor { position: static; }
 .app.narrow .appearance-panel { position: fixed; top: 48px; left: 8px; right: 8px; width: auto; max-height: calc(100dvh - 64px); }
 

@@ -72,7 +72,7 @@ export class TopBar {
       { class: "topbar" },
       h(
         "button",
-        { class: "goto", title: `Go to a note (${modKey}+P)`, onclick: () => opts.goto() },
+        { class: "goto", title: `Go to a note (${modKey}+P)`, "aria-label": "Go to a note", onclick: () => opts.goto() },
         h("span", { class: "goto-icon", html: icons.search }),
         h("span", { class: "goto-text" }, "Go to note…"),
         h("kbd", {}, `${isMac ? "⌘" : "Ctrl+"}P`),
