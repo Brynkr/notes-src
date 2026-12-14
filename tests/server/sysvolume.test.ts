@@ -134,11 +134,17 @@ process.stdin.resume();
 process.stdin.on("end", () => process.exit(0));`,
     );
     let spawned = 0;
+    const exits: Promise<[number | null, string | null]>[] = [];
     const said: boolean[] = [];
     const sv = new SystemVolume({
       helper: script,
       onChange: (s) => said.push(s),
-      spawnHelper: (file) => (spawned++, spawn(process.execPath, [file], { stdio: ["pipe", "pipe", "ignore"] })),
+      spawnHelper: (file) => {
+        spawned++;
+        const p = spawn(process.execPath, [file], { stdio: ["pipe", "pipe", "ignore"] });
+        exits.push(new Promise((resolve) => p.on("exit", (code, signal) => resolve([code, signal]))));
+        return p;
+      },
     });
     try {
       assert.equal(sv.available, true);
@@ -156,6 +162,7 @@ process.stdin.on("end", () => process.exit(0));`,
       fs.appendFileSync(feed, "0.7 0\n");
       await wait(200);
       assert.deepEqual(said, [false, true], "nothing after it was stopped");
+      assert.deepEqual(await exits[0], [0, null], "its stdin closed, it ended by itself (not killed before it could)");
     } finally {
       sv.stop();
       fs.rmSync(dir, { recursive: true, force: true });

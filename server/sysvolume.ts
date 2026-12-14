@@ -146,8 +146,14 @@ export class SystemVolume {
     this.gen++;
     const p = this.proc;
     this.proc = null;
-    p?.stdin?.end();
-    p?.kill();
+    if (p) {
+      // Closing its stdin ends the helper. Killed only if it's still there in a moment: killing it
+      // straight away cut off its own clean exit (the UI tests' stand-in never got to log "stopped").
+      p.stdin?.end();
+      const kill = setTimeout(() => p.kill(), 2000);
+      kill.unref();
+      p.once("exit", () => clearTimeout(kill));
+    }
     this.silent = null;
   }
 
@@ -166,6 +172,7 @@ export class SystemVolume {
       const p = this.opts.spawnHelper ? this.opts.spawnHelper(file) : spawn(file, [], { stdio: ["pipe", "pipe", "ignore"], windowsHide: true });
       this.proc = p;
       p.on("error", () => undefined); // a missing or blocked helper: no readings
+      p.stdin?.on("error", () => undefined); // it died: EPIPE when stdin is closed
       p.on("exit", () => {
         if (this.proc === p) this.proc = null;
       });

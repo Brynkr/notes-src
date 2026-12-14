@@ -1039,6 +1039,16 @@ try {
         e.dispatchEvent(new Event("input", { bubbles: true }));
       }, v);
     const volumeLog = () => (fs.existsSync(env.FAKE_VOLUME_LOG) ? fs.readFileSync(env.FAKE_VOLUME_LOG, "utf8").trim().split(/\r?\n/) : []);
+    // Watched, and the page has heard the computer's volume is `reading`. The page asks for the watching
+    // 300 ms after it starts playing (so the pause and play between songs don't restart it): wait that out,
+    // then for the stand-in to have printed `reading` last (a fresh one prints it first; one kept running
+    // printed it before), then a moment for the server's event to reach the page. Turning the computer
+    // down before the page has a reading wouldn't pause: the first reading is never a turn to silent.
+    const heard = async (reading, why) => {
+      await sleep(400);
+      await waitFor(() => volumeLog().at(-1) === `said ${reading}`, why);
+      await sleep(200);
+    };
     fs.writeFileSync(env.FAKE_VOLUME, "0.5 0");
     await playAgain("playing (looped)");
     await setVol(0);
@@ -1051,15 +1061,13 @@ try {
     await waitFor(async () => !(await playing()), "muting the player pauses it");
     await page.click(".np-bottom .np-mute"); // unmuted, still paused
     await playAgain("playing again");
-    await waitFor(() => volumeLog().at(-1) === "started", "playing: the computer's volume is watched");
-    await sleep(300); // the stand-in's first reading reached the page
+    await heard("0.5 0", "playing: the computer's volume is watched");
     fs.writeFileSync(env.FAKE_VOLUME, "0 0");
     await waitFor(async () => !(await playing()), "the computer's volume to 0 pauses it");
     await waitFor(() => volumeLog().at(-1) === "stopped", "paused: no longer watched");
     fs.writeFileSync(env.FAKE_VOLUME, "0.5 0");
     await playAgain("playing again");
-    await waitFor(() => volumeLog().at(-1) === "started", "watched again");
-    await sleep(300);
+    await heard("0.5 0", "watched again");
     fs.writeFileSync(env.FAKE_VOLUME, "0.5 1");
     await waitFor(async () => !(await playing()), "muting the computer pauses it");
     fs.writeFileSync(env.FAKE_VOLUME, "0 1");
