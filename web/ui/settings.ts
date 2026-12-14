@@ -3,6 +3,9 @@
 import type { AppInfo, SettingsDto, SettingsPatch } from "../../shared/types.ts";
 import { api } from "../api.ts";
 import { h, icons, toast } from "./dom.ts";
+import type { Appearance } from "../appearance/prefs.ts";
+
+type TabSize = Appearance["tabSize"];
 
 type Field = HTMLInputElement | HTMLSelectElement;
 
@@ -85,6 +88,12 @@ export interface DeviceOptions {
   setPerformance(on: boolean): void;
   jamaPreview(): boolean;
   setJamaPreview(on: boolean): void;
+  /** The Tab widths on offer (passed in: this dialog is its own chunk, so it imports types only). */
+  tabSizes: readonly TabSize[];
+  tabSize(): TabSize;
+  setTabSize(n: TabSize): void;
+  bulletTab(): boolean;
+  setBulletTab(on: boolean): void;
   openDiagnostics(): void;
 }
 
@@ -179,6 +188,9 @@ export class SettingsDialog {
     hostSel.value = s.host === "0.0.0.0" ? "0.0.0.0" : "127.0.0.1";
     this.bind("host", hostSel);
 
+    const tabSel = h("select", { class: "text-input tab-size", onchange: () => this.device.setTabSize(Number(tabSel.value) as TabSize) }, ...this.device.tabSizes.map((n) => h("option", { value: String(n) }, `${n} spaces`))) as HTMLSelectElement;
+    tabSel.value = String(this.device.tabSize());
+
     const pwInput = input({ type: "password", placeholder: s.hasPassword ? "New password" : "At least 8 characters", autocomplete: "new-password" });
 
     this.body.replaceChildren(
@@ -199,6 +211,19 @@ export class SettingsDialog {
       ),
       h("section", {}, h("h3", {}, "This machine"),
         row("Name", this.bind("machineName", input({ value: s.machineName })), "Shown in sync history and on conflict copies."),
+      ),
+      h("section", {}, h("h3", {}, "Editor (this device)"),
+        row("Tab width", tabSel, "How many spaces the Tab key makes. In a note they go in at the cursor; with text selected, Tab indents the lines and Shift+Tab takes an indent off. Code files follow their .editorconfig or their own indentation first."),
+        h("label", { class: "check-row" },
+          h("input", {
+            type: "checkbox",
+            class: "check bullet-tab-toggle",
+            checked: this.device.bulletTab(),
+            onchange: (e: Event) => this.device.setBulletTab((e.target as HTMLInputElement).checked),
+          }),
+          " Enhanced bullet points",
+        ),
+        h("p", { class: "field-hint" }, "Tab on a line that starts with “-” or “.” (also “*”, “+” or a number like “1.”) indents the whole bullet by one Tab, wherever the cursor is. Off: Tab puts spaces at the cursor there too. Both apply at once."),
       ),
       h("section", {}, h("h3", {}, "Performance (this device)"),
         h("label", { class: "check-row" },

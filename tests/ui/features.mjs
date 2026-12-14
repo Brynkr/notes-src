@@ -306,6 +306,64 @@ try {
     await page.keyboard.press("Escape");
   });
 
+  await step("Tab: four spaces at the cursor, a bullet line indents whole; Settings (top bar) changes both", async () => {
+    await combo(["Control"], "KeyP");
+    await page.type(".switcher-input", "Indent drill");
+    await page.waitForSelector(".switcher-row.create");
+    await page.keyboard.press("Enter");
+    await waitFor(async () => (await activeTitle()) === "Indent drill", "created note");
+    await page.keyboard.type("ab");
+    await page.keyboard.press("Tab");
+    await page.keyboard.type("cd\n. dot");
+    await page.keyboard.press("Tab"); // the cursor is at the end: the bullet moves, not the cursor's spot
+    await page.keyboard.type("!");
+    const file = await waitFor(() => files().find((f) => f.endsWith("-indent-drill.md") && read(f).includes("ab    cd\n    . dot!")), "four spaces at the cursor; the bullet indented");
+    await combo(["Shift"], "Tab");
+    await waitFor(() => read(file).includes("ab    cd\n. dot!"), "Shift+Tab takes the indent off");
+    // Settings is in the top bar, right of Appearance (it was in the status bar).
+    assert.equal(await page.$('.statusbar [aria-label="Settings"]'), null);
+    const [ax, sx] = await page.evaluate(() => [".topbar .appearance-btn", '.topbar [aria-label="Settings"]'].map((q) => document.querySelector(q).getBoundingClientRect().left));
+    assert.ok(sx > ax, "Settings sits to the right of Appearance");
+    await page.click('.topbar [aria-label="Settings"]');
+    await page.waitForSelector(".tab-size");
+    assert.equal(await page.$eval(".tab-size", (e) => e.value), "4");
+    assert.equal(await page.$eval(".bullet-tab-toggle", (e) => e.checked), true);
+    await page.select(".tab-size", "2");
+    await page.click(".bullet-tab-toggle");
+    await page.$eval(".tab-size", (e) => e.scrollIntoView({ block: "center" }));
+    await shot("11b-settings-editor");
+    await page.keyboard.press("Escape");
+    await page.waitForSelector(".tab-size", { hidden: true });
+    await page.keyboard.press("Tab"); // bullets off, two spaces: at the cursor
+    await page.keyboard.type("?");
+    await waitFor(() => read(file).includes("ab    cd\n. dot!  ?"), "two spaces at the cursor on a bullet line");
+    await page.click('.topbar [aria-label="Settings"]');
+    await page.waitForSelector(".tab-size");
+    await page.select(".tab-size", "4");
+    await page.click(".bullet-tab-toggle");
+    await page.keyboard.press("Escape");
+    await page.waitForSelector(".tab-size", { hidden: true });
+    // A paragraph indented by one Tab stays a paragraph (not drawn as a code block).
+    await page.keyboard.type("\n\n");
+    await page.keyboard.press("Tab");
+    await page.keyboard.type("plain");
+    await waitFor(() => read(file).includes("?\n\n    plain"), "indented paragraph saved");
+    const fonts = await page.$$eval(".pane.active .cm-line", (lines) =>
+      ["ab    cd", "    plain"].map((text) => {
+        const line = lines.find((l) => l.textContent === text);
+        return getComputedStyle(line.lastElementChild ?? line).fontFamily;
+      }),
+    );
+    assert.equal(fonts[1], fonts[0], "the indented paragraph keeps the note's font");
+    // Selected lines: Tab indents them all.
+    await combo(["Control"], "KeyA");
+    await page.keyboard.press("Tab");
+    await waitFor(() => read(file).includes("    ab    cd\n    . dot!  ?\n    \n        plain"), "Tab indents the selected lines");
+    await combo(["Shift"], "Tab");
+    await waitFor(() => read(file).includes("\nab    cd\n. dot!  ?\n\n    plain"), "Shift+Tab takes it off again");
+    await page.keyboard.press("ArrowRight");
+  });
+
   await step("history shows earlier versions and restores one (undoable)", async () => {
     await combo(["Control"], "KeyP");
     await page.type(".switcher-input", "Weekly review");

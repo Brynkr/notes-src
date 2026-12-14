@@ -31,7 +31,7 @@ import { setJamaPreview, setJamaUrl } from "./editor/jama.ts";
 import { Sidebar } from "./ui/sidebar.ts";
 import { ConflictBanner, originalOf, StatusBar } from "./ui/statusbar.ts";
 import { QuickSwitcher } from "./ui/switcher.ts";
-import { APP_ICONS, AppearanceStore, iconFile, obsidianOn, type Appearance } from "./appearance/prefs.ts";
+import { APP_ICONS, AppearanceStore, iconFile, obsidianOn, TAB_SIZES, type Appearance } from "./appearance/prefs.ts";
 import { setWindowIcon } from "./native.ts";
 import { explainGitProblem } from "../shared/gitproblems.ts";
 import { setMusicAvailable, setPodcastsAvailable, TopBar } from "./ui/appearance.ts";
@@ -453,6 +453,8 @@ function editorPrefs(a = appearance.value): EditorPrefs {
     activeLine: a.activeLine,
     spellcheck: a.spellcheck,
     closeBrackets: a.closeBrackets,
+    tabSize: a.tabSize,
+    bulletTab: a.bulletTab,
     underscoreRules: a.underscoreRules,
     obsidian: obsidianEditor(a),
     minimap: ide.value && a.minimap && !a.performance,
@@ -729,6 +731,11 @@ const makeSettings = (SettingsDialog: typeof import("./ui/settings.ts").Settings
     setPerformance: (on) => appearance.set({ performance: on }),
     jamaPreview: () => appearance.value.jamaPreview,
     setJamaPreview: (on) => appearance.set({ jamaPreview: on }),
+    tabSizes: TAB_SIZES,
+    tabSize: () => appearance.value.tabSize,
+    setTabSize: (n) => appearance.set({ tabSize: n }),
+    bulletTab: () => appearance.value.bulletTab,
+    setBulletTab: (on) => appearance.set({ bulletTab: on }),
     openDiagnostics: () => void openDiagnostics(),
   },
 });
@@ -1112,14 +1119,11 @@ function musicVolume(by: number): boolean {
   return true;
 }
 
-statusbar.el.append(
-  terminalBtn,
-  h("button", { class: "icon-btn", title: `Settings (${isMac ? "⌘" : "Ctrl"}+,)`, "aria-label": "Settings", html: icons.gear, onclick: () => void showSettings() }),
-);
+statusbar.el.append(terminalBtn);
 
 const resizer = h("div", { class: "resizer", role: "separator", "aria-orientation": "vertical", title: "Drag to resize" });
 const scrim = h("div", { class: "scrim", onclick: () => setSidebarOpen(false) });
-const topbar = new TopBar(appearance, { goto: () => switcher.show(), ide });
+const topbar = new TopBar(appearance, { goto: () => switcher.show(), settings: () => void showSettings(), ide });
 topbar.el.prepend(sidebarToggle);
 setSmoothScrolling(appearance.value.smoothScroll);
 /** Appearance → App icon: the tab's icon, and the app window's (taskbar, title bar, dock). */
@@ -1147,7 +1151,7 @@ appearance.onChange((a, changed) => {
   if (changed.includes("imageViewer")) applyImageViewer();
   else if (podcastAddon && changed.some((k) => k.startsWith("podcast"))) podcastAddon.applyPrefs(a);
   const obsidian = changed.some((k) => k === "obsidian" || k.startsWith("obs"));
-  if (obsidian || changed.some((k) => k === "lineNumbers" || k === "activeLine" || k === "spellcheck" || k === "closeBrackets" || k === "underscoreRules" || k === "minimap" || k === "performance")) {
+  if (obsidian || changed.some((k) => k === "lineNumbers" || k === "activeLine" || k === "spellcheck" || k === "closeBrackets" || k === "tabSize" || k === "bulletTab" || k === "underscoreRules" || k === "minimap" || k === "performance")) {
     grid.applyEditorPrefs(editorPrefs(a));
   }
   if (obsidian) {

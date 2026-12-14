@@ -22,7 +22,7 @@ export class TopBar {
   /** Performance mode on/off (same switch as Settings → Performance). */
   readonly perfBtn: HTMLButtonElement;
 
-  constructor(store: AppearanceStore, opts: { goto: () => void; ide: { value: boolean; set(on: boolean): void; onChange(fn: (on: boolean) => void): void } }) {
+  constructor(store: AppearanceStore, opts: { goto: () => void; settings: () => void; ide: { value: boolean; set(on: boolean): void; onChange(fn: (on: boolean) => void): void } }) {
     this.store = store;
     this.minimapBtn = h("button", {
       class: "icon-btn minimap-btn",
@@ -89,6 +89,7 @@ export class TopBar {
       this.perfBtn,
       this.ideBtn,
       h("div", { class: "appearance-anchor" }, this.appearanceBtn, this.panel.el),
+      h("button", { class: "icon-btn settings-btn", title: `Settings (${modKey}+,)`, "aria-label": "Settings", html: icons.gear, onclick: () => opts.settings() }),
     );
     this.panel.onToggle = (open) => this.appearanceBtn.setAttribute("aria-expanded", String(open));
     store.onChange(() => this.render());

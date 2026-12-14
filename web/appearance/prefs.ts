@@ -63,6 +63,10 @@ export interface Appearance {
   spellcheck: boolean;
   /** Typing ( [ { " ' adds the closing one. */
   closeBrackets: boolean;
+  /** Spaces one Tab makes (Settings → Editor). */
+  tabSize: (typeof TAB_SIZES)[number];
+  /** Tab on a bullet line ("- ", ". ", "1. "…) indents the whole bullet (Settings → Editor). */
+  bulletTab: boolean;
   motion: boolean;
   cursor: CursorStyle;
   cursorBlink: boolean;
@@ -214,6 +218,8 @@ export const MUSIC_BARS = ["sidebar", "statusbar", "bottom"] as const;
 export const MUSIC_VIEWS = ["albums", "artists", "songs", "folders"] as const;
 export const MUSIC_SORTS = ["artist", "album", "title", "year"] as const;
 export const PODCAST_VIEWS = ["updates", "following", "discover", "downloads", "playlist"] as const;
+/** Spaces one Tab makes. */
+export const TAB_SIZES = [2, 4, 8] as const;
 export const PODCAST_BACK = [5, 10, 15, 30] as const;
 export const PODCAST_FORWARD = [10, 15, 30, 45, 60] as const;
 
@@ -232,6 +238,8 @@ export const DEFAULTS: Appearance = {
   activeLine: true,
   spellcheck: true,
   closeBrackets: true,
+  tabSize: 4,
+  bulletTab: true,
   motion: true,
   cursor: "line",
   cursorBlink: true,
@@ -339,6 +347,8 @@ export function validate(raw: unknown): Appearance {
     activeLine: typeof r.activeLine === "boolean" ? r.activeLine : d.activeLine,
     spellcheck: typeof r.spellcheck === "boolean" ? r.spellcheck : d.spellcheck,
     closeBrackets: typeof r.closeBrackets === "boolean" ? r.closeBrackets : d.closeBrackets,
+    tabSize: (TAB_SIZES as readonly unknown[]).includes(r.tabSize) ? (r.tabSize as Appearance["tabSize"]) : d.tabSize,
+    bulletTab: typeof r.bulletTab === "boolean" ? r.bulletTab : d.bulletTab,
     motion: typeof r.motion === "boolean" ? r.motion : d.motion,
     cursor: oneOf(r.cursor, Object.keys(CURSORS) as CursorStyle[], d.cursor),
     cursorBlink: typeof r.cursorBlink === "boolean" ? r.cursorBlink : d.cursorBlink,

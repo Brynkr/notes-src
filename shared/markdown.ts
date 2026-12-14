@@ -202,3 +202,13 @@ export function countWords(text: string): number {
   const m = text.match(/[\p{L}\p{N}]+(?:['’\-][\p{L}\p{N}]+)*/gu);
   return m ? m.length : 0;
 }
+
+const BULLET_LINE = /^[ \t]*(?:[-*+.]|\d{1,9}[.)])(?:[ \t]|$)/;
+/**
+ * A line that starts a bullet: "-", "*", "+" or "." (the owner's own), or a
+ * number ("1." / "1)"), then a space or the end of the line. So "- [ ] task" is
+ * one; "---", "-5" and ".gitignore" aren't.
+ */
+export function isBulletLine(line: string): boolean {
+  return BULLET_LINE.test(line);
+}

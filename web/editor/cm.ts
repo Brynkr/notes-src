@@ -4,10 +4,10 @@
 // many views, so two panes can never overwrite each other.
 
 import { closeBrackets, closeBracketsKeymap } from "@codemirror/autocomplete";
-import { defaultKeymap, history, historyField, historyKeymap, indentWithTab, undoDepth as undoDepthOf } from "@codemirror/commands";
+import { defaultKeymap, history, historyField, historyKeymap, undoDepth as undoDepthOf } from "@codemirror/commands";
 import { ownedRuns } from "./commands.ts";
 import { markdown, markdownLanguage } from "@codemirror/lang-markdown";
-import { HighlightStyle, syntaxHighlighting, indentOnInput, bracketMatching } from "@codemirror/language";
+import { HighlightStyle, syntaxHighlighting, indentOnInput, indentUnit, bracketMatching } from "@codemirror/language";
 import { highlightSelectionMatches, search, searchKeymap } from "@codemirror/search";
 import { Annotation, Compartment, EditorSelection, EditorState, Facet, Prec, Transaction, type Extension, type Text } from "@codemirror/state";
 import { crosshairCursor, drawSelection, EditorView, highlightActiveLine, highlightActiveLineGutter, keymap, lineNumbers, placeholder, dropCursor, rectangularSelection } from "@codemirror/view";
@@ -24,6 +24,7 @@ import { noteImages } from "./images.ts";
 import { taskCheckboxes } from "./tasks.ts";
 import { markdownTables } from "./tables.ts";
 import { underscoreRules } from "./rules.ts";
+import { tabKey, tabOptions } from "./tabkey.ts";
 import { linkAtCursor, setHeadingCompleter, wikiLinks, type LinkHost } from "./wikilinks.ts";
 
 /** Marks transactions that replay another pane's edit, so they aren't echoed back. */
@@ -134,6 +135,10 @@ export interface EditorPrefs {
   minimap: boolean;
   /** Typing an opening bracket or quote adds the closing one. */
   closeBrackets: boolean;
+  /** Spaces one Tab makes (code files: unless .editorconfig or the file itself says otherwise). */
+  tabSize: number;
+  /** Notes: Tab on a bullet line indents the whole bullet. */
+  bulletTab: boolean;
   /** Notes: a line of three underscores is drawn as a rule. */
   underscoreRules: boolean;
   /** Obsidian extras for notes' editors (web/editor/obsidian.ts, loaded on demand); null = off. */
@@ -151,8 +156,13 @@ function extrasExtension(perf: boolean, notePath: string | null): Extension {
   if (perf) return notePath ? markdownLang(false) : [];
   return [jamaLinks, highlightSelectionMatches(), notePath ? [markdownLang(true), noteImages(notePath)] : []];
 }
+/**
+ * No indented code blocks: Tab makes four spaces, and a paragraph indented by
+ * one Tab would otherwise be drawn as code. Fenced blocks (```) are the way.
+ */
+const noIndentedCode = { remove: ["IndentedCode"] };
 function markdownLang(fences: boolean): Extension {
-  return markdown({ base: markdownLanguage, codeLanguages: fences ? fenceLanguage : undefined });
+  return markdown({ base: markdownLanguage, codeLanguages: fences ? fenceLanguage : undefined, extensions: noIndentedCode });
 }
 /** The buffer each editor shows. */
 const bufferOfView = new WeakMap<EditorView, NoteBuffer>();
@@ -240,6 +250,9 @@ function prefsExtension(p: EditorPrefs, code: boolean): Extension {
     p.activeLine && !p.performance ? highlightActiveLine() : [],
     p.closeBrackets ? [closeBrackets(), keymap.of(closeBracketsKeymap)] : [],
     p.underscoreRules && !code ? underscoreRules : [],
+    // Low: a language's own unit (Python) and a code file's known indent come first.
+    Prec.low(indentUnit.of(" ".repeat(p.tabSize))),
+    tabOptions({ atCursor: !code, bullets: p.bulletTab }),
     EditorView.contentAttributes.of({ spellcheck: String(spell), autocorrect: spell ? "on" : "off", autocapitalize: code ? "off" : "sentences" }),
   ];
 }
@@ -360,7 +373,7 @@ export function createEditor(opts: {
             },
           },
           ...basicKeys,
-          indentWithTab,
+          tabKey,
         ]),
         theme,
         EditorView.domEventHandlers({

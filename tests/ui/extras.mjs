@@ -269,7 +269,7 @@ try {
 
     // Settings shows it's saved (not the value); Test works with what's saved.
     await page.mouse.move(5, 5);
-    await page.click('.statusbar [aria-label="Settings"]');
+    await page.click('.topbar [aria-label="Settings"]');
     await page.waitForSelector(".jama-secret");
     assert.match(await page.$eval(".jama-secret", (e) => e.placeholder), /Saved in memory/);
     assert.equal(await page.$eval(".jama-secret", (e) => e.value), "");

@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { describe, test } from "node:test";
 import { findMentions, linkFirstMention, renameLinks } from "../../shared/links.ts";
-import { countWords, fillTemplate, findHeading, hasTag, inlineTags, noteHeadings, noteTags, sectionText } from "../../shared/markdown.ts";
+import { countWords, fillTemplate, findHeading, hasTag, inlineTags, isBulletLine, noteHeadings, noteTags, sectionText } from "../../shared/markdown.ts";
 
 describe("Obsidian extras: tags", () => {
   test("inline #tags: not headings, numbers, code or URLs", () => {
@@ -88,5 +88,14 @@ describe("Obsidian extras: renaming links and mentions", () => {
     assert.equal(linkFirstMention("see garden plan", "Garden plan"), "see [[Garden plan|garden plan]]");
     assert.equal(linkFirstMention("see Garden plan", "Garden plan"), "see [[Garden plan]]");
     assert.equal(linkFirstMention("[[Garden plan]]", "Garden plan"), null);
+  });
+});
+
+describe("bullet lines (Tab indents the whole bullet)", () => {
+  test("-, ., *, + and numbers, then a space or the end of the line", () => {
+    for (const line of ["- item", ". item", "* item", "+ item", "1. item", "12) item", "-", ".", "    - nested", "\t. tabbed", "- [ ] task"]) assert.equal(isBulletLine(line), true, line);
+  });
+  test("not rules, numbers, file names or plain text", () => {
+    for (const line of ["", "---", "-5 degrees", ".gitignore", "...and so on", "text - dash", "1.5 litres", "# - heading", "| - | cell |"]) assert.equal(isBulletLine(line), false, line);
   });
 });
