@@ -28,9 +28,14 @@ export function relativeTime(ms: number, now = Date.now()): string {
   const hr = Math.round(m / 60);
   if (hr < 24) return `${hr} h ago`;
   const d = new Date(ms);
-  const sameYear = d.getFullYear() === new Date(now).getFullYear();
-  return d.toLocaleDateString(undefined, sameYear ? { day: "numeric", month: "short" } : { day: "numeric", month: "short", year: "numeric" });
+  if (now !== yearOf.now) yearOf = { now, year: new Date(now).getFullYear() };
+  return (d.getFullYear() === yearOf.year ? (dayMonth ??= new Intl.DateTimeFormat(undefined, { day: "numeric", month: "short" })) : (dayMonthYear ??= new Intl.DateTimeFormat(undefined, { day: "numeric", month: "short", year: "numeric" }))).format(d);
 }
+// One formatter each, made on first use: toLocaleDateString builds one per call,
+// which cost about 60 ms for a list of 2,000 notes older than a day.
+let dayMonth: Intl.DateTimeFormat | null = null;
+let dayMonthYear: Intl.DateTimeFormat | null = null;
+let yearOf = { now: 0, year: 0 };
 
 export const isMac = /Mac|iPhone|iPad/.test(navigator.platform);
 export const modKey = isMac ? "⌘" : "Ctrl";
