@@ -737,6 +737,10 @@ try {
     assert.equal(await page.evaluate(() => JSON.parse(localStorage.getItem("notes-app:appearance:v1")).musicSort), "title", "sort kept on this device");
 
     // Esc closes the library; the bar can move to the status bar or a full-width row.
+    // The album played above may still be on its first song: the songs are a second long, and each tag
+    // edit above reloaded the playing song where it was, so whether Beep has ended by now is a matter of
+    // milliseconds. Wait for Boop, so the reload below has one song to remember.
+    await waitFor(() => page.$eval(".np-title", (e) => e.textContent === "Boop"), "the album has reached its second song", 10_000);
     await page.keyboard.press("Escape");
     await page.waitForSelector(".music-view[hidden]");
     await page.evaluate(() => {
