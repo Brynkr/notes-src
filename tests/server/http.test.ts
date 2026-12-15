@@ -812,6 +812,11 @@ describe("HTTP API: music", () => {
       const cover = await fetch(`${s.base}/api/music/cover?id=${id}`);
       assert.equal(cover.headers.get("content-type"), "image/png");
       assert.deepEqual(Buffer.from(await cover.arrayBuffer()), PNG);
+      // An hour without a token in the address; for good with one (the library's coverVersion, which changes when pictures may have).
+      assert.equal(cover.headers.get("cache-control"), "private, max-age=3600");
+      const kept = await fetch(`${s.base}/api/music/cover?id=${id}&v=${music.coverVersion.toString(36)}`);
+      assert.equal(kept.headers.get("cache-control"), "private, max-age=31536000, immutable");
+      assert.deepEqual(Buffer.from(await kept.arrayBuffer()), PNG);
       assert.equal((await fetch(`${s.base}/api/music/rescan`, { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" })).status, 403, "CSRF header required");
       assert.equal((await fetch(`${s.base}/api/music/rescan`, { method: "POST", headers: { "Content-Type": "application/json", "X-Notes-App": "1" }, body: "{}" })).status, 200);
       await music.idle();
@@ -938,6 +943,83 @@ test("the page's ETag covers its security headers: a copy cached under an older 
     assert.equal(fresh.status, 304);
     assert.equal(fresh.headers.get("content-security-policy"), csp, "a 304 carries the policy too");
   } finally {
+    await s.close();
+    fs.rmSync(s.dir, { recursive: true, force: true });
+  }
+});
+
+test("the app's files: hashed chunks are kept for good, the rest revalidates; an unchanged file isn't read again", async () => {
+  const s = await start();
+  const js = "export const x = 1;\n".repeat(200); // over 1 KB: gzipped when asked
+  const write = (rel: string, text: string) => {
+    fs.mkdirSync(path.dirname(`${s.dir}/${rel}`), { recursive: true });
+    fs.writeFileSync(`${s.dir}/${rel}`, text);
+  };
+  write("index.html", "<!doctype html><title>Notes</title>");
+  write("app.js", js);
+  write("sw.js", "// worker\n");
+  write("style.css", "body{}\n");
+  write("chunks/editor-C7TPOMWH.js", js);
+  write("chunks/editor-C7TPOMWH.js.map", "{}");
+  write("chunks/notes.js", js); // in the folder, but no hash in its name
+  const realRead = fs.readFileSync;
+  const reads: string[] = [];
+  fs.readFileSync = ((p: fs.PathOrFileDescriptor, ...rest: unknown[]) => {
+    reads.push(String(p));
+    return (realRead as (...a: unknown[]) => unknown)(p, ...rest);
+  }) as typeof fs.readFileSync;
+  const readsOf = (name: string) => reads.filter((p) => p.endsWith(name)).length;
+  try {
+    // Named by their content (esbuild's chunks/[name]-[hash]): the browser needn't ask again.
+    for (const u of ["/chunks/editor-C7TPOMWH.js", "/chunks/editor-C7TPOMWH.js.map"]) {
+      const r = await fetch(s.base + u);
+      assert.equal(r.status, 200, u);
+      assert.equal(r.headers.get("cache-control"), "public, max-age=31536000, immutable", u);
+      assert.ok(r.headers.get("etag"), u);
+    }
+    // Everything whose name stays the same across builds is checked each time.
+    const etags: Record<string, string> = {};
+    for (const u of ["/", "/app.js", "/sw.js", "/style.css", "/chunks/notes.js"]) {
+      const r = await fetch(s.base + u);
+      assert.equal(r.status, 200, u);
+      assert.equal(r.headers.get("cache-control"), "no-cache", u);
+      etags[u] = r.headers.get("etag")!;
+      await r.arrayBuffer();
+    }
+    assert.equal(await (await fetch(`${s.base}/app.js`)).text(), js);
+
+    // The page's copy is current: 304, and the file isn't read (or hashed) to find that out.
+    const before = readsOf("app.js");
+    for (let i = 0; i < 3; i++) {
+      const r = await fetch(`${s.base}/app.js`, { headers: { "If-None-Match": etags["/app.js"] } });
+      assert.equal(r.status, 304);
+      assert.equal(r.headers.get("etag"), etags["/app.js"]);
+      assert.equal(r.headers.get("cache-control"), "no-cache");
+    }
+    assert.equal(readsOf("app.js"), before, "three revalidations, no read");
+    // Sent whole again (gzipped): still no read, the compressed copy is kept.
+    assert.equal(await (await fetch(`${s.base}/app.js`)).text(), js);
+    assert.equal(readsOf("app.js"), before);
+
+    // A new build: other bytes at the same name (here the same size, a later time) get a new ETag and are sent.
+    const next = js.replace("x = 1", "x = 2");
+    write("app.js", next);
+    const later = new Date(Date.now() + 5000);
+    fs.utimesSync(`${s.dir}/app.js`, later, later);
+    const changed = await fetch(`${s.base}/app.js`, { headers: { "If-None-Match": etags["/app.js"] } });
+    assert.equal(changed.status, 200);
+    assert.notEqual(changed.headers.get("etag"), etags["/app.js"]);
+    assert.equal(await changed.text(), next);
+    // Gone, a folder, or outside the web folder: 404 as before.
+    fs.rmSync(`${s.dir}/style.css`);
+    assert.equal((await fetch(`${s.base}/style.css`, { headers: { "If-None-Match": etags["/style.css"] } })).status, 404);
+    assert.equal((await fetch(`${s.base}/chunks/nope-ABCDEFGH.js`)).status, 404);
+    assert.equal((await fetch(`${s.base}/..%2f..%2fetc/passwd.txt`)).status, 404);
+    const head = await fetch(`${s.base}/app.js`, { method: "HEAD" });
+    assert.equal(head.status, 200);
+    assert.equal((await head.arrayBuffer()).byteLength, 0);
+  } finally {
+    fs.readFileSync = realRead;
     await s.close();
     fs.rmSync(s.dir, { recursive: true, force: true });
   }

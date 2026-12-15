@@ -71,6 +71,37 @@ describe("git refuses a new note", () => {
     assert.deepEqual((await A.sync()).skipped, []);
   });
 
+  test("ignored notes are looked for once per sync, also when a note is saved while it fetches", async () => {
+    const ran: string[][] = [];
+    let duringFetch: (() => void) | null = null;
+    const A = world.machine("A", {}, { onSpawn: (args) => (ran.push(args), args[0] === "fetch" && duringFetch?.()) });
+    A.write("Home/a.md", "# A\n");
+    A.write(".gitignore", "*secret*\n");
+    A.write("Home/secret.md", "# Secret\n");
+    assert.equal((await A.sync()).state, "synced");
+    const looks = () => ran.filter((a) => a[0] === "ls-files" && a.includes("--ignored")).length;
+    const ignored = [{ path: "Home/secret.md", size: 0, reason: "ignored" }];
+
+    ran.length = 0;
+    let st = await A.sync();
+    assert.equal(looks(), 1, "one walk of the folder for ignored notes, not one per phase");
+    assert.deepEqual(st.skipped, ignored);
+
+    // Saved between the commit and the merge: the merge phase commits it; the ignored note is still reported.
+    ran.length = 0;
+    duringFetch = () => A.write("Home/b.md", "# B\n");
+    st = await A.sync();
+    duringFetch = null;
+    assert.equal(st.state, "synced");
+    assert.equal(looks(), 1);
+    assert.deepEqual(st.skipped, ignored);
+    assert.ok(sh(world.remote, "ls-tree", "-r", "--name-only", "main").includes("Home/b.md"), "the note saved during the fetch was pushed");
+
+    // The next sync looks again: a note allowed since then stops being reported.
+    A.write(".gitignore", "");
+    assert.deepEqual((await A.sync()).skipped, []);
+  });
+
   test("a wholly ignored mode folder is reported once", async () => {
     const { A, store } = await machine();
     A.write(".gitignore", "Work/\nbuild/\n");

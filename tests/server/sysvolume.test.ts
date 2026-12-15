@@ -4,7 +4,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { describe, test } from "node:test";
-import { isSilent, parseAmixer, parseHelperLine, parseOsascript, parsePactl, parseWpctl, SystemVolume, type VolumeReading } from "../../server/sysvolume.ts";
+import { isOutputEvent, isSilent, parseAmixer, parseHelperLine, parseOsascript, parsePactl, parseWpctl, SystemVolume, type VolumeReading } from "../../server/sysvolume.ts";
 
 const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
@@ -34,6 +34,15 @@ describe("system volume: reading the audio tools' output", () => {
     assert.deepEqual(parseOsascript("output volume:50, input volume:75, alert volume:100, output muted:true\n"), { level: 0.5, muted: true });
     assert.deepEqual(parseOsascript("output volume:missing value, input volume:missing value, alert volume:100, output muted:false\n"), { level: 1, muted: false }, "an output without a volume: only mute counts");
     assert.equal(parseOsascript("execution error"), null);
+  });
+  test("pactl subscribe's events: a sink, the server or a card changing means read again; streams and clients don't", () => {
+    // As `LC_ALL=C pactl subscribe` prints them (PulseAudio's pactl; pipewire-pulse answers the same).
+    for (const line of ["Event 'change' on sink #53", "Event 'new' on sink #61", "Event 'remove' on sink #61", "Event 'change' on server #4294967295", "Event 'change' on card #42"]) {
+      assert.equal(isOutputEvent(line), true, line);
+    }
+    for (const line of ["Event 'new' on sink-input #120", "Event 'change' on sink-input #120", "Event 'remove' on sink-input #120", "Event 'change' on source #3", "Event 'new' on source-output #9", "Event 'new' on client #57", "Event 'new' on module #30", "Connection failure: Connection refused", ""]) {
+      assert.equal(isOutputEvent(line), false, line);
+    }
   });
   test("the Windows helper's lines", () => {
     assert.deepEqual(parseHelperLine("0.42 0"), { level: 0.42, muted: false });
@@ -165,6 +174,146 @@ process.stdin.on("end", () => process.exit(0));`,
       assert.deepEqual(await exits[0], [0, null], "its stdin closed, it ended by itself (not killed before it could)");
     } finally {
       sv.stop();
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  /** A stand-in for `pactl subscribe`: prints what the test appends to `feed`; `dieAfterMs` > 0: exits with code 1 by itself. */
+  function subscriber(dir: string, dieAfterMs = 0) {
+    const feed = path.join(dir, "events.txt");
+    const script = path.join(dir, "fake-subscribe.mjs");
+    fs.writeFileSync(feed, "");
+    fs.writeFileSync(
+      script,
+      `import fs from "node:fs";
+let sent = 0;
+setInterval(() => { const lines = fs.readFileSync(${JSON.stringify(feed)}, "utf8").split("\\n").filter(Boolean); for (; sent < lines.length; sent++) console.log(lines[sent]); }, 5);
+${dieAfterMs ? `setTimeout(() => process.exit(1), ${dieAfterMs});` : ""}`,
+    );
+    const procs: ReturnType<typeof spawn>[] = [];
+    return {
+      procs,
+      say: (...lines: string[]) => fs.appendFileSync(feed, lines.join("\n") + "\n"),
+      clear: () => fs.writeFileSync(feed, ""),
+      start: () => {
+        const p = spawn(process.execPath, [script], { stdio: ["ignore", "pipe", "ignore"] });
+        procs.push(p);
+        return p;
+      },
+    };
+  }
+  const gone = (p: ReturnType<typeof spawn>) => p.exitCode !== null || p.signalCode !== null;
+
+  test("with change events (pactl subscribe): read once, then only when a sink or the server changes; nothing left running after", async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "notes-volume-"));
+    const { st, reader } = fake();
+    const sub = subscriber(dir);
+    const said: boolean[] = [];
+    const sv = new SystemVolume({ readers: [reader], interval: 10, subscribe: sub.start, onChange: (s) => said.push(s) });
+    try {
+      await wait(60);
+      assert.equal(sub.procs.length, 0, "nothing started before anyone watches");
+      sv.watch("window-aaaa", true);
+      await wait(250);
+      assert.deepEqual(said, [false], "the first reading is told");
+      assert.equal(sub.procs.length, 1);
+      assert.equal(st.reads, 1, "one reading, then it waits for an event: no reading every interval");
+
+      // Streams starting and stopping (every song does that) and other clients don't make it read.
+      st.now = { level: 0, muted: false };
+      sub.say("Event 'new' on sink-input #120", "Event 'change' on sink-input #120", "Event 'new' on client #57", "Event 'change' on source #3", "Event 'remove' on sink-input #120");
+      await wait(250);
+      assert.equal(st.reads, 1);
+      assert.deepEqual(said, [false]);
+      // The volume keys: a burst of events on the sink is read once or twice, not once each.
+      sub.say(...Array.from({ length: 20 }, () => "Event 'change' on sink #53"));
+      await wait(300);
+      assert.deepEqual(said, [false, true]);
+      assert.ok(st.reads >= 2 && st.reads <= 3, `a burst is one reading or two, got ${st.reads - 1}`);
+      // Another output chosen: the server changes.
+      const before = st.reads;
+      st.now = { level: 0.6, muted: false };
+      sub.say("Event 'change' on server #4294967295");
+      await wait(250);
+      assert.deepEqual(said, [false, true, false]);
+      assert.equal(st.reads, before + 1);
+
+      sv.release("window-aaaa");
+      await wait(150);
+      assert.ok(gone(sub.procs[0]), "the subscription ends when nothing plays");
+      sub.say("Event 'change' on sink #53");
+      await wait(150);
+      assert.equal(st.reads, before + 1, "and nothing reads");
+      // Playing again: a new subscription, a first reading.
+      sub.clear(); // (the stand-in would say its old lines again)
+      sv.watch("window-aaaa", true);
+      await wait(250);
+      assert.equal(sub.procs.length, 2);
+      assert.equal(st.reads, before + 2);
+    } finally {
+      sv.stop();
+      for (const p of sub.procs) p.kill();
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("no change events here (no pactl, or it can't connect, or it dies): back to reading every interval", async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "notes-volume-"));
+    try {
+      // It exits straight away, as pactl does with no PulseAudio to talk to.
+      {
+        const { st, reader } = fake();
+        const sub = subscriber(dir, 1);
+        const said: boolean[] = [];
+        const sv = new SystemVolume({ readers: [reader], interval: 10, subscribe: sub.start, onChange: (s) => said.push(s) });
+        sv.watch("window-aaaa", true);
+        await wait(300);
+        assert.equal(sub.procs.length, 1, "tried once");
+        const reads = st.reads;
+        st.now = { level: 0, muted: true };
+        await wait(150);
+        assert.ok(st.reads > reads + 3, "polling again");
+        assert.deepEqual(said, [false, true]);
+        sv.stop();
+        // The next play tries the events again (PulseAudio may be back).
+        sv.watch("window-aaaa", true);
+        await wait(200);
+        assert.equal(sub.procs.length, 2);
+        sv.stop();
+      }
+      // The program isn't there at all: not tried again until the server restarts.
+      {
+        const { st, reader } = fake();
+        let tries = 0;
+        const sv = new SystemVolume({ readers: [reader], interval: 10, subscribe: () => (tries++, spawn(path.join(dir, "no-pactl-here"), ["subscribe"], { stdio: ["ignore", "pipe", "ignore"] })), onChange: () => undefined });
+        sv.watch("window-aaaa", true);
+        await wait(150);
+        assert.ok(st.reads > 3, "polling");
+        sv.stop();
+        sv.watch("window-aaaa", true);
+        await wait(100);
+        assert.equal(tries, 1, "a missing program isn't looked for at each play");
+        sv.stop();
+      }
+      // It dies in the middle of a song: polling takes over at once.
+      {
+        const { st, reader } = fake();
+        const sub = subscriber(dir, 150);
+        const said: boolean[] = [];
+        const sv = new SystemVolume({ readers: [reader], interval: 10, subscribe: sub.start, onChange: (s) => said.push(s) });
+        sv.watch("window-aaaa", true);
+        await wait(100);
+        assert.ok(st.reads <= 2, "event-driven at first");
+        await wait(250);
+        st.now = { level: 0, muted: false };
+        await wait(100);
+        assert.deepEqual(said, [false, true], "the change is seen without an event");
+        sv.stop();
+        const after = st.reads;
+        await wait(60);
+        assert.ok(st.reads <= after + 1, "stopped");
+      }
+    } finally {
       fs.rmSync(dir, { recursive: true, force: true });
     }
   });

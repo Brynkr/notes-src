@@ -224,6 +224,43 @@ describe("music library", () => {
     );
   });
 
+  test("the covers' token (for addresses a page may keep for good): the same until pictures may have changed, and across a restart", async () => {
+    await withFiles({ "Lab/01 - Beep.wav": wav(1, { title: "Beep" }), "Lab/cover.png": PNG }, async (dir) => {
+      const cacheFile = path.join(dir, "..", path.basename(dir) + "-cache.json");
+      try {
+        const lib = new MusicLibrary({ cacheFile });
+        lib.setFolder(path.join(dir, "Lab"));
+        await lib.idle();
+        const v1 = lib.coverVersion;
+        assert.ok(v1 > 0);
+        // A scan that finds nothing different (the app's own, at start-up or after a folder was put back): the same.
+        await lib.rescan();
+        assert.equal(lib.coverVersion, v1);
+        // A restart with nothing changed: the same, so the browser's copies still count.
+        const again = new MusicLibrary({ cacheFile });
+        again.setFolder(path.join(dir, "Lab"));
+        await again.idle();
+        assert.equal(again.coverVersion, v1);
+        // A song changed on disk: found by the scan, a new token.
+        await new Promise((r) => setTimeout(r, 20));
+        fs.writeFileSync(path.join(dir, "Lab", "01 - Beep.wav"), wav(1, { title: "Beep, again" }));
+        await again.rescan();
+        const v2 = again.coverVersion;
+        assert.ok(v2 > v1);
+        // Rescan asked for by the owner (a cover.jpg swapped: no song's file says so): a new token too.
+        await new Promise((r) => setTimeout(r, 20));
+        await again.rescan(true);
+        const v3 = again.coverVersion;
+        assert.ok(v3 > v2);
+        const third = new MusicLibrary({ cacheFile });
+        assert.equal(third.coverVersion, v3, "known straight from the cache file, before any scan");
+      } finally {
+        fs.rmSync(cacheFile, { force: true });
+        fs.rmSync(cacheFile.replace(/\.json$/, ".hidden.json"), { force: true });
+      }
+    });
+  });
+
   test("changing the folders: the song that's playing is still served (file and cover) until the new scan is in", async () => {
     await withFiles(
       {

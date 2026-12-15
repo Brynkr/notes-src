@@ -7,7 +7,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 import { afterEach, beforeEach, describe, test } from "node:test";
-import { GitError } from "../../server/git.ts";
+import { GitError, readsOnly } from "../../server/git.ts";
 import { SyncEngine, SyncScheduler } from "../../server/sync.ts";
 import { makeWorld, sh, type World } from "../helpers.ts";
 
@@ -99,6 +99,48 @@ describe("a hung connection", () => {
     assert.match(st.message ?? "", /timed out after 500 ms/);
     assert.equal(st.ahead, 1, "committed here, waiting to be pushed");
     assert.ok(took < 4000, `the sync gave up near the timeout, took ${Math.round(took)} ms`);
+  });
+
+  test("history (log, cat-file) doesn't wait behind a fetch; commands that touch the working tree or the index still do", { skip: !posix }, async () => {
+    const A = world.machine("A");
+    A.write("a.md", "# A\n\nfirst\n");
+    assert.equal((await A.sync()).state, "synced");
+    hungTransport(8);
+    sh(A.dir, "remote", "set-url", "origin", "ssh://git@notes.invalid/notes.git");
+
+    const t0 = performance.now();
+    const since = () => performance.now() - t0;
+    const took: Record<string, number> = {};
+    const fetch = A.git.run(["fetch", "--quiet", "origin"], { timeoutMs: 2500 }).catch(() => (took.fetch = since()));
+    const log = A.git.run(["log", "-1", "--format=%s", "--", "a.md"]).then((r) => ((took.log = since()), r.stdout.trim()));
+    const blob = A.git.run(["cat-file", "blob", "HEAD:a.md"], { binary: true }).then((r) => ((took.blob = since()), r.stdout));
+    const status = A.git.run(["status", "--porcelain"]).then(() => (took.status = since()));
+    assert.match(await log, /^auto: /);
+    assert.equal(await blob, "# A\n\nfirst\n");
+    await Promise.all([fetch, status]);
+    assert.ok(took.log < 1500 && took.blob < 1500, `read while the fetch hung: log at ${Math.round(took.log)} ms, cat-file at ${Math.round(took.blob)} ms`);
+    assert.ok(took.fetch >= 2400, `the fetch ran to its timeout (${Math.round(took.fetch)} ms)`);
+    assert.ok(took.status >= took.fetch, "status (it may write the index) waited its turn");
+  });
+
+  test("which commands may run beside a fetch: only ones that read commits and files from git's store", () => {
+    for (const args of [["log", "-n5", "--", "a.md"], ["-c", "core.quotepath=false", "log", "--name-status"], ["show", "HEAD:a.md"], ["cat-file", "blob", "abc123:a.md"], ["ls-tree", "-r", "HEAD"]]) {
+      assert.equal(readsOnly(args), true, args.join(" "));
+    }
+    for (const args of [
+      ["status", "--porcelain"],
+      ["diff", "HEAD~1", "HEAD"],
+      ["fetch", "origin"],
+      ["commit", "-m", "x"],
+      ["rev-parse", "HEAD"],
+      ["ls-files", "-z"],
+      ["log", "--output=/tmp/x"],
+      ["show", "--output", "/tmp/x", "HEAD"],
+      ["-c", "log"],
+      [],
+    ]) {
+      assert.equal(readsOnly(args), false, args.join(" "));
+    }
   });
 
   test("a command that finishes in time is unchanged: all of its output, no timeout", async () => {

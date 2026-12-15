@@ -104,7 +104,7 @@ Raspberry Pi (web UI + API) ──────git───┘
 | `POST /api/music/hide` | `{ ids: [trackId, …] }` | `{ hidden, version }`: takes those songs out of the library (desktop only), e.g. duplicates. The files aren't touched; they stay out after rescans (kept in the data folder's `music-library.hidden.json`). `hidden` is how many are out now |
 | `POST /api/music/unhide` | | `{ hidden: 0, version }`: every hidden song back in the library |
 | `GET`/`HEAD /api/music/file?id=X` | | the audio file, with `Range` support (`206`/`416`) so players can seek |
-| `GET /api/music/cover?id=X` | | the track's picture: embedded, else `cover`/`folder`/`front` `.jpg`/`.png`/`.webp` beside it; `404` if none |
+| `GET /api/music/cover?id=X[&v=T]` | | the track's picture: embedded, else `cover`/`folder`/`front` `.jpg`/`.png`/`.webp` beside it; `404` if none. Kept an hour by the browser (`max-age=3600`); with any `v` in the address it is served `immutable` (kept for good), so `v` must be a token that changes when pictures may have |
 | `GET /api/podcasts` | | `{ version, refreshing, podcasts: [PodcastDto], episodes: [EpisodeDto], state: { [episodeId]: { pos, dur, played, at } }, downloads: { [episodeId]: { done, got, size, error } }, queue: [episodeId], synced }`: the podcast player's library (desktop only, see below). `ETag` is `"podcasts-<version>"`; `If-None-Match` with it gets `304` |
 | `GET /api/podcasts/feed?url=U` | | `{ podcast, subscribed, episodes }`: a podcast's page, followed or not (a feed not followed is read and kept 30 minutes). Needs `X-Notes-App: 1` (it reads whatever address it is given) |
 | `GET /api/podcasts/notes?id=E` | | `{ notes, link }`: an episode's show notes as the feed had them (HTML, not cleaned: the page cleans it) |

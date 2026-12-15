@@ -153,6 +153,9 @@ const MIME: Record<string, string> = {
   ".map": "application/json; charset=utf-8",
 };
 
+/** A chunk esbuild named by its content: "/chunks/editor-C7TPOMWH.js" (and its ".map"). */
+const HASHED_CHUNK = /^\/chunks\/[^/]+-[A-Z0-9]{8}\.(js|css)(\.map)?$/;
+
 const MAX_BODY = 8 * 1024 * 1024; // JSON-escaped text of a 2 MB note can be larger than 2 MB
 
 export class HttpError extends Error {
@@ -166,7 +169,8 @@ export class HttpError extends Error {
 export function createApp(ctx: AppContext) {
   const clients = new Set<http.ServerResponse>();
   const verified = new Map<string, string>(); // header digest -> password hash it was checked against
-  const gzipCache = new Map<string, { etag: string; gz: Buffer }>();
+  /** Static files as last served: the ETag (and the gzipped bytes, once asked for) while the file's size and time stay the same. */
+  const staticCache = new Map<string, { mtimeMs: number; size: number; etag: string; length: number; gz: Buffer | null }>();
   const loopback = isLoopback(ctx.host);
   const pageErrors = new PageErrorLimiter();
 
@@ -596,7 +600,7 @@ export function createApp(ctx: AppContext) {
       }
       case "POST /api/music/rescan": {
         const m = music();
-        void m.rescan();
+        void m.rescan(true);
         return send(res, 200, m.list());
       }
       case "POST /api/music/tags": {
@@ -627,7 +631,10 @@ export function createApp(ctx: AppContext) {
       case "GET /api/music/cover": {
         const cover = await music().cover(url.searchParams.get("id") ?? "");
         if (!cover) throw new HttpError(404, "No picture for that track.");
-        res.writeHead(200, { "Content-Type": cover.mime, "Cache-Control": "private, max-age=3600", "X-Content-Type-Options": "nosniff" });
+        // With a token in the address (&v=, MusicLibrary.coverVersion: it changes when pictures may have), a page can
+        // keep the picture for good, as audiobook covers are. Without one: an hour, as before. Each request that
+        // does arrive reads the picture out of the song's file again.
+        res.writeHead(200, { "Content-Type": cover.mime, "Cache-Control": url.searchParams.has("v") ? "private, max-age=31536000, immutable" : "private, max-age=3600", "X-Content-Type-Options": "nosniff" });
         res.end(cover.data);
         return;
       }
@@ -1375,46 +1382,74 @@ export function createApp(ctx: AppContext) {
     if (recoloured) rel = `/icons/${recoloured[1]}${recoloured[3]}`;
     const abs = path.resolve(ctx.webDir, "." + path.posix.normalize(rel));
     if (!abs.startsWith(path.resolve(ctx.webDir) + path.sep)) throw new HttpError(404, "Not found");
-    let data: Buffer;
-    if (ctx.readStatic) {
-      const hit = ctx.readStatic(path.relative(ctx.webDir, abs).split(path.sep).join("/"));
-      if (!hit) throw new HttpError(404, "Not found");
-      data = hit;
-    } else {
+    // The file's size and time (not for files inside the executable, which can't change while it runs).
+    let mtimeMs = 0;
+    let size = 0;
+    if (!ctx.readStatic) {
       try {
-        data = fs.readFileSync(abs);
+        const st = fs.statSync(abs);
+        if (!st.isFile()) throw new Error("not a file");
+        mtimeMs = st.mtimeMs;
+        size = st.size;
       } catch {
         throw new HttpError(404, "Not found");
       }
     }
-    if (recoloured) {
-      const { recolourIco, recolourPng } = await import("./iconcolour.ts");
-      data = (recoloured[3] === ".ico" ? recolourIco : recolourPng)(data, Number(recoloured[2]) % 360);
-    }
+    const load = async (): Promise<Buffer> => {
+      let data: Buffer;
+      if (ctx.readStatic) {
+        const hit = ctx.readStatic(path.relative(ctx.webDir, abs).split(path.sep).join("/"));
+        if (!hit) throw new HttpError(404, "Not found");
+        data = hit;
+      } else {
+        try {
+          data = fs.readFileSync(abs);
+        } catch {
+          throw new HttpError(404, "Not found");
+        }
+      }
+      if (recoloured) {
+        const { recolourIco, recolourPng } = await import("./iconcolour.ts");
+        data = (recoloured[3] === ".ico" ? recolourIco : recolourPng)(data, Number(recoloured[2]) % 360);
+      }
+      return data;
+    };
     const html = abs.endsWith(".html");
-    // A page's ETag covers its security headers too: a browser revalidating a cached page keeps the
-    // old headers on a 304 (WebKitGTK did, so a widened media-src never reached the window).
-    const etag = `"${createHash("sha1").update(data).update(html ? PAGE_CSP : "").digest("base64url")}"`;
+    // What was worked out the last time this was asked for, good while the file's size and time are the
+    // same: a page start revalidates every file it has, and each one was read and hashed to answer 304.
+    const key = recoloured ? `${abs}#${Number(recoloured[2]) % 360}` : abs;
+    let known = staticCache.get(key);
+    let data: Buffer | null = null;
+    if (!known || known.mtimeMs !== mtimeMs || known.size !== size) {
+      data = await load();
+      // A page's ETag covers its security headers too: a browser revalidating a cached page keeps the
+      // old headers on a 304 (WebKitGTK did, so a widened media-src never reached the window).
+      const etag = `"${createHash("sha1").update(data).update(html ? PAGE_CSP : "").digest("base64url")}"`;
+      known = { mtimeMs, size, etag, length: data.length, gz: null };
+      staticCache.set(key, known);
+    }
+    const etag = known.etag;
+    // esbuild names its chunks by their content (scripts/build.mjs: chunks/[name]-[hash]), so one name is
+    // one content for good: the browser keeps it without asking. Every other name is reused by the next
+    // build (app.js, index.html, sw.js, style.css, icons) and is checked each time, as before.
+    const cacheControl = HASHED_CHUNK.test(rel) ? "public, max-age=31536000, immutable" : "no-cache";
     if (req.headers["if-none-match"] === etag) {
-      res.writeHead(304, html ? { ETag: etag, "Content-Security-Policy": PAGE_CSP } : { ETag: etag });
+      res.writeHead(304, { ETag: etag, "Cache-Control": cacheControl, ...(html ? { "Content-Security-Policy": PAGE_CSP } : {}) });
       res.end();
       return;
     }
-    let body = data;
-    const compressible = /\.(js|css|html|svg|json|map|webmanifest)$/.test(abs) && data.length > 1024;
-    if (compressible && /\bgzip\b/.test(String(req.headers["accept-encoding"] ?? ""))) {
-      let hit = gzipCache.get(abs);
-      if (!hit || hit.etag !== etag) {
-        hit = { etag, gz: zlib.gzipSync(data, { level: 9 }) };
-        gzipCache.set(abs, hit);
-      }
-      body = hit.gz;
-    }
+    let body: Buffer;
+    const compressible = /\.(js|css|html|svg|json|map|webmanifest)$/.test(abs) && known.length > 1024;
+    const gzip = compressible && /\bgzip\b/.test(String(req.headers["accept-encoding"] ?? ""));
+    if (gzip) {
+      known.gz ??= zlib.gzipSync(data ?? (await load()), { level: 9 });
+      body = known.gz;
+    } else body = data ?? (await load());
     res.writeHead(200, {
-      ...(body !== data ? { "Content-Encoding": "gzip" } : {}),
+      ...(gzip ? { "Content-Encoding": "gzip" } : {}),
       Vary: "Accept-Encoding",
       "Content-Type": MIME[path.extname(abs)] ?? "application/octet-stream",
-      "Cache-Control": "no-cache",
+      "Cache-Control": cacheControl,
       ETag: etag,
       "X-Content-Type-Options": "nosniff",
       ...(html

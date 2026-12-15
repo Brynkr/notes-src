@@ -1,8 +1,11 @@
 // Thin wrapper over the system `git` binary.
 //
 // Every git command in the app goes through `Git.run`, which is serialised by a
-// single queue, so two git processes never touch the same repo at once (no
+// single queue, so two git processes never change the same repo at once (no
 // index.lock errors). Nothing else in the codebase may spawn git.
+// The few commands that only read commits and files from git's store (history:
+// `readsOnly`) have a second, one-at-a-time lane, so they don't wait behind a
+// fetch; nothing that touches the working tree, the index or a ref goes there.
 
 import { spawn, type ChildProcess, type ChildProcessByStdio } from "node:child_process";
 import os from "node:os";
@@ -152,7 +155,9 @@ export interface GitOptions {
 export class Git {
   readonly cwd: string;
   readonly queue = new Queue();
-  private identityEnv: Record<string, string> | null = null;
+  /** Read-only commands (`readsOnly`), one at a time among themselves: at most one git runs beside the main queue's. */
+  private readonly readers = new Queue();
+  private identityEnv: Promise<Record<string, string>> | null = null;
   private readonly opts: GitOptions;
 
   constructor(cwd: string, opts: GitOptions = {}) {
@@ -160,8 +165,14 @@ export class Git {
     this.opts = opts;
   }
 
-  /** Run git, serialised with every other git call on this repo. */
+  /**
+   * Run git, serialised with every other git call on this repo. The one exception: a command
+   * that only reads commits and files from git's store (`readsOnly`: history, an old version of
+   * a note) waits behind other such reads, not behind the main queue, so opening History doesn't
+   * wait for a fetch that is taking its time on a bad connection.
+   */
   run(args: string[], options: RunOptions = {}): Promise<GitResult> {
+    if (readsOnly(args)) return this.readers.run(() => this.exec(args, options, true));
     return this.queue.run(() => this.exec(args, options));
   }
 
@@ -173,8 +184,8 @@ export class Git {
     return this.queue.run(() => job((args, options = {}) => this.exec(args, options)));
   }
 
-  /** Raw spawn. Not serialised: only call from inside the queue. */
-  private async exec(args: string[], options: RunOptions): Promise<GitResult> {
+  /** Raw spawn. Not serialised: only call from inside a queue. `reader`: one of the read-only commands, outside the main queue. */
+  private async exec(args: string[], options: RunOptions, reader = false): Promise<GitResult> {
     const env: Record<string, string | undefined> = {
       ...process.env,
       // Never block waiting for a password prompt: fail fast instead.
@@ -183,6 +194,8 @@ export class Git {
       // Stable, parseable English output.
       LC_ALL: "C",
       LANG: "C",
+      // Beside the main queue's git: never take a lock, not even an optional one.
+      ...(reader ? { GIT_OPTIONAL_LOCKS: "0" } : {}),
       ...(await this.identity()),
     };
     const timeoutMs = options.timeoutMs ?? this.opts.timeoutMs ?? 30_000;
@@ -277,9 +290,12 @@ export class Git {
    * case supply a fallback identity through the environment (never written to
    * git config).
    */
-  private async identity(): Promise<Record<string, string>> {
-    if (this.identityEnv) return this.identityEnv;
-    this.identityEnv = {}; // set before probing so the probes below don't recurse
+  private identity(): Promise<Record<string, string>> {
+    // The promise is kept, not the answer: two calls at once (the main queue's and a reader's) both wait for the one probe.
+    return (this.identityEnv ??= this.probeIdentity());
+  }
+
+  private async probeIdentity(): Promise<Record<string, string>> {
     const probe = (key: string) =>
       new Promise<string>((resolve) => {
         const c = spawn("git", ["config", key], { cwd: this.cwd, stdio: ["ignore", "pipe", "ignore"], windowsHide: true });
@@ -297,9 +313,25 @@ export class Git {
     if (!email) {
       env.GIT_AUTHOR_EMAIL = env.GIT_COMMITTER_EMAIL = `notes-app@${host}.local`;
     }
-    this.identityEnv = env;
     return env;
   }
+}
+
+/** Commands that only read commits, trees and blobs: no working tree, no index writes, no locks. */
+const READ_ONLY = new Set(["log", "show", "cat-file", "ls-tree"]);
+
+/**
+ * True for a command that is safe to run beside another git on the same repo (a fetch, a push,
+ * even a commit): it only reads git's object store and refs, as a second `git log` in a terminal
+ * would. Deliberately short: `status` can write the index, `diff` and `ls-files` read the working
+ * tree or the index mid-change, and sync's own `rev-parse`/`rev-list` must see its commits in order.
+ */
+export function readsOnly(args: string[]): boolean {
+  let i = 0;
+  while (args[i] === "-c" && i + 2 < args.length) i += 2; // "-c key=value" in front of the command
+  if (!READ_ONLY.has(args[i])) return false;
+  // "--output" makes log and show write a file.
+  return !args.slice(i + 1).some((a) => a === "--output" || a.startsWith("--output="));
 }
 
 /** Parse NUL-separated output into non-empty entries. */

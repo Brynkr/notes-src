@@ -231,6 +231,8 @@ export class Podcasts {
   private readonly charts = new Map<string, { at: number; list: DirectoryPodcastDto[] }>();
   private version = Date.now();
   private json: { version: number; body: string } | null = null;
+  /** list() as JSON without its version and positions (null: to be made again); see listJson(). */
+  private restJson: string | null = null;
   private refreshing: Promise<void> | null = null;
   private saveTimer: ReturnType<typeof setTimeout> | null = null;
   private timers: ReturnType<typeof setTimeout>[] = [];
@@ -335,7 +337,7 @@ export class Podcasts {
 
   private changed(): void {
     this.version = Math.max(Date.now(), this.version + 1);
-    this.json = null;
+    this.listChanged();
     this.saveSoon();
     this.repoSoon("soon");
     this.opts.onChange?.(this.version);
@@ -352,7 +354,7 @@ export class Podcasts {
     await this.flushRepo();
     this.repo = repo;
     this.repoText = null;
-    this.json = null;
+    this.listChanged();
     if (repo) await this.pullFromRepo();
   }
 
@@ -428,7 +430,7 @@ export class Podcasts {
     if (changed) {
       this.reindex();
       this.version = Math.max(Date.now(), this.version + 1);
-      this.json = null;
+      this.listChanged();
       this.saveSoon();
       this.opts.onChange?.(this.version);
     }
@@ -531,24 +533,45 @@ export class Podcasts {
     for (const [id, d] of this.active) downloads[id] = { done: false, got: d.got, size: d.size, error: d.error };
     for (const id of this.waiting) downloads[id] ??= { done: false, got: 0, size: 0, error: null };
     for (const [id, error] of this.failed) downloads[id] ??= { done: false, got: 0, size: 0, error };
-    const state: Record<string, EpisodeStateDto> = {};
-    for (const [id, st] of Object.entries(this.state.episodes)) if (st.pos > 0 || st.played) state[id] = st;
     return {
       version: this.version,
       refreshing: this.refreshing !== null,
       podcasts: this.state.subs.map((s) => this.podcastDto(s.url, this.feeds.get(s.url), s)),
       episodes: [...episodes.values()],
-      state,
+      state: this.positions(),
       downloads,
       queue: this.state.queue.filter((id) => episodes.has(id)),
       synced: this.repo?.synced === true,
     };
   }
 
-  /** list() as JSON, made once per version. */
+  /** By episode id: where each started or played episode got to. */
+  private positions(): Record<string, EpisodeStateDto> {
+    const state: Record<string, EpisodeStateDto> = {};
+    for (const [id, st] of Object.entries(this.state.episodes)) if (st.pos > 0 || st.played) state[id] = st;
+    return state;
+  }
+
+  /**
+   * list() as JSON, made once per version. The positions are kept apart from the rest (as the
+   * audiobook library does): a position is saved every few seconds while playing, and the
+   * podcasts and episodes, by far the most of it, are only written out again when they change.
+   */
   listJson(): { version: number; body: string } {
-    if (this.json?.version !== this.version) this.json = { version: this.version, body: JSON.stringify(this.list()) };
+    if (this.json?.version !== this.version) {
+      if (this.restJson === null) {
+        const { version: _version, state: _state, ...rest } = this.list();
+        this.restJson = JSON.stringify(rest);
+      }
+      this.json = { version: this.version, body: `{"version":${this.version},"state":${JSON.stringify(this.positions())},${this.restJson.slice(1)}` };
+    }
     return this.json;
+  }
+
+  /** The list is different (not just a position in it): its JSON is made again when next asked for. */
+  private listChanged(): void {
+    this.json = null;
+    this.restJson = null;
   }
 
   /** One podcast with every episode: one you follow, or any feed (read now, kept a while for following it). */
@@ -725,10 +748,14 @@ export class Podcasts {
         for (const e of fresh) void this.download(e.id).catch(() => undefined);
       }
     } else if (old) {
-      old.error = read.error;
-      old.fetched = read.notModified ? Date.now() : old.fetched;
-      if (read.notModified) old.error = null;
-      await writeAtomic(this.file("feeds", `${idOf(url)}.json`), JSON.stringify(old));
+      const error = read.notModified ? null : read.error;
+      // Nothing new (304), or the same failure as last time: the file on disk already says so. Writing it
+      // anyway rewrote every feed (megabytes, for a long-running podcast) each hour. When it was last
+      // checked is kept in memory for the page; after a restart the first refresh sets it again.
+      const write = error !== old.error;
+      old.error = error;
+      if (read.notModified) old.fetched = Date.now();
+      if (write) await writeAtomic(this.file("feeds", `${idOf(url)}.json`), JSON.stringify(old));
     } else {
       // Never read: keep the error to show.
       this.feeds.set(url, { url, etag: "", lastModified: "", fetched: 0, error: read.error, title: s.title, author: "", description: "", image: "", link: "", kind: "", episodes: [] });
@@ -850,7 +877,11 @@ export class Podcasts {
     if (st.played && p.pos === undefined) st.pos = 0;
     this.state.episodes[id] = st; // pos 0 and not played: kept, as "reset", for the other computers
     // Positions change every few seconds while playing: saved, and other windows told, but the list isn't rebuilt.
-    this.json = null;
+    // Its JSON keeps everything but the positions, unless this one put the episode among the started
+    // ones or took it out (list() shows every part-played episode, whatever its age).
+    const started = (s: EpisodeStateDto) => s.pos > 0 && !s.played;
+    if (started(old) !== started(st)) this.listChanged();
+    else this.json = null;
     this.version++;
     this.saveSoon();
     this.repoSoon(p.played !== undefined ? "soon" : "progress");

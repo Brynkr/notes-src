@@ -226,9 +226,19 @@ describe("podcasts: following, refreshing, downloads, the directory", () => {
     await p.subscribe(fake.feedUrl("news"));
     await p.setAutoDownload(fake.feedUrl("news"), true);
     fake.hits.length = 0;
+    // Nothing new (304): the feed's file is left as it is, not written again every hour.
+    const feedFile = () => {
+      const name = fs.readdirSync(`${dir}/feeds`).find((f) => f.endsWith(".json") && !f.endsWith(".notes.json"))!;
+      return { text: fs.readFileSync(`${dir}/feeds/${name}`, "utf8"), mtime: fs.statSync(`${dir}/feeds/${name}`).mtimeMs };
+    };
+    const kept = feedFile();
+    const refreshedBefore = p.list().podcasts[0].refreshed;
+    await new Promise((r) => setTimeout(r, 25));
     await p.refresh();
     assert.ok(fake.hits.includes("/feeds/news.xml"));
     assert.equal(p.list().episodes.length, 1, "304: nothing new");
+    assert.deepEqual(feedFile(), kept, "an unchanged feed's file isn't rewritten");
+    assert.ok(p.list().podcasts[0].refreshed > refreshedBefore, "the page still sees when it was last checked");
     const news = fake.podcasts.find((x) => x.key === "news")!;
     news.episodes.unshift({ guid: "news-2", title: "Friday", date: new Date().toISOString(), seconds: 2, notes: "More news." });
     try {
@@ -264,6 +274,54 @@ describe("podcasts: following, refreshing, downloads, the directory", () => {
     await again.ready();
     assert.deepEqual(again.list().queue, [c, a], "kept across restarts");
     await again.stop();
+  });
+
+  test("the list as JSON: a position save changes only its positions; an episode joins or leaves the list when it is started or finished", async () => {
+    // A podcast with more episodes than the list shows of each (the latest 40).
+    const code = fake.podcasts.find((x) => x.key === "code")!;
+    const real = code.episodes.slice();
+    for (let i = 0; i < 50; i++) code.episodes.push({ guid: `code-old-${i}`, title: `Old ${i}`, date: new Date(Date.UTC(2020, 0, 1 + i)).toISOString(), seconds: 2, notes: "An old one." });
+    try {
+      const p = await make();
+      const { episodes } = await p.subscribe(fake.feedUrl("code"));
+      assert.equal(episodes.length, 52);
+      const same = () => assert.deepEqual(JSON.parse(p.listJson().body), JSON.parse(JSON.stringify(p.list())), "the JSON is the list");
+      same();
+      assert.equal(p.list().episodes.length, 40);
+      const recent = episodes[0].id;
+      const old = episodes[51].id;
+      assert.equal(p.list().episodes.some((e) => e.id === old), false);
+
+      // Playing a listed episode: its position, a new version, the same body object until then.
+      const v1 = p.listJson();
+      assert.equal(p.listJson(), v1, "made once per version");
+      p.setProgress(recent, { pos: 30, dur: 100 });
+      assert.ok(p.listJson().version > v1.version);
+      assert.equal(JSON.parse(p.listJson().body).state[recent].pos, 30);
+      same();
+      // Starting one that wasn't listed puts it in the list; finishing it takes it out again.
+      p.setProgress(old, { pos: 5, dur: 100 });
+      assert.equal(JSON.parse(p.listJson().body).episodes.some((e: { id: string }) => e.id === old), true, "a started episode is listed");
+      same();
+      p.setProgress(old, { pos: 6 });
+      same();
+      p.setProgress(old, { played: true });
+      assert.equal(JSON.parse(p.listJson().body).episodes.some((e: { id: string }) => e.id === old), false, "a finished one leaves");
+      same();
+      // Everything else that changes the list still shows.
+      p.setQueue([old]);
+      same();
+      assert.deepEqual(JSON.parse(p.listJson().body).queue, [old]);
+      p.markPlayed([recent], true);
+      same();
+      await p.unsubscribe(fake.feedUrl("code"));
+      same();
+      assert.equal(JSON.parse(p.listJson().body).podcasts.length, 0);
+      await p.stop();
+    } finally {
+      code.episodes.length = 0;
+      code.episodes.push(...real);
+    }
   });
 
   test("downloads: the file arrives, progress is told, it plays from disk, and survives unfollowing until deleted", async () => {
