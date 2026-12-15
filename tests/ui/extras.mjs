@@ -826,6 +826,48 @@ try {
     assert.ok(Math.abs(row.bottom - status.top) < 2, "full-width bar sits just above the status bar");
     await shot("42-music-bottom-bar");
 
+    // What is remembered is two values: the queue (written when it changes) and a small one with the
+    // place in it (written as it plays). The position comes back after a reload too; and a value from
+    // before the queue had its own (everything in one) still loads, then is saved as the two.
+    const saved = () =>
+      page.evaluate(() => ({ state: JSON.parse(localStorage.getItem("notes-app:music:v1") ?? "null"), queue: JSON.parse(localStorage.getItem("notes-app:music-queue:v1") ?? "null") }));
+    const seekTo = (thousandths) =>
+      page.$eval(
+        ".np-bottom .np-seek",
+        (e, v) => {
+          e.value = String(v);
+          e.dispatchEvent(new Event("change", { bubbles: true }));
+        },
+        thousandths,
+      );
+    // Where the reloaded page is: the song, and how far along the seek bar (thousandths of the song).
+    const place = () => page.evaluate(() => [document.querySelector(".np-title")?.textContent, Math.round(Number(document.querySelector(".np-bottom .np-seek")?.value) / 50) * 50]);
+    let kept;
+    await waitFor(
+      async () => {
+        await seekTo(500); // half-way through Boop, paused (again until the song's length is known)
+        kept = await saved();
+        return kept.state?.position > 0.4 && kept.state.position < 0.6;
+      },
+      "the position is saved",
+      10_000,
+    );
+    assert.deepEqual([kept.queue.queue.length, kept.queue.order, kept.state.index, "queue" in kept.state], [2, null, 1, false], "the queue has its own value; the small one has the place");
+    await page.reload();
+    await waitFor(async () => (await place()).join() === "Boop,500", "the position is remembered");
+    const oneValue = await page.evaluateOnNewDocument(
+      (old) => {
+        localStorage.setItem("notes-app:music:v1", old);
+        localStorage.removeItem("notes-app:music-queue:v1");
+      },
+      JSON.stringify({ queue: kept.queue.queue, order: null, index: 1, position: 0.25, volume: kept.state.volume, muted: false, shuffle: false, repeat: "off", hidden: false, finished: false }),
+    );
+    await page.reload();
+    await page.removeScriptToEvaluateOnNewDocument(oneValue.identifier);
+    await waitFor(async () => (await place()).join() === "Boop,250", "a queue saved as one value (before 15 Dec) still loads, with its place");
+    await waitFor(async () => (kept = await saved()).queue?.queue.length === 2 && !("queue" in kept.state), "and is saved as the two values from then on");
+    await seekTo(0); // Boop from its start, for what follows
+
     // Clicking the song in the bar opens the queue at that song (it has the focus); "Show album" goes to its album.
     // Space plays and pauses there.
     await page.click(".np-info");
@@ -1031,8 +1073,22 @@ try {
     q = await queueNow();
     const playingTitle = q.titles[q.cur];
     const lastI = q.titles.length - 1;
+    // The rows as they are on screen (queueNow() has the list made again): a move takes the one row to
+    // its new place and renumbers, it doesn't make the list again.
+    const queueShown = () =>
+      page.$$eval(".music-queue .music-track", (els) => ({
+        titles: els.map((e) => e.querySelector(".mt-title").textContent),
+        cur: els.findIndex((e) => e.classList.contains("current")),
+        numbered: els.every((e, i) => e.dataset.i === String(i) && e.querySelector(".mt-num").textContent === String(i + 1)),
+        was: els.map((e) => e.__was),
+      }));
+    await page.$$eval(".music-queue .music-track", (els) => els.forEach((e, i) => (e.__was = i)));
     assert.equal(await dragInQueue(lastI, 0, false, "43b-music-queue-drag"), true, "a line above the first row while dragging");
+    const shown = await queueShown();
+    assert.deepEqual(shown.was, [lastI, ...q.titles.slice(0, lastI).map((_, i) => i)], "the dragged row itself was moved; the other rows are the ones that were there");
+    assert.equal(shown.numbered, true, "and they are numbered in their new order");
     let moved = await queueNow();
+    assert.deepEqual([shown.titles, shown.cur], [moved.titles, moved.cur], "what was on screen is the queue");
     assert.deepEqual(moved.titles, [q.titles[lastI], ...q.titles.slice(0, lastI)], "the last song dragged to the top");
     assert.equal(moved.cur, q.cur === lastI ? 0 : q.cur + 1, "the playing song is still the current one");
     assert.equal(moved.titles[moved.cur], playingTitle);
@@ -1048,6 +1104,7 @@ try {
     await combo(["Alt"], "ArrowDown");
     await waitFor(async () => (await page.$$eval(".music-queue .music-track .mt-title", (els) => els.map((e) => e.textContent))).join() === [q.titles[1], q.titles[0], ...q.titles.slice(2)].join(), "Alt+Down moves the song down");
     assert.equal(await page.evaluate(() => document.activeElement?.dataset.i), "1", "the moved song keeps the focus");
+    assert.equal((await queueShown()).numbered, true, "numbered in order after Alt+Down");
     await combo(["Alt"], "ArrowUp");
     await waitFor(async () => (await page.$$eval(".music-queue .music-track .mt-title", (els) => els.map((e) => e.textContent))).join() === q.titles.join(), "Alt+Up moves it back");
     assert.equal(await page.$eval(".music-queue .music-track.current .mt-title", (e) => e.textContent), playingTitle, "still the same song playing");
