@@ -375,6 +375,8 @@ export interface MusicLibraryDto {
   folder: string;
   /** Changes whenever anything here does; the music-changed event carries it too. */
   version: number;
+  /** Changes when a cover may have (a scan found a change, or Rescan): goes on cover addresses as `&v=`, so the browser can keep them for good. Absent from older servers. */
+  covers?: number;
   scanning: boolean;
   /** Couldn't get the library at all (the page sets this when the fetch fails); null from the server. */
   error: string | null;

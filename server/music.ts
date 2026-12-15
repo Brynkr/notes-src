@@ -123,7 +123,7 @@ export class MusicLibrary {
   }
 
   list(): MusicLibraryDto {
-    return { folders: this.folders, folder: this.folders[0] ?? "", scanning: this.scanning !== null, error: null, missing: this.missing, hidden: this.hidden.size, version: this.version, tracks: this.tracks };
+    return { folders: this.folders, folder: this.folders[0] ?? "", scanning: this.scanning !== null, error: null, missing: this.missing, hidden: this.hidden.size, version: this.version, covers: this.coverVersion, tracks: this.tracks };
   }
 
   /** list() as JSON, made once per version (a big library is megabytes). */

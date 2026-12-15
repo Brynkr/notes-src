@@ -40,8 +40,13 @@ export function extractTitle(text: string, filename: string): string {
   const { body } = splitFrontMatter(text);
   let inFence = false;
   let firstLine: string | null = null;
-  for (const raw of body.split(/\r?\n/)) {
-    const line = raw.trimEnd();
+  // Line by line without splitting the whole text: the heading is nearly always in the first few
+  // lines, and this runs on every save (1 ms for an 800 KB note when it split all of it).
+  for (let from = 0; from <= body.length; ) {
+    let to = body.indexOf("\n", from);
+    if (to < 0) to = body.length;
+    const line = body.slice(from, to > from && body.charCodeAt(to - 1) === 13 ? to - 1 : to).trimEnd();
+    from = to + 1;
     if (/^\s{0,3}(```|~~~)/.test(line)) {
       inFence = !inFence;
       continue;

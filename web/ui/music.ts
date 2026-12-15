@@ -43,7 +43,9 @@ export function formatTime(s: number | null | undefined): string {
   return hh ? `${hh}:${String(mm).padStart(2, "0")}:${ss}` : `${mm}:${ss}`;
 }
 
-const coverUrl = (id: string) => `/api/music/cover?id=${encodeURIComponent(id)}`;
+/** "&v=<token>" from the library: with it the server lets the browser keep a cover for good, and it changes when covers may have. */
+let coverToken = "";
+const coverUrl = (id: string) => `/api/music/cover?id=${encodeURIComponent(id)}${coverToken}`;
 const collator = new Intl.Collator(undefined, { sensitivity: "base", numeric: true });
 /** Sort key for names: "The Beatles" files under B. */
 const nameKey = (s: string) => s.replace(/^the\s+/i, "");
@@ -970,6 +972,7 @@ export class LibraryView {
         const lib = await api.music();
         const same = this.loaded && lib.version === this.lib.version;
         this.lib = lib;
+        coverToken = lib.covers ? `&v=${lib.covers.toString(36)}` : "";
         this.loaded = true;
         if (same) return;
       } catch (err) {
