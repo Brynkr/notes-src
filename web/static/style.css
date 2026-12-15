@@ -1769,3 +1769,16 @@ html[data-scrollbars="thin"], html[data-scrollbars="thin"] * { scrollbar-width: 
 .calc-past-ans { flex: none; }
 .calc-help { font-size: 11px; color: var(--faint); line-height: 1.5; }
 .calc-help kbd { font-family: var(--mono); font-size: 10.5px; padding: 0 3px; border: 1px solid var(--line); border-radius: 3px; color: var(--muted); }
+
+/* --- dictation (web/ui/dictation.ts) --------------------------------------------------------------- */
+.pane-mic.on { color: var(--bad); opacity: 1 !important; animation: pulse 1.2s ease-in-out infinite; }
+.dict-bar { position: fixed; z-index: 50; left: 50%; bottom: 44px; transform: translateX(-50%); display: flex; align-items: center; gap: 10px; max-width: min(760px, calc(100vw - 24px)); padding: 8px 10px 8px 14px; background: var(--bg); color: var(--ink); border: 1px solid var(--line); border-radius: 999px; box-shadow: var(--shadow); font-size: 13px; animation: rise 0.14s ease-out; }
+.dict-bar[hidden] { display: none; }
+.dict-dot { width: 10px; height: 10px; flex: none; border-radius: 50%; background: var(--bad); animation: pulse 1.2s ease-in-out infinite; }
+.dict-bar.finishing .dict-dot { background: var(--accent); }
+.dict-state { font-weight: 600; white-space: nowrap; }
+.dict-time { font-family: var(--mono); font-size: 12px; color: var(--muted); white-space: nowrap; }
+.dict-level { width: 54px; height: 6px; flex: none; border-radius: 3px; background: var(--panel-2); overflow: hidden; }
+.dict-level > span { display: block; height: 100%; width: 0; background: var(--ok); transition: width 0.08s linear; }
+.dict-text { flex: 1; min-width: 60px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-style: italic; }
+.field-inline { display: flex; gap: 8px; align-items: baseline; font-size: 13.5px; }

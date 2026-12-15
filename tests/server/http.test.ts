@@ -22,6 +22,7 @@ import { PNG, wav } from "../musicfiles.ts";
 import { tempDir } from "../helpers.ts";
 import { JamaClient } from "../../server/jama.ts";
 import type { ConfluenceSync } from "../../server/confluence.ts";
+import { Dictation } from "../../server/dictation.ts";
 import { Podcasts } from "../../server/podcasts.ts";
 import { Audiobooks } from "../../server/audiobooks.ts";
 import { m4b } from "../audiobookfiles.ts";
@@ -32,7 +33,7 @@ import { startFakePodcasts } from "../fakepodcasts.mjs";
 
 const status: SyncStatusDto = { state: "synced", lastSyncMs: 0, lastAttemptMs: 0, message: null, conflicts: [], ahead: 0, skipped: [] };
 
-async function start(passwordHash?: string, opts: { allowedHosts?: string[]; noRuntime?: boolean; onShutdown?: () => void; outside?: OutsideFolders | null; starting?: () => boolean; terminals?: Terminals | null; music?: MusicLibrary | null; podcasts?: Podcasts | null; audiobooks?: Audiobooks | null; jama?: JamaClient; jamaUrl?: string; confluence?: (store: NoteStore, saved: (p: string, hash: string) => void) => ConfluenceSync; globalKeys?: GlobalKeys | null; systemVolume?: SystemVolume | null; pageError?: (line: string) => void } = {}) {
+async function start(passwordHash?: string, opts: { allowedHosts?: string[]; noRuntime?: boolean; onShutdown?: () => void; outside?: OutsideFolders | null; starting?: () => boolean; terminals?: Terminals | null; music?: MusicLibrary | null; podcasts?: Podcasts | null; audiobooks?: Audiobooks | null; jama?: JamaClient; jamaUrl?: string; confluence?: (store: NoteStore, saved: (p: string, hash: string) => void) => ConfluenceSync; dictation?: Dictation; globalKeys?: GlobalKeys | null; systemVolume?: SystemVolume | null; pageError?: (line: string) => void } = {}) {
   const dir = await tempDir("notes-http-");
   const store = new NoteStore({ root: dir, worktreeLock: new Queue(), machineName: "t" });
   const saved: string[][] = [];
@@ -82,6 +83,8 @@ async function start(passwordHash?: string, opts: { allowedHosts?: string[]; noR
     jama: () => opts.jama ?? null,
     jamaUrl: () => opts.jamaUrl ?? "",
     confluence: () => confluence,
+    dictation: () => opts.dictation ?? null,
+    dictationSettings: { get: () => ({ whisperPath: "", whisperModel: "", language: "auto" }), set: (p) => ({ whisperPath: "", whisperModel: "", language: "auto", ...p }) },
     starting: opts.starting,
   });
   const confluence = opts.confluence?.(store, (p) => void saved.push([p])) ?? null;
@@ -1276,6 +1279,34 @@ describe("HTTP API: Confluence links", () => {
       await s.close();
       await plain.close();
       await fake.close();
+    }
+  });
+});
+
+describe("HTTP API: dictation", () => {
+  test("transcribe WAV through Whisper; 403 where dictation isn't offered", async () => {
+    const dir = await tempDir("notes-http-dictation-");
+    const model = path.join(dir, "m.bin");
+    fs.writeFileSync(model, "m");
+    const fake = path.join(path.dirname(new URL(import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, "$1")), "..", "fakewhisper.mjs");
+    const dictation = new Dictation({ config: () => ({ whisperPath: fake, whisperModel: model, language: "en" }), command: (p, a) => [process.execPath, [p, ...a]] });
+    const s = await start(undefined, { dictation });
+    const plain = await start();
+    const H = { "X-Notes-App": "1" };
+    try {
+      const head = Buffer.alloc(44 + 32000);
+      head.write("RIFF", 0, "ascii");
+      head.write("WAVE", 8, "ascii");
+      const r = await fetch(`${s.base}/api/dictation/transcribe?lang=fr`, { method: "POST", headers: { ...H, "Content-Type": "audio/wav" }, body: head });
+      assert.equal(r.status, 200);
+      assert.match(((await r.json()) as { text: string }).text, /\(fr\)/);
+      const c = await fetch(`${s.base}/api/dictation/config`);
+      assert.equal(((await c.json()) as { problem: string | null }).problem, null);
+      assert.equal((await fetch(`${plain.base}/api/dictation/transcribe`, { method: "POST", headers: H, body: head })).status, 403);
+      assert.equal((await fetch(`${plain.base}/api/dictation/config`)).status, 403);
+    } finally {
+      await s.close();
+      await plain.close();
     }
   });
 });

@@ -45,6 +45,8 @@ export interface PaneDeps {
   confluence?: { opened: (path: string) => void; menu: (path: string, url: string, anchor: HTMLElement) => void };
   /** The calculator (beside the image button). */
   calculator?: (view: EditorView, anchor: HTMLElement) => void;
+  /** The dictation add-on's microphone button (shown while the add-on is on). */
+  dictate?: { on: () => boolean; toggle: (view: EditorView) => void };
 }
 
 /** The `confluence:` line in a note's front matter (looked for in its first 2,000 characters). */
@@ -88,6 +90,7 @@ class Pane {
   private readonly historyBtn: HTMLButtonElement;
   private readonly imageBtn: HTMLButtonElement;
   private readonly calcBtn: HTMLButtonElement;
+  private readonly micBtn: HTMLButtonElement;
   /** Shown when the note is linked to a Confluence page: its sync state; click for its menu. */
   private readonly confluenceEl: HTMLButtonElement;
   private confluenceUrl = "";
@@ -153,6 +156,15 @@ class Pane {
       hidden: true,
       onclick: () => this.editor && this.deps.calculator?.(this.editor.view, this.calcBtn),
     }) as HTMLButtonElement;
+    this.micBtn = h("button", {
+      class: "icon-btn pane-mic",
+      title: "Dictate into this note (again to stop)",
+      "aria-label": "Dictate",
+      "aria-pressed": "false",
+      html: icons.mic,
+      hidden: true,
+      onclick: () => this.editor && this.deps.dictate?.toggle(this.editor.view),
+    }) as HTMLButtonElement;
     this.confluenceEl = h(
       "button",
       {
@@ -203,6 +215,7 @@ class Pane {
         h("span", { class: "spacer" }),
         this.langEl,
         this.confluenceEl,
+        this.micBtn,
         this.imageBtn,
         this.calcBtn,
         this.historyBtn,
@@ -705,6 +718,7 @@ class Pane {
       this.langEl.hidden = note;
       this.imageBtn.hidden = !note;
       this.calcBtn.hidden = !this.deps.calculator;
+      this.micBtn.hidden = !note || !this.deps.dictate?.on();
       const wasLinked = this.confluenceUrl;
       this.confluenceUrl = link;
       this.confluenceEl.hidden = !link;
@@ -729,6 +743,17 @@ class Pane {
 
   get linkedNote(): string | null {
     return this.confluenceUrl ? this.confluenceFor || null : null;
+  }
+
+  /** Draw the header again (an add-on's button came or went). */
+  redrawHeader(): void {
+    this.headerDrawn = "";
+    this.refreshHeader();
+  }
+
+  setDictating(on: boolean): void {
+    this.micBtn.classList.toggle("on", on);
+    this.micBtn.setAttribute("aria-pressed", String(on));
   }
 
   /** How the linked page's syncing stands (the chip's colour and tooltip). */
@@ -876,8 +901,10 @@ export class PaneGrid {
         el.style.width = "";
       } else {
         el.style.top = `${(a.bottom + b.top) / 2 - grid.top}px`;
-        el.style.left = `${Math.min(a.left, b.left) - grid.left}px`;
-        el.style.width = `${Math.max(a.right, b.right) - Math.min(a.left, b.left)}px`;
+        // 2x2: one divider across both columns; layout 3: across the right column only.
+        const wide = this.deps.workspace.state.layout !== "3";
+        el.style.left = wide ? "0px" : `${Math.min(a.left, b.left) - grid.left}px`;
+        el.style.width = wide ? `${grid.width}px` : `${Math.max(a.right, b.right) - Math.min(a.left, b.left)}px`;
         el.style.height = "";
       }
     }
@@ -899,7 +926,7 @@ export class PaneGrid {
       if (!pane) {
         pane = new Pane(ps.id, this.deps);
         this.panes.set(ps.id, pane);
-        this.el.append(pane.el);
+        this.el.insertBefore(pane.el, this.colSplit); // panes first, dividers last (`.pane:nth-child(n)` stays the n-th pane)
         void pane.show(ps);
       } else if (pane.notePath !== ps.notePath) {
         void pane.show(ps);
@@ -918,6 +945,23 @@ export class PaneGrid {
 
   remeasure(): void {
     for (const pane of this.panes.values()) pane.remeasure();
+  }
+
+  /** Header buttons that depend on add-ons (dictation switched on or off). */
+  redrawHeaders(): void {
+    for (const pane of this.panes.values()) pane.redrawHeader();
+  }
+
+  setDictating(on: boolean): void {
+    for (const pane of this.panes.values()) pane.setDictating(on);
+  }
+
+  /** The editor showing `path`: the active pane's if it does, else the first that does. */
+  viewFor(path: string): EditorView | null {
+    const active = this.panes.get(this.deps.workspace.state.activePaneId);
+    if (active?.notePath === path && active.view) return active.view;
+    for (const p of this.panes.values()) if (p.notePath === path && p.view) return p.view;
+    return null;
   }
 
   /** Notes on show that are linked to Confluence pages. */

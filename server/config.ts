@@ -45,6 +45,10 @@ export interface Config {
   confluenceEmail: string;
   /** The Confluence site the token was saved for: it's only ever sent there. */
   confluenceTokenUrl: string;
+  /** Dictation: whisper.cpp's program, its model file and the spoken language ("" / "auto"). This computer only. */
+  whisperPath: string;
+  whisperModel: string;
+  dictationLanguage: string;
   /** The music player's folders. This computer only. */
   musicFolders: string[];
   /** Before several were allowed: the one music folder. Read into musicFolders, then dropped. */
@@ -89,6 +93,9 @@ export function defaults(): Config {
     confluenceUrl: "",
     confluenceEmail: "",
     confluenceTokenUrl: "",
+    whisperPath: "",
+    whisperModel: "",
+    dictationLanguage: "",
     musicFolders: [],
   };
 }

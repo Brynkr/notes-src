@@ -167,6 +167,9 @@ export interface AppInfo {
   jamaPreview: boolean;
   /** A Confluence account is set up here, so notes can be linked to pages. */
   confluence: boolean;
+  /** Dictation can use a local Whisper here (desktop only); whisperReady when it's set up. */
+  dictation?: boolean;
+  whisperReady?: boolean;
 }
 
 export interface SettingsDto {
@@ -276,6 +279,22 @@ export interface ConfluenceStatusDto {
   webUrl: string;
   /** When (ms). */
   at: number;
+}
+
+/** Local Whisper (whisper.cpp) for dictation, on this computer. */
+export interface DictationConfigDto {
+  /** whisper.cpp's program (whisper-cli). "" = not set up. */
+  whisperPath: string;
+  /** A ggml model file, e.g. ggml-base.en.bin. */
+  whisperModel: string;
+  /** Spoken language ("en", "de", … or "auto"). */
+  language: string;
+}
+
+/** Words from a piece of audio; segment times in seconds from its start. */
+export interface TranscriptDto {
+  text: string;
+  segments: { start: number; end: number; text: string }[];
 }
 
 /** The Confluence account on this computer (the token itself is never sent back). */

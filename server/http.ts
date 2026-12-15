@@ -25,6 +25,7 @@ import { indentFor } from "./editorconfig.ts";
 import { buildPattern, findInText, replaceInText, type GrepOptions, type LineMatch } from "../shared/grep.ts";
 import type {
   ConfluenceAccountDto,
+  DictationConfigDto,
   ChangeEntry,
   CommitEntry,
   AppInfo,
@@ -56,6 +57,7 @@ import { MUSIC_KEY_COMMANDS, type GlobalKeys } from "./hotkeys.ts";
 import type { SystemVolume } from "./sysvolume.ts";
 import { JamaError, type JamaClient } from "./jama.ts";
 import { ConfluenceError, type ConfluenceSync } from "./confluence.ts";
+import { DictationError, type Dictation } from "./dictation.ts";
 import { validateJamaUrl, validateMusicFolders } from "./settings.ts";
 import { acceptWebSocket } from "./ws.ts";
 
@@ -110,6 +112,9 @@ export interface AppContext {
   jama?(): JamaClient | null;
   /** The saved Jama address (so a test against another address can't be sent the saved secret). */
   jamaUrl?(): string;
+  /** Dictation through a local Whisper; null when other machines can reach this server. */
+  dictation?(): Dictation | null;
+  dictationSettings?: { get(): DictationConfigDto; set(patch: Partial<DictationConfigDto>): DictationConfigDto };
   /** Notes linked to Confluence pages. */
   confluence?(): ConfluenceSync | null;
   /** The Confluence account (site, email; the token stays in the credential store). */
@@ -799,6 +804,41 @@ export function createApp(ctx: AppContext) {
           return send(res, 200, { message: await j.test({ url: testUrl, clientId: typeof body.clientId === "string" ? body.clientId.trim() : undefined, secret }) });
         } catch (err) {
           if (err instanceof JamaError) throw new HttpError(err.status, err.message);
+          throw err;
+        }
+      }
+      case "GET /api/dictation/config":
+      case "PUT /api/dictation/config": {
+        const d = ctx.dictation?.();
+        if (!d || !ctx.dictationSettings) throw new HttpError(403, "Dictation with Whisper works on the computer running Notes only.");
+        try {
+          const cfg = route === "PUT /api/dictation/config" ? ctx.dictationSettings.set(await readJson<Partial<DictationConfigDto>>(req)) : ctx.dictationSettings.get();
+          return send(res, 200, { ...cfg, problem: d.problem() });
+        } catch (err) {
+          if (err instanceof DictationError) throw new HttpError(err.status, err.message);
+          throw err;
+        }
+      }
+      case "POST /api/dictation/transcribe": {
+        // A piece of 16 kHz mono WAV (the page records and encodes it); ?lang= overrides the language.
+        const d = ctx.dictation?.();
+        if (!d) throw new HttpError(403, "Dictation with Whisper works on the computer running Notes only.");
+        const LIMIT = 200 * 1024 * 1024; // about 100 minutes at 16 kHz
+        if (Number(req.headers["content-length"] ?? 0) > LIMIT) {
+          req.resume();
+          throw new HttpError(413, "That piece of audio is too long.");
+        }
+        const chunks: Buffer[] = [];
+        let size = 0;
+        for await (const chunk of req) {
+          size += (chunk as Buffer).length;
+          if (size <= LIMIT) chunks.push(chunk as Buffer);
+        }
+        if (size > LIMIT) throw new HttpError(413, "That piece of audio is too long.");
+        try {
+          return send(res, 200, await d.transcribe(Buffer.concat(chunks), url.searchParams.get("lang") ?? undefined));
+        } catch (err) {
+          if (err instanceof DictationError) throw new HttpError(err.status, err.message);
           throw err;
         }
       }

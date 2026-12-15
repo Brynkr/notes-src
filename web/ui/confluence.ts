@@ -94,6 +94,67 @@ export class AccountForm {
   }
 }
 
+/** Settings → Links → "Confluence account…": see, change or remove the account on this computer. */
+export async function accountDialog(): Promise<void> {
+  const form = new AccountForm();
+  const status = h("span", { class: "dialog-status", role: "status" });
+  const saveBtn = h("button", { type: "submit", class: "btn btn-primary" }, "Save") as HTMLButtonElement;
+  const removeBtn = h("button", { type: "button", class: "btn", hidden: true }, "Remove account") as HTMLButtonElement;
+  const close = () => backdrop.remove();
+  const run = async (what: () => Promise<string>) => {
+    saveBtn.disabled = removeBtn.disabled = true;
+    status.className = "dialog-status";
+    try {
+      status.textContent = await what();
+      status.classList.add("good");
+      removeBtn.hidden = !form.ready;
+    } catch (err) {
+      status.textContent = (err as Error).message;
+      status.classList.add("bad");
+    } finally {
+      saveBtn.disabled = removeBtn.disabled = false;
+    }
+  };
+  removeBtn.onclick = () =>
+    void run(async () => {
+      await form.remove();
+      return "Removed. Linked notes stay linked; they sync again once an account is set up.";
+    });
+  const panel = h(
+    "form",
+    {
+      class: "dialog confluence-dialog",
+      role: "dialog",
+      "aria-label": "Confluence account",
+      onsubmit: (e: Event) => {
+        e.preventDefault();
+        void run(async () => {
+          status.textContent = "Checking with Confluence…";
+          return `Saved. Signed in as ${await form.save()}.`;
+        });
+      },
+    },
+    h("header", { class: "dialog-head" }, h("h2", {}, "Confluence account"), h("button", { type: "button", class: "icon-btn", "aria-label": "Close", html: icons.close, onclick: close })),
+    h("div", { class: "dialog-body" }, h("p", { class: "field-help" }, "Used by notes linked to Confluence pages (right-click a note in the list). Kept on this computer only."), form.el),
+    h("footer", { class: "dialog-foot" }, status, h("span", { class: "spacer" }), removeBtn, h("button", { type: "button", class: "btn", onclick: close }, "Close"), saveBtn),
+  );
+  const backdrop = h("div", { class: "dialog-backdrop", onmousedown: (e: MouseEvent) => e.target === backdrop && close() }, panel);
+  backdrop.addEventListener("keydown", (e) => {
+    if (e.key === "Escape") {
+      e.stopPropagation();
+      close();
+    }
+  });
+  document.body.append(backdrop);
+  try {
+    await form.load();
+    removeBtn.hidden = !form.ready;
+    form.focus();
+  } catch (err) {
+    status.textContent = (err as Error).message;
+  }
+}
+
 export class ConfluenceUi {
   private readonly statuses = new Map<string, ConfluenceStatusDto>();
   private readonly lastSync = new Map<string, number>();
@@ -128,6 +189,8 @@ export class ConfluenceUi {
 
   /** A linked note came into view: pull the page's changes, unless that was done a moment ago. */
   opened(path: string, minGapMs = 30_000): void {
+    const known = this.statuses.get(path);
+    if (known) for (const fn of this.listeners) fn(known); // the chip that just appeared shows it at once
     if (Date.now() - (this.lastSync.get(path) ?? 0) < minGapMs) return;
     void this.sync(path);
   }
@@ -141,6 +204,7 @@ export class ConfluenceUi {
     }
     items.push({ label: "Sync with Confluence now", run: () => void this.sync(path, undefined, false) });
     items.push({ label: "Open in Confluence", run: () => openOutside(s?.webUrl || url) });
+    if (s?.state === "error") items.push({ label: "Confluence account…", run: () => void accountDialog() });
     items.push({
       label: "Unlink from Confluence",
       danger: true,
@@ -163,7 +227,9 @@ export class ConfluenceUi {
     const address = h("input", { class: "text-input", type: "url", placeholder: "https://your-site.atlassian.net/wiki/spaces/…/pages/123456/…", spellcheck: "false", "aria-label": "Page address" }) as HTMLInputElement;
     const fromPage = h("input", { type: "radio", name: "confluence-start", value: "page" }) as HTMLInputElement;
     const fromNote = h("input", { type: "radio", name: "confluence-start", value: "note" }) as HTMLInputElement;
-    (bodyEmpty ? fromPage : fromNote).checked = true;
+    // The page is the shared, live document: starting from it is the safe default (the note's old text stays in its history).
+    fromPage.checked = true;
+    void bodyEmpty;
     const accountSection = h("section", { hidden: true }, h("h3", {}, "Your Confluence account"), form.el);
     const linkBtn = h("button", { type: "submit", class: "btn btn-primary" }, "Link") as HTMLButtonElement;
     const submit = async () => {

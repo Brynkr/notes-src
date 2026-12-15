@@ -105,7 +105,7 @@ export class ConfluenceClient {
 
   private async configured(): Promise<ConfluenceCreds & { cloud: boolean }> {
     const c = await this.creds();
-    if (!c.url || !c.token) throw new ConfluenceError("Set up your Confluence account first (Settings → Confluence).", 409);
+    if (!c.url || !c.token) throw new ConfluenceError("Set up your Confluence account first (Settings → Links → Confluence account).", 409);
     return { ...c, cloud: isCloudHost(new URL(c.url).hostname) };
   }
 
@@ -129,11 +129,11 @@ export class ConfluenceClient {
     try {
       json = text ? (JSON.parse(text) as Record<string, unknown>) : {};
     } catch {
-      if (res.ok) throw new ConfluenceError("Confluence didn't answer with JSON. Is the address in Settings → Confluence right?");
+      if (res.ok) throw new ConfluenceError("Confluence didn't answer with JSON. Is the address in Settings → Links → Confluence account right?");
     }
-    if (res.status === 401) throw new ConfluenceError("Confluence refused the email or API token. Check them in Settings → Confluence.", 502);
+    if (res.status === 401) throw new ConfluenceError("Confluence refused the email or API token. Check them in Settings → Links → Confluence account.", 502);
     if (res.status === 403) throw new ConfluenceError("Your Confluence account isn't allowed to do that with this page.", 403);
-    if (res.status >= 300 && res.status < 400) throw new ConfluenceError("Confluence sent the request somewhere else (sign-in page?). Check the address in Settings → Confluence.");
+    if (res.status >= 300 && res.status < 400) throw new ConfluenceError("Confluence sent the request somewhere else (sign-in page?). Check the address in Settings → Links → Confluence account.");
     return { status: res.status, json };
   }
 
@@ -161,7 +161,7 @@ export class ConfluenceClient {
       } catch {
         throw new ConfluenceError("That isn't a page address. Copy it from the browser's address bar on the page.", 400);
       }
-      if (host.toLowerCase() !== new URL(c.url).host.toLowerCase()) throw new ConfluenceError(`That page is on ${host}, but your Confluence account (Settings → Confluence) is for ${new URL(c.url).host}.`, 400);
+      if (host.toLowerCase() !== new URL(c.url).host.toLowerCase()) throw new ConfluenceError(`That page is on ${host}, but your Confluence account (Settings → Links → Confluence account) is for ${new URL(c.url).host}.`, 400);
     }
     const ref = pageRef(address);
     if (!ref) throw new ConfluenceError("Notes can't tell which page that is. Open the page in Confluence and copy the address from the browser (it has /pages/ and a number in it).", 400);

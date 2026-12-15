@@ -9,7 +9,7 @@ import os from "node:os";
 import path from "node:path";
 import readline from "node:readline";
 import { fileURLToPath } from "node:url";
-import type { AppInfo, ConfluenceAccountDto, SettingsDto, SettingsPatch, SettingsResult } from "../shared/types.ts";
+import type { AppInfo, ConfluenceAccountDto, DictationConfigDto, SettingsDto, SettingsPatch, SettingsResult } from "../shared/types.ts";
 import { BUILD, VERSION } from "../shared/version.ts";
 import {
   configFile,
@@ -36,6 +36,7 @@ import { Audiobooks } from "./audiobooks.ts";
 import { GlobalKeys } from "./hotkeys.ts";
 import { SystemVolume } from "./sysvolume.ts";
 import { JAMA_SECRET_KEY, JamaClient } from "./jama.ts";
+import { Dictation, DictationError, findOnPath } from "./dictation.ts";
 import { CONFLUENCE_TOKEN_KEY, ConfluenceClient, ConfluenceError, ConfluenceSync, normalizeSiteUrl, type ConfluenceCreds } from "./confluence.ts";
 import { MemorySecrets, systemSecrets } from "./secrets.ts";
 import { isSea, seaAsset } from "./sea.ts";
@@ -206,6 +207,8 @@ async function serve(cli: Cli, initialFileCfg: Partial<Config>): Promise<void> {
       // Still being read from the credential store (undefined) counts as set: a missing one shows in the card.
       jamaPreview: Boolean(cfg.jamaUrl && cfg.jamaClientId && cfg.jamaSecretUrl === cfg.jamaUrl && jamaSecret !== null),
       confluence: Boolean(cfg.confluenceUrl && cfg.confluenceTokenUrl === cfg.confluenceUrl && confluenceToken !== null),
+      dictation: !exposed(),
+      whisperReady: !exposed() && dictation.problem() === null,
     };
   }
 
@@ -436,6 +439,27 @@ async function serve(cli: Cli, initialFileCfg: Partial<Config>): Promise<void> {
     changed: (status) => app.broadcast({ type: "confluence", status }),
   });
   if (cfg.confluenceUrl) void getConfluenceToken();
+  // Dictation through a local Whisper (desktop only, like the players).
+  const dictationConfig = (): DictationConfigDto => ({ whisperPath: cfg.whisperPath || findOnPath(), whisperModel: cfg.whisperModel ?? "", language: cfg.dictationLanguage || "auto" });
+  const dictation = new Dictation({ config: dictationConfig });
+  const dictationSettings = {
+    get: dictationConfig,
+    set(patch: Partial<DictationConfigDto>): DictationConfigDto {
+      const file = (v: unknown, what: string) => {
+        const s = String(v ?? "").trim().replace(/^"(.*)"$/, "$1");
+        if (s && !path.isAbsolute(s)) throw new DictationError(`${what}: give the whole path (e.g. C:\\whisper\\${what === "Program" ? "whisper-cli.exe" : "ggml-base.en.bin"}).`, 400);
+        if (s && !fs.existsSync(s)) throw new DictationError(`${what}: there's no file at ${s}.`, 400);
+        return s;
+      };
+      const saved: Partial<Config> = {};
+      if (patch.whisperPath !== undefined) saved.whisperPath = file(patch.whisperPath, "Program");
+      if (patch.whisperModel !== undefined) saved.whisperModel = file(patch.whisperModel, "Model");
+      if (patch.language !== undefined) saved.dictationLanguage = String(patch.language).trim().toLowerCase().replace(/[^a-z-]/g, "").slice(0, 10);
+      cfg = { ...cfg, ...saved };
+      saveConfigFile({ ...loadConfigFile(), ...saved });
+      return dictationConfig();
+    },
+  };
   const confluenceAccount = {
     async get(): Promise<ConfluenceAccountDto> {
       const c = await confluenceCreds();
@@ -524,6 +548,8 @@ async function serve(cli: Cli, initialFileCfg: Partial<Config>): Promise<void> {
     jamaUrl: () => cfg.jamaUrl ?? "",
     confluence: () => confluence,
     confluenceAccount,
+    dictation: () => (exposed() ? null : dictation),
+    dictationSettings,
     starting: () => starting,
     stopping: () => stopping,
     outside: () => (exposed() ? null : outside),
