@@ -138,6 +138,35 @@ describe("NoteStore", () => {
     assert.equal(metas.find((m) => m.path === res.conflictCopy)?.conflict, true);
   });
 
+  test("what the store knows stays right when the text isn't read again: opening, saving unchanged, a changed time, a changed file", async () => {
+    const text = "---\ntags: [bird]\n---\n# Kiwi\n\nnight #walk\n";
+    const { hash } = await store.write("k.md", text, null);
+    assert.equal(hash, sha256(text));
+    const entry = () => store.known.get("k.md")!;
+    const first = entry().meta;
+    assert.deepEqual([first.title, first.tags, first.hash], ["Kiwi", ["bird", "walk"], hash]);
+    // Opened, or saved with nothing changed: the same title and tags, not worked out again.
+    assert.equal((await store.read("k.md")).hash, hash);
+    assert.equal(entry().meta, first);
+    assert.equal((await store.write("k.md", text, hash)).hash, hash);
+    assert.equal(entry().meta, first);
+    // The same bytes with another time (a checkout, a copy back): only the time follows.
+    const later = new Date(2026, 10, 28, 8, 0, 0);
+    fs.utimesSync(path.join(dir, "k.md"), later, later);
+    await store.read("k.md");
+    assert.deepEqual([entry().meta.title, entry().meta.tags, entry().meta.modifiedMs, entry().mtimeMs], ["Kiwi", ["bird", "walk"], later.getTime(), later.getTime()]);
+    // Changed on disk by something else: read again.
+    fs.writeFileSync(path.join(dir, "k.md"), "# Weka\n\n#day\n");
+    const read = await store.read("k.md");
+    assert.deepEqual([entry().meta.title, entry().meta.tags, entry().hash], ["Weka", ["day"], read.hash]);
+    // A save with new text: the new title and hash; the conflict copy of what was on disk has its own.
+    fs.writeFileSync(path.join(dir, "k.md"), "# Changed elsewhere\n");
+    const res = await store.write("k.md", "# Takahe\n", read.hash);
+    assert.deepEqual([entry().meta.title, entry().meta.tags, entry().hash], ["Takahe", [], sha256("# Takahe\n")]);
+    const copy = store.known.get(res.conflictCopy!)!;
+    assert.deepEqual([copy.meta.title, copy.hash, copy.meta.conflict], ["Changed elsewhere", sha256("# Changed elsewhere\n"), true]);
+  });
+
   test("saving a note that was deleted underneath recreates it", async () => {
     const { hash } = await store.write("d.md", "# D\n", null);
     fs.rmSync(path.join(dir, "d.md"));

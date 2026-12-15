@@ -6,13 +6,16 @@
 // How it's read:
 //   Windows  notes-volume.exe (desktop/windows/NotesVolume.cs), which prints
 //            "<level 0-1> <muted 0|1>" whenever the default output changes.
-//   Linux    wpctl (PipeWire), else pactl (PulseAudio), else amixer (ALSA), once a second.
+//   Linux    wpctl (PipeWire), else pactl (PulseAudio), else amixer (ALSA): once when a
+//            window starts playing, then whenever `pactl subscribe` says the output changed;
+//            where there is no pactl (or nothing for it to talk to), once a second.
 //   macOS    osascript "get volume settings", once a second.
 // Anything that fails (no audio tools, no sound card) just means no readings:
 // the players then only pause for their own volume.
 
 import { execFile, spawn, type ChildProcess } from "node:child_process";
 import readline from "node:readline";
+import { log } from "./log.ts";
 
 export interface VolumeReading {
   /** 0 to 1. */
@@ -85,6 +88,29 @@ export function platformReaders(platform: NodeJS.Platform = process.platform): R
   ];
 }
 
+/**
+ * A line of `pactl subscribe` ("Event 'change' on sink #53") that can mean another volume or mute:
+ * a sink changed, came or went, the server changed (another default output), or a card did
+ * (another profile). Streams (sink-input: every song), sources and clients don't.
+ */
+export function isOutputEvent(line: string): boolean {
+  return /^Event '\w+' on (sink|server|card) #\d+/.test(line);
+}
+
+/** After an event, how long to wait before reading (the volume keys send a burst of them). */
+const EVENT_SETTLE_MS = 50;
+
+/**
+ * This OS's change events, if any: Linux with PulseAudio or PipeWire's pipewire-pulse has
+ * `pactl subscribe` (it needs the `pactl` program: pulseaudio-utils). Not there, or nothing
+ * to connect to: it fails when started and the volume is polled as before.
+ */
+export function platformSubscribe(platform: NodeJS.Platform = process.platform): (() => ChildProcess) | null {
+  if (platform === "darwin" || platform === "win32") return null;
+  // English lines whatever the computer's language.
+  return () => spawn("pactl", ["subscribe"], { stdio: ["ignore", "pipe", "ignore"], env: { ...process.env, LC_ALL: "C", LANG: "C" } });
+}
+
 export interface SystemVolumeOptions {
   /** Silent or not, when that changes (and the first reading after watching starts). */
   onChange(silent: boolean): void;
@@ -92,11 +118,21 @@ export interface SystemVolumeOptions {
   helper?: string | null;
   /** Polled readers (Linux, macOS); default: this OS's. */
   readers?: Reader[];
-  /** How often to poll, ms. */
+  /** How often to poll, ms (where there are no change events). */
   interval?: number;
+  /**
+   * Starts a program that prints a line per audio change (`pactl subscribe`): the volume is then
+   * read when it says the output changed, not every `interval`. null: none. Default: this OS's.
+   */
+  subscribe?: (() => ChildProcess) | null;
   /** Tests: start something else in place of the helper. */
   spawnHelper?: (file: string) => ChildProcess;
+  /** A helper that dies while a window watches is started again after this long (ms), doubling each time it dies without a reading. */
+  restartMs?: number;
 }
+
+/** How many times in a row a dying helper is started again before it's left until the next play. */
+const HELPER_RETRIES = 5;
 
 export class SystemVolume {
   private readonly opts: SystemVolumeOptions;
@@ -108,15 +144,31 @@ export class SystemVolume {
   private readonly watchers = new Set<string>();
   private timer: ReturnType<typeof setTimeout> | null = null;
   private proc: ChildProcess | null = null;
+  /** Set while a helper that died waits to be started again. */
+  private restartTimer: ReturnType<typeof setTimeout> | null = null;
+  /** Times the helper has died in a row without giving a reading. */
+  private helperDeaths = 0;
   private polling = false;
   /** Raised on each start and stop, so a poll left over from before a stop ends quietly. */
   private gen = 0;
+  /** Starts the change-event source (`pactl subscribe`); null: none here, the volume is polled. */
+  private subscribe: (() => ChildProcess) | null;
+  /** The event source while it runs (only while a window watches). */
+  private events: ChildProcess | null = null;
+  /** It couldn't be had this time: polling until the next stop(). */
+  private noEvents = false;
+  /** The start (`gen`) whose reading is being taken now, or -1. */
+  private busy = -1;
+  /** An event arrived during that reading: take another after it. */
+  private again = false;
   /** The last state sent; null = not known (not watching, or no reading yet). */
   silent: boolean | null = null;
 
   constructor(opts: SystemVolumeOptions) {
     this.opts = opts;
     this.readers = opts.helper ? [] : (opts.readers ?? platformReaders());
+    // Given readers (tests) come with their own event source or none; this OS's readers with this OS's.
+    this.subscribe = opts.helper ? null : opts.subscribe !== undefined ? opts.subscribe : opts.readers ? null : platformSubscribe();
   }
 
   /** There is some way to read the volume here (it may still fail when tried). */
@@ -144,6 +196,15 @@ export class SystemVolume {
     this.timer = null;
     this.polling = false;
     this.gen++;
+    if (this.restartTimer) clearTimeout(this.restartTimer);
+    this.restartTimer = null;
+    this.helperDeaths = 0;
+    this.busy = -1;
+    this.again = false;
+    this.noEvents = false;
+    const e = this.events;
+    this.events = null;
+    e?.kill();
     const p = this.proc;
     this.proc = null;
     if (p) {
@@ -167,18 +228,8 @@ export class SystemVolume {
 
   private start(): void {
     if (this.opts.helper) {
-      if (this.proc) return;
-      const file = this.opts.helper;
-      const p = this.opts.spawnHelper ? this.opts.spawnHelper(file) : spawn(file, [], { stdio: ["pipe", "pipe", "ignore"], windowsHide: true });
-      this.proc = p;
-      p.on("error", () => undefined); // a missing or blocked helper: no readings
-      p.stdin?.on("error", () => undefined); // it died: EPIPE when stdin is closed
-      p.on("exit", () => {
-        if (this.proc === p) this.proc = null;
-      });
-      readline.createInterface({ input: p.stdout! }).on("line", (line) => {
-        if (this.proc === p) this.reading(parseHelperLine(line));
-      });
+      // One running, or one that died and is waiting its turn to be started again.
+      if (!this.proc && !this.restartTimer) this.startHelper(this.opts.helper);
       return;
     }
     if (this.polling || this.dead) return;
@@ -186,8 +237,46 @@ export class SystemVolume {
     void this.poll(++this.gen);
   }
 
+  private startHelper(file: string): void {
+    const p = this.opts.spawnHelper ? this.opts.spawnHelper(file) : spawn(file, [], { stdio: ["pipe", "pipe", "ignore"], windowsHide: true });
+    this.proc = p;
+    let gone = false;
+    // It ended (or couldn't be started: missing, blocked). If that wasn't stop()'s doing and a window
+    // is still playing, start it again: left alone, pause at 0 was off until the next pause or play.
+    // Each death without a reading in between doubles the wait, and after a few it is left alone.
+    const died = (why: string) => {
+      if (gone) return;
+      gone = true;
+      if (this.proc !== p) return; // stop() took it
+      this.proc = null;
+      if (!this.watchers.size) return;
+      if (this.helperDeaths >= HELPER_RETRIES) {
+        log("volume", `the volume helper keeps stopping (${why}): left until something plays again`);
+        return;
+      }
+      const delay = (this.opts.restartMs ?? 1000) * 2 ** this.helperDeaths++;
+      log("volume", `the volume helper stopped (${why}): starting it again in ${delay} ms`);
+      this.restartTimer = setTimeout(() => {
+        this.restartTimer = null;
+        if (this.watchers.size && !this.proc) this.startHelper(file);
+      }, delay);
+      this.restartTimer.unref();
+    };
+    p.on("error", (err) => died(err.message));
+    p.stdin?.on("error", () => undefined); // it died: EPIPE when stdin is closed
+    p.on("exit", (code, signal) => died(signal ?? `code ${code}`));
+    readline.createInterface({ input: p.stdout! }).on("line", (line) => {
+      if (this.proc !== p) return;
+      const r = parseHelperLine(line);
+      if (r) this.helperDeaths = 0; // it works
+      this.reading(r);
+    });
+  }
+
+  /** Read the volume once; then wait for a change event where there are any, else read again in a while. */
   private async poll(gen: number): Promise<void> {
     if (gen !== this.gen) return;
+    this.busy = gen;
     let r: VolumeReading | null = null;
     if (this.working >= 0) r = await this.readers[this.working]().catch(() => null);
     else {
@@ -195,16 +284,72 @@ export class SystemVolume {
         r = await this.readers[i]().catch(() => null);
         if (r) this.working = i;
       }
-      if (gen !== this.gen) return;
-      if (!r) {
+      if (gen === this.gen && !r) {
         // Nothing here can read it (no audio tools): give up until the server restarts.
+        this.busy = -1;
         this.dead = true;
         this.polling = false;
         return;
       }
     }
-    if (gen !== this.gen) return;
+    if (gen !== this.gen) return; // stopped (and maybe started again) meanwhile: that start has its own
+    this.busy = -1;
     this.reading(r);
+    // A reading that failed is tried again after the interval, events or not.
+    if (r && this.listen(gen)) {
+      // Event-driven from here on. One that came while this reading was being taken may be newer than it.
+      if (this.again) this.readSoon(gen);
+      return;
+    }
     this.timer = setTimeout(() => void this.poll(gen), this.opts.interval ?? 1000);
+  }
+
+  /**
+   * Have the audio server say when the output changes (`pactl subscribe`), so the volume is read
+   * then and not once a second. False where that can't be had: the caller polls instead.
+   */
+  private listen(gen: number): boolean {
+    if (!this.subscribe || this.noEvents) return false;
+    if (this.events) return true;
+    let p: ChildProcess;
+    try {
+      p = this.subscribe();
+    } catch {
+      this.noEvents = true;
+      return false;
+    }
+    this.events = p;
+    let over = false;
+    // It ended by itself (no PulseAudio to talk to, or the audio server restarted), or isn't installed.
+    const lost = (missing: boolean) => {
+      if (over) return;
+      over = true;
+      if (this.events !== p) return; // stop() took it
+      this.events = null;
+      this.noEvents = true; // poll for the rest of this play; stop() lets the next one try again
+      if (missing) this.subscribe = null; // not installed: don't look for it at every play
+      log("volume", missing ? "no pactl on this computer: the volume is read once a second while something plays (pulseaudio-utils has pactl)" : "pactl subscribe stopped: the volume is read once a second until playing stops");
+      if (gen === this.gen && this.busy !== gen && !this.timer) void this.poll(gen);
+    };
+    p.on("error", (err: NodeJS.ErrnoException) => lost(err.code === "ENOENT"));
+    p.on("exit", () => lost(false));
+    readline.createInterface({ input: p.stdout! }).on("line", (line) => {
+      if (this.events === p && gen === this.gen && isOutputEvent(line)) this.readSoon(gen);
+    });
+    return true;
+  }
+
+  /** An event says the output changed: read the volume in a moment (a burst of events is one reading). */
+  private readSoon(gen: number): void {
+    this.again = false;
+    if (this.timer) return;
+    if (this.busy === gen) {
+      this.again = true;
+      return;
+    }
+    this.timer = setTimeout(() => {
+      this.timer = null;
+      void this.poll(gen);
+    }, EVENT_SETTLE_MS);
   }
 }

@@ -93,6 +93,8 @@ export class SyncEngine extends EventEmitter {
   private queued: Promise<SyncStatus> | null = null;
   /** True if anyone waiting on `queued` asked for it directly (not an automatic sync). */
   private queuedForced = false;
+  /** The notes git ignores, as found by this sync's first commit (null: not looked for yet in this sync). */
+  private ignored: SkippedFile[] | null = null;
 
   constructor(opts: SyncOptions) {
     super();
@@ -138,6 +140,7 @@ export class SyncEngine extends EventEmitter {
     const { git, remote } = this.opts;
     const started = Date.now();
     this.setStatus({ state: "syncing", lastAttemptMs: started });
+    this.ignored = null;
     try {
       await this.preflight();
       const hasRemote = (await git.run(["remote", "get-url", remote], { allowFail: true })).code === 0;
@@ -207,7 +210,9 @@ export class SyncEngine extends EventEmitter {
 
   /** Commit whatever changed. A failure says that it was git that refused, and why. */
   private async commitLocal(g: G): Promise<boolean> {
-    const ignored = await this.ignoredNotes(g);
+    // Once per sync: the merge phase commits again (a note may have been saved during the fetch), and
+    // walking the folder for ignored notes a second time only held the worktree lock longer.
+    const ignored = (this.ignored ??= await this.ignoredNotes(g));
     try {
       const st = await g(["status", "--porcelain=v1", "-z", "--untracked-files=all"]);
       if (!st.stdout) {
@@ -555,6 +560,9 @@ export class SyncScheduler {
 
   /** A note was saved: sync once the editor has been idle for a while. */
   noteSaved(): void {
+    // Stopped (Settings swapped the notes folder, or the app is closing): a request that was
+    // still on its way must not start a sync on the folder that was left.
+    if (this.stopped) return;
     if (this.idleTimer) clearTimeout(this.idleTimer);
     this.idleTimer = setTimeout(() => {
       this.idleTimer = null;
@@ -564,6 +572,7 @@ export class SyncScheduler {
   }
 
   focus(): void {
+    if (this.stopped) return;
     const now = Date.now();
     if (now - this.lastFocusSync < this.focusMinGapMs) return;
     this.lastFocusSync = now;

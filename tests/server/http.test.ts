@@ -800,9 +800,23 @@ describe("HTTP API: music", () => {
       assert.equal((await open.arrayBuffer()).byteLength, 5);
       assert.equal((await fetch(`${s.base}/api/music/file?id=${id}`, { headers: { Range: `bytes=${song.length + 5}-` } })).status, 416);
       assert.equal((await fetch(`${s.base}/api/music/file?id=nope`)).status, 404);
+      // HEAD is a read like GET (a media element can't add the app's header): the size and type, no body.
+      const head = await fetch(`${s.base}/api/music/file?id=${id}`, { method: "HEAD" });
+      assert.equal(head.status, 200);
+      assert.equal(head.headers.get("content-length"), String(song.length));
+      assert.equal(head.headers.get("content-type"), "audio/wav");
+      assert.equal((await head.arrayBuffer()).byteLength, 0);
+      // …and only where a route says so: it never reaches one that changes something.
+      assert.equal((await fetch(`${s.base}/api/music/rescan`, { method: "HEAD" })).status, 404);
+      assert.equal((await fetch(`${s.base}/api/music`, { method: "HEAD" })).status, 404);
       const cover = await fetch(`${s.base}/api/music/cover?id=${id}`);
       assert.equal(cover.headers.get("content-type"), "image/png");
       assert.deepEqual(Buffer.from(await cover.arrayBuffer()), PNG);
+      // An hour without a token in the address; for good with one (the library's coverVersion, which changes when pictures may have).
+      assert.equal(cover.headers.get("cache-control"), "private, max-age=3600");
+      const kept = await fetch(`${s.base}/api/music/cover?id=${id}&v=${music.coverVersion.toString(36)}`);
+      assert.equal(kept.headers.get("cache-control"), "private, max-age=31536000, immutable");
+      assert.deepEqual(Buffer.from(await kept.arrayBuffer()), PNG);
       assert.equal((await fetch(`${s.base}/api/music/rescan`, { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" })).status, 403, "CSRF header required");
       assert.equal((await fetch(`${s.base}/api/music/rescan`, { method: "POST", headers: { "Content-Type": "application/json", "X-Notes-App": "1" }, body: "{}" })).status, 200);
       await music.idle();
@@ -934,6 +948,83 @@ test("the page's ETag covers its security headers: a copy cached under an older 
   }
 });
 
+test("the app's files: hashed chunks are kept for good, the rest revalidates; an unchanged file isn't read again", async () => {
+  const s = await start();
+  const js = "export const x = 1;\n".repeat(200); // over 1 KB: gzipped when asked
+  const write = (rel: string, text: string) => {
+    fs.mkdirSync(path.dirname(`${s.dir}/${rel}`), { recursive: true });
+    fs.writeFileSync(`${s.dir}/${rel}`, text);
+  };
+  write("index.html", "<!doctype html><title>Notes</title>");
+  write("app.js", js);
+  write("sw.js", "// worker\n");
+  write("style.css", "body{}\n");
+  write("chunks/editor-C7TPOMWH.js", js);
+  write("chunks/editor-C7TPOMWH.js.map", "{}");
+  write("chunks/notes.js", js); // in the folder, but no hash in its name
+  const realRead = fs.readFileSync;
+  const reads: string[] = [];
+  fs.readFileSync = ((p: fs.PathOrFileDescriptor, ...rest: unknown[]) => {
+    reads.push(String(p));
+    return (realRead as (...a: unknown[]) => unknown)(p, ...rest);
+  }) as typeof fs.readFileSync;
+  const readsOf = (name: string) => reads.filter((p) => p.endsWith(name)).length;
+  try {
+    // Named by their content (esbuild's chunks/[name]-[hash]): the browser needn't ask again.
+    for (const u of ["/chunks/editor-C7TPOMWH.js", "/chunks/editor-C7TPOMWH.js.map"]) {
+      const r = await fetch(s.base + u);
+      assert.equal(r.status, 200, u);
+      assert.equal(r.headers.get("cache-control"), "public, max-age=31536000, immutable", u);
+      assert.ok(r.headers.get("etag"), u);
+    }
+    // Everything whose name stays the same across builds is checked each time.
+    const etags: Record<string, string> = {};
+    for (const u of ["/", "/app.js", "/sw.js", "/style.css", "/chunks/notes.js"]) {
+      const r = await fetch(s.base + u);
+      assert.equal(r.status, 200, u);
+      assert.equal(r.headers.get("cache-control"), "no-cache", u);
+      etags[u] = r.headers.get("etag")!;
+      await r.arrayBuffer();
+    }
+    assert.equal(await (await fetch(`${s.base}/app.js`)).text(), js);
+
+    // The page's copy is current: 304, and the file isn't read (or hashed) to find that out.
+    const before = readsOf("app.js");
+    for (let i = 0; i < 3; i++) {
+      const r = await fetch(`${s.base}/app.js`, { headers: { "If-None-Match": etags["/app.js"] } });
+      assert.equal(r.status, 304);
+      assert.equal(r.headers.get("etag"), etags["/app.js"]);
+      assert.equal(r.headers.get("cache-control"), "no-cache");
+    }
+    assert.equal(readsOf("app.js"), before, "three revalidations, no read");
+    // Sent whole again (gzipped): still no read, the compressed copy is kept.
+    assert.equal(await (await fetch(`${s.base}/app.js`)).text(), js);
+    assert.equal(readsOf("app.js"), before);
+
+    // A new build: other bytes at the same name (here the same size, a later time) get a new ETag and are sent.
+    const next = js.replace("x = 1", "x = 2");
+    write("app.js", next);
+    const later = new Date(Date.now() + 5000);
+    fs.utimesSync(`${s.dir}/app.js`, later, later);
+    const changed = await fetch(`${s.base}/app.js`, { headers: { "If-None-Match": etags["/app.js"] } });
+    assert.equal(changed.status, 200);
+    assert.notEqual(changed.headers.get("etag"), etags["/app.js"]);
+    assert.equal(await changed.text(), next);
+    // Gone, a folder, or outside the web folder: 404 as before.
+    fs.rmSync(`${s.dir}/style.css`);
+    assert.equal((await fetch(`${s.base}/style.css`, { headers: { "If-None-Match": etags["/style.css"] } })).status, 404);
+    assert.equal((await fetch(`${s.base}/chunks/nope-ABCDEFGH.js`)).status, 404);
+    assert.equal((await fetch(`${s.base}/..%2f..%2fetc/passwd.txt`)).status, 404);
+    const head = await fetch(`${s.base}/app.js`, { method: "HEAD" });
+    assert.equal(head.status, 200);
+    assert.equal((await head.arrayBuffer()).byteLength, 0);
+  } finally {
+    fs.readFileSync = realRead;
+    await s.close();
+    fs.rmSync(s.dir, { recursive: true, force: true });
+  }
+});
+
 describe("HTTP API: while starting", () => {
   test("API calls get 503 + Retry-After until the notes folder is open; the page itself and stop still work", async () => {
     let starting = true;
@@ -986,6 +1077,7 @@ test("POST /api/log: page errors reach the event log, trimmed and rate-limited; 
 
 describe("HTTP API: podcasts", () => {
   const H = { "Content-Type": "application/json", "X-Notes-App": "1" };
+  const APP = { "X-Notes-App": "1" };
 
   test("not available (a server other machines reach): every route says so", async () => {
     const s = await start(undefined, { podcasts: null });
@@ -1033,8 +1125,22 @@ describe("HTTP API: podcasts", () => {
       // Show notes, then the feed again (the followed copy).
       const notes = await json(await fetch(`${s.base}/api/podcasts/notes?id=${first.id}`));
       assert.match(notes.notes, /<b>Big<\/b>/);
-      const feed = await json(await fetch(`${s.base}/api/podcasts/feed?url=${encodeURIComponent(fake.feedUrl("kiwi"))}`));
+      const feed = await json(await fetch(`${s.base}/api/podcasts/feed?url=${encodeURIComponent(fake.feedUrl("kiwi"))}`, { headers: APP }));
       assert.equal(feed.subscribed, true);
+
+      // GETs that make this computer fetch something (any feed address, the directory) need the app's
+      // header too: without it another web page could start them with an <img> or a link.
+      const before = fake.hits.length;
+      for (const u of [`/api/podcasts/feed?url=${encodeURIComponent(fake.feedUrl("code"))}`, "/api/podcasts/search?q=kiwi&country=nz", "/api/podcasts/top?country=nz"]) {
+        const r = await fetch(s.base + u);
+        assert.equal(r.status, 403, u);
+        assert.match((await json(r)).error, /X-Notes-App/);
+      }
+      assert.equal(fake.hits.length, before, "nothing was fetched for them");
+      const preview = await json(await fetch(`${s.base}/api/podcasts/feed?url=${encodeURIComponent(fake.feedUrl("code"))}`, { headers: APP }));
+      assert.equal(preview.subscribed, false);
+      assert.ok(fake.hits.length > before, "with the header, the feed is read");
+      assert.equal((await fetch(`${s.base}/api/podcasts/top?country=nz`, { headers: APP })).status, 200);
 
       // Not downloaded: 404. Downloaded: the whole file, or a part of it.
       assert.equal((await fetch(`${s.base}/api/podcasts/file?id=${first.id}`)).status, 404);
@@ -1045,6 +1151,10 @@ describe("HTTP API: podcasts", () => {
       assert.equal(whole.headers.get("content-type"), "audio/wav");
       const size = (await whole.arrayBuffer()).byteLength;
       assert.ok(size > 100);
+      // HEAD without the app's header, as a media element asks.
+      const head = await fetch(`${s.base}/api/podcasts/file?id=${first.id}`, { method: "HEAD" });
+      assert.equal(head.status, 200);
+      assert.equal(head.headers.get("content-length"), String(size));
       const part = await fetch(`${s.base}/api/podcasts/file?id=${first.id}`, { headers: { Range: "bytes=10-19" } });
       assert.equal(part.status, 206);
       assert.equal((await part.arrayBuffer()).byteLength, 10);
@@ -1052,7 +1162,7 @@ describe("HTTP API: podcasts", () => {
       assert.equal((await fetch(`${s.base}/api/podcasts/file?id=${first.id}`)).status, 404);
 
       // The directory through the server; a picture it didn't hand out is refused.
-      const found = await json(await fetch(`${s.base}/api/podcasts/search?q=kiwi&country=nz`));
+      const found = await json(await fetch(`${s.base}/api/podcasts/search?q=kiwi&country=nz`, { headers: APP }));
       assert.equal(found[0].title, "Kiwi Birds Weekly");
       assert.equal((await fetch(`${s.base}/api/podcasts/art?u=${encodeURIComponent("http://127.0.0.1:1/x.png")}`)).status, 404);
       const art = await fetch(`${s.base}/api/podcasts/art?u=${encodeURIComponent(found[0].image)}&s=100`);

@@ -239,6 +239,84 @@ describe("music library", () => {
     );
   });
 
+  test("the covers' token (for addresses a page may keep for good): the same until pictures may have changed, and across a restart", async () => {
+    await withFiles({ "Lab/01 - Beep.wav": wav(1, { title: "Beep" }), "Lab/cover.png": PNG }, async (dir) => {
+      const cacheFile = path.join(dir, "..", path.basename(dir) + "-cache.json");
+      try {
+        const lib = new MusicLibrary({ cacheFile });
+        lib.setFolder(path.join(dir, "Lab"));
+        await lib.idle();
+        const v1 = lib.coverVersion;
+        assert.ok(v1 > 0);
+        // A scan that finds nothing different (the app's own, at start-up or after a folder was put back): the same.
+        await lib.rescan();
+        assert.equal(lib.coverVersion, v1);
+        // A restart with nothing changed: the same, so the browser's copies still count.
+        const again = new MusicLibrary({ cacheFile });
+        again.setFolder(path.join(dir, "Lab"));
+        await again.idle();
+        assert.equal(again.coverVersion, v1);
+        // A song changed on disk: found by the scan, a new token.
+        await new Promise((r) => setTimeout(r, 20));
+        fs.writeFileSync(path.join(dir, "Lab", "01 - Beep.wav"), wav(1, { title: "Beep, again" }));
+        await again.rescan();
+        const v2 = again.coverVersion;
+        assert.ok(v2 > v1);
+        // Rescan asked for by the owner (a cover.jpg swapped: no song's file says so): a new token too.
+        await new Promise((r) => setTimeout(r, 20));
+        await again.rescan(true);
+        const v3 = again.coverVersion;
+        assert.ok(v3 > v2);
+        const third = new MusicLibrary({ cacheFile });
+        assert.equal(third.coverVersion, v3, "known straight from the cache file, before any scan");
+      } finally {
+        fs.rmSync(cacheFile, { force: true });
+        fs.rmSync(cacheFile.replace(/\.json$/, ".hidden.json"), { force: true });
+      }
+    });
+  });
+
+  test("changing the folders: the song that's playing is still served (file and cover) until the new scan is in", async () => {
+    await withFiles(
+      {
+        "A/Lab/01 - Beep.wav": wav(1, { title: "Beep" }),
+        "A/Lab/cover.png": PNG,
+        "B/Owls/01 - Hoot.wav": wav(1, { title: "Hoot" }),
+      },
+      async (dir) => {
+        const [a, b] = [path.join(dir, "A"), path.join(dir, "B")];
+        const lib = new MusicLibrary({ cacheFile: path.join(dir, "cache.json") });
+        lib.setFolders([a]);
+        await lib.idle();
+        const beep = lib.list().tracks[0];
+        const file = path.join(path.resolve(a), "Lab", "01 - Beep.wav");
+        assert.equal(lib.file(beep.id), file);
+
+        // A folder added in front (the song's folder is now the second): no gap while it's scanned.
+        lib.setFolders([b, a]);
+        assert.equal(lib.list().tracks.length, 0, "the list starts again");
+        assert.equal(lib.file(beep.id), file, "still served straight after the change (the player's next Range request)");
+        assert.deepEqual((await lib.cover(beep.id))?.data, PNG);
+        await lib.idle();
+        assert.equal(lib.file(beep.id), file, "and once the scan is in");
+        assert.equal(lib.list().tracks.length, 2);
+
+        // Its folder taken away: served from where it was until the scan is in, then gone.
+        lib.setFolders([b]);
+        assert.equal(lib.file(beep.id), file);
+        await lib.idle();
+        assert.equal(lib.file(beep.id), null, "not in the library any more");
+        assert.equal(lib.list().tracks.length, 1);
+
+        // No folders at all: nothing to wait for.
+        const hoot = lib.list().tracks[0];
+        lib.setFolders([]);
+        await lib.idle();
+        assert.equal(lib.file(hoot.id), null);
+      },
+    );
+  });
+
   test("a folder that doesn't exist is listed as missing, with no tracks", async () => {
     const dir = await tempDir("notes-music-");
     fs.rmSync(dir, { recursive: true, force: true });

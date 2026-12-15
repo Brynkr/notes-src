@@ -71,6 +71,8 @@ export class MusicLibrary {
   private hidden = new Map<string, string>();
   private readonly hiddenFile: string;
   private byId = new Map<string, MusicTrackDto>();
+  /** The songs (and their folders) from before setFolders(), until the scan it started is in. */
+  private before: { byId: Map<string, MusicTrackDto>; folders: string[] }[] = [];
   private scanning: Promise<void> | null = null;
   private generation = 0;
   /** Folders in the list that aren't there (moved, renamed, a drive unplugged). */
@@ -80,10 +82,15 @@ export class MusicLibrary {
   private json: { version: number; body: string } | null = null;
   private lastPublish = 0;
   private readonly cacheFile: string;
+  /** See coverVersion. */
+  private covers: number;
+  /** A rescan was asked for: renew the covers' token when it finishes. */
+  private freshCovers = false;
   private readonly onChange: (version: number) => void;
 
   constructor(opts: { cacheFile: string; hiddenFile?: string; onChange?: (version: number) => void }) {
     this.cacheFile = opts.cacheFile;
+    this.covers = this.cacheTime() ?? Date.now();
     // Beside the cache, named after it ("music-library.hidden.json"), so two libraries never share one.
     this.hiddenFile = opts.hiddenFile ?? opts.cacheFile.replace(/\.json$/, "") + ".hidden.json";
     this.hidden = this.readHidden();
@@ -94,10 +101,13 @@ export class MusicLibrary {
   setFolders(folders: string[]): void {
     const next = [...new Set(folders.filter(Boolean).map((f) => path.resolve(f)))];
     if (next.join("\n") === this.folders.join("\n") && (this.tracks.length || this.scanning)) return;
+    // A song that's playing goes on being served from where it was until the new scan is in:
+    // emptying the ids here made its next Range request a 404 for as long as the scan took.
+    if (this.byId.size) this.before.push({ byId: this.byId, folders: this.folders });
     this.folders = next;
     this.tracks = [];
     this.all = [];
-    this.byId.clear();
+    this.byId = new Map();
     this.missing = [];
     this.version++;
     void this.rescan();
@@ -123,11 +133,14 @@ export class MusicLibrary {
   }
 
   /** Read the folders again (new, changed and removed files). */
-  rescan(): Promise<void> {
+  rescan(asked = false): Promise<void> {
+    // Asked for by the owner (not the app's own scan): the covers' token is renewed even if no song changed.
+    if (asked) this.freshCovers = true;
     const gen = ++this.generation;
     const run = this.scan(gen).finally(() => {
       if (this.generation === gen) {
         this.scanning = null;
+        this.before = []; // the new library is in: ids are answered from it alone
         this.version++;
         this.onChange(this.version);
       }
@@ -197,8 +210,13 @@ export class MusicLibrary {
 
   /** The file for a track id, or null. */
   file(id: string): string | null {
-    const t = this.byId.get(id);
-    const root = t && this.folders[t.root];
+    let t = this.byId.get(id);
+    let root = t && this.folders[t.root];
+    // Not in the list being scanned yet: where it was before the folders changed.
+    for (let i = this.before.length - 1; i >= 0 && !t; i--) {
+      t = this.before[i].byId.get(id);
+      root = t && this.before[i].folders[t.root];
+    }
     return t && root ? path.join(root, ...t.path.split("/")) : null;
   }
 
@@ -407,7 +425,30 @@ export class MusicLibrary {
     if (this.generation !== gen) return;
     this.missing = missing;
     this.publish(found);
-    if (dirty || Object.keys(cache).some((k) => !(k in nextCache))) this.writeCache(nextCache);
+    if (dirty || this.freshCovers || Object.keys(cache).some((k) => !(k in nextCache))) {
+      this.freshCovers = false;
+      this.writeCache(nextCache);
+      this.covers = this.cacheTime() ?? Date.now();
+    }
+  }
+
+  /** When the tag cache was last written (ms), or null if there is none. */
+  private cacheTime(): number | null {
+    try {
+      return Math.round(fs.statSync(this.cacheFile).mtimeMs);
+    } catch {
+      return null;
+    }
+  }
+
+  /**
+   * A token for cover addresses (`GET /api/music/cover?id=…&v=<token>`, then kept by the browser for
+   * good): it changes when a picture may have, which is when a scan finds a song added, changed or
+   * gone, and when a rescan is asked for (a cover.jpg swapped shows in no song's file). It is the
+   * tag cache's time, so a restart with nothing changed keeps it.
+   */
+  get coverVersion(): number {
+    return this.covers;
   }
 
   private publish(found: (MusicTrackDto | undefined)[]): void {

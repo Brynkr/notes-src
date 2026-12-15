@@ -50,13 +50,15 @@ export class ApiError extends Error {
 }
 
 const MUTATE = { "Content-Type": "application/json", "X-Notes-App": "1" };
+/** GETs say they're the app's too: the ones that make the server fetch something (a podcast's feed, the directory) are refused without it. */
+const READ = { "X-Notes-App": "1" };
 
 async function call<T>(method: string, url: string, body?: unknown, init: RequestInit = {}): Promise<T> {
   let res: Response;
   try {
     res = await fetch(url, {
       method,
-      headers: method === "GET" ? {} : MUTATE,
+      headers: method === "GET" ? READ : MUTATE,
       body: body === undefined ? undefined : JSON.stringify(body),
       ...init,
     });

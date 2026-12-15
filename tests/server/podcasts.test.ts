@@ -93,6 +93,34 @@ describe("podcast feeds: reading XML by hand", () => {
     assert.deepEqual(x.attrs, { b: "1>2", c: "3", d: "x & y" });
   });
 
+  test('a "<" that never closes is text, and a feed full of them is read in a moment (it took 10 s for 156 KB)', () => {
+    // Lone "<" in text, and a tag cut off at the end of the file.
+    const x = parseXml(`<a><t>1 < 2 &amp; 3 <</t><u>x <b y="1`);
+    assert.equal(x.children[0].text, "1 < 2 & 3 <");
+    assert.equal(x.children[1].text, 'x <b y="1', "a cut-off tag is kept as the text it was");
+    assert.equal(x.children[1].children.length, 0);
+    assert.equal(parseXml("<a>x <").text, "x <");
+    assert.equal(parseXml("<a><>y</a>").text, "<>y");
+
+    // Each of these made the reader look from every "<" to the end of the file (or down the whole stack).
+    const timed = (what: string, src: string, check: (root: ReturnType<typeof parseXml>) => void) => {
+      const t = performance.now();
+      const root = parseXml(src);
+      const ms = performance.now() - t;
+      check(root);
+      // A linear read is a few ms; the bound is loose for a busy or slow machine (a Pi), and far under the old seconds.
+      assert.ok(ms < 1500, `${what} (${Math.round(src.length / 1024)} KB): ${Math.round(ms)} ms`);
+    };
+    timed('lone "<"', "<rss><channel><title>" + "< ".repeat(80_000), (r) => assert.equal(r.children[0].children[0].text.length, 160_000));
+    timed('"<" with a quote after it', "<rss><channel><title>" + '< " '.repeat(40_000) + ">", (r) => assert.equal(r.name, "rss"));
+    timed("tags that never close", "<rss><channel>" + "<a ".repeat(60_000), (r) => assert.equal(r.children[0].text.length, 180_000));
+    timed("end tags with nothing to close, deep inside", "<rss>" + "<a>".repeat(30_000) + "</b>".repeat(30_000), (r) => assert.equal(r.name, "rss"));
+    timed("end tags closing from deep inside", "<rss>" + "<a><b>".repeat(20_000) + "</a>".repeat(20_000), (r) => assert.equal(r.children.length, 1));
+    const f = parseFeed("<rss><channel><title>Still read</title><item><title>One</title><enclosure url='https://x/1.mp3'/></item>" + "< ".repeat(80_000));
+    assert.equal(f?.title, "Still read");
+    assert.equal(f?.episodes.length, 1);
+  });
+
   test("durations and encodings", () => {
     assert.equal(parseDuration("3723"), 3723);
     assert.equal(parseDuration("62:03"), 3723);
@@ -198,9 +226,19 @@ describe("podcasts: following, refreshing, downloads, the directory", () => {
     await p.subscribe(fake.feedUrl("news"));
     await p.setAutoDownload(fake.feedUrl("news"), true);
     fake.hits.length = 0;
+    // Nothing new (304): the feed's file is left as it is, not written again every hour.
+    const feedFile = () => {
+      const name = fs.readdirSync(`${dir}/feeds`).find((f) => f.endsWith(".json") && !f.endsWith(".notes.json"))!;
+      return { text: fs.readFileSync(`${dir}/feeds/${name}`, "utf8"), mtime: fs.statSync(`${dir}/feeds/${name}`).mtimeMs };
+    };
+    const kept = feedFile();
+    const refreshedBefore = p.list().podcasts[0].refreshed;
+    await new Promise((r) => setTimeout(r, 25));
     await p.refresh();
     assert.ok(fake.hits.includes("/feeds/news.xml"));
     assert.equal(p.list().episodes.length, 1, "304: nothing new");
+    assert.deepEqual(feedFile(), kept, "an unchanged feed's file isn't rewritten");
+    assert.ok(p.list().podcasts[0].refreshed > refreshedBefore, "the page still sees when it was last checked");
     const news = fake.podcasts.find((x) => x.key === "news")!;
     news.episodes.unshift({ guid: "news-2", title: "Friday", date: new Date().toISOString(), seconds: 2, notes: "More news." });
     try {
@@ -236,6 +274,54 @@ describe("podcasts: following, refreshing, downloads, the directory", () => {
     await again.ready();
     assert.deepEqual(again.list().queue, [c, a], "kept across restarts");
     await again.stop();
+  });
+
+  test("the list as JSON: a position save changes only its positions; an episode joins or leaves the list when it is started or finished", async () => {
+    // A podcast with more episodes than the list shows of each (the latest 40).
+    const code = fake.podcasts.find((x) => x.key === "code")!;
+    const real = code.episodes.slice();
+    for (let i = 0; i < 50; i++) code.episodes.push({ guid: `code-old-${i}`, title: `Old ${i}`, date: new Date(Date.UTC(2020, 0, 1 + i)).toISOString(), seconds: 2, notes: "An old one." });
+    try {
+      const p = await make();
+      const { episodes } = await p.subscribe(fake.feedUrl("code"));
+      assert.equal(episodes.length, 52);
+      const same = () => assert.deepEqual(JSON.parse(p.listJson().body), JSON.parse(JSON.stringify(p.list())), "the JSON is the list");
+      same();
+      assert.equal(p.list().episodes.length, 40);
+      const recent = episodes[0].id;
+      const old = episodes[51].id;
+      assert.equal(p.list().episodes.some((e) => e.id === old), false);
+
+      // Playing a listed episode: its position, a new version, the same body object until then.
+      const v1 = p.listJson();
+      assert.equal(p.listJson(), v1, "made once per version");
+      p.setProgress(recent, { pos: 30, dur: 100 });
+      assert.ok(p.listJson().version > v1.version);
+      assert.equal(JSON.parse(p.listJson().body).state[recent].pos, 30);
+      same();
+      // Starting one that wasn't listed puts it in the list; finishing it takes it out again.
+      p.setProgress(old, { pos: 5, dur: 100 });
+      assert.equal(JSON.parse(p.listJson().body).episodes.some((e: { id: string }) => e.id === old), true, "a started episode is listed");
+      same();
+      p.setProgress(old, { pos: 6 });
+      same();
+      p.setProgress(old, { played: true });
+      assert.equal(JSON.parse(p.listJson().body).episodes.some((e: { id: string }) => e.id === old), false, "a finished one leaves");
+      same();
+      // Everything else that changes the list still shows.
+      p.setQueue([old]);
+      same();
+      assert.deepEqual(JSON.parse(p.listJson().body).queue, [old]);
+      p.markPlayed([recent], true);
+      same();
+      await p.unsubscribe(fake.feedUrl("code"));
+      same();
+      assert.equal(JSON.parse(p.listJson().body).podcasts.length, 0);
+      await p.stop();
+    } finally {
+      code.episodes.length = 0;
+      code.episodes.push(...real);
+    }
   });
 
   test("downloads: the file arrives, progress is told, it plays from disk, and survives unfollowing until deleted", async () => {
