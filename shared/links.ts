@@ -2,6 +2,8 @@
 // Links point at a note's title (its first H1). Filenames also work, which
 // is handy for notes without a heading: [[20261127-091500-shopping]].
 
+import { codeSpans, spanChecker } from "./markdown.ts";
+
 export interface WikiLink {
   /** The note being linked to, as written (without alias or heading). */
   target: string;
@@ -17,26 +19,17 @@ const LINK_RE = /\[\[([^\[\]\n|#]+?)(?:#([^\[\]\n|]*))?(?:\|([^\[\]\n]*))?\]\]/g
 /** Find wiki links, skipping fenced code blocks and inline code. */
 export function parseWikiLinks(text: string): WikiLink[] {
   const links: WikiLink[] = [];
-  const skip = codeRanges(text);
+  if (!text.includes("[[")) return links;
+  const skip = spanChecker(codeSpans(text));
   LINK_RE.lastIndex = 0;
   for (let m = LINK_RE.exec(text); m; m = LINK_RE.exec(text)) {
     const from = m.index;
-    if (skip.some(([a, b]) => from >= a && from < b)) continue;
+    if (skip(from)) continue;
     const target = m[1].trim();
     if (!target) continue;
     links.push({ target, heading: m[2]?.trim() || null, alias: m[3]?.trim() || null, from, to: from + m[0].length });
   }
   return links;
-}
-
-/** Character ranges inside ``` / ~~~ fences or `inline code`. */
-function codeRanges(text: string): [number, number][] {
-  const ranges: [number, number][] = [];
-  const fence = /^[ \t]{0,3}(```|~~~)[^\n]*\n[\s\S]*?(?:^[ \t]{0,3}\1[^\n]*$|(?![\s\S]))/gm;
-  for (let m = fence.exec(text); m; m = fence.exec(text)) ranges.push([m.index, m.index + m[0].length]);
-  const inline = /`[^`\n]+`/g;
-  for (let m = inline.exec(text); m; m = inline.exec(text)) ranges.push([m.index, m.index + m[0].length]);
-  return ranges;
 }
 
 /** Normalise a title or link target for comparison. */
@@ -121,16 +114,17 @@ export function findMentions(text: string, title: string): [number, number][] {
   const words = title.normalize("NFKC").trim().split(/\s+/).filter(Boolean);
   if (!words.length || title.trim().length < 3) return [];
   const re = new RegExp(`(?<![\\p{L}\\p{N}_])${words.map(escapeRe).join("\\s+")}(?![\\p{L}\\p{N}_])`, "giu");
-  const skip = codeRanges(text);
+  const skip = codeSpans(text);
   for (const l of parseWikiLinks(text)) skip.push([l.from, l.to]);
   const fm = /^\uFEFF?---[ \t]*\r?\n[\s\S]*?\r?\n(?:---|\.\.\.)[ \t]*(?:\r?\n|$)/.exec(text);
   if (fm) skip.push([0, fm[0].length]);
   // Markdown links and bare URLs: "[shown](url)", "https://…".
   for (const m of text.matchAll(/\]\([^)\n]*\)|https?:\/\/\S+/g)) skip.push([m.index, m.index + m[0].length]);
+  const skipped = spanChecker(skip);
   const out: [number, number][] = [];
   for (const m of text.matchAll(re)) {
     const from = m.index;
-    if (skip.some(([a, b]) => from < b && from + m[0].length > a)) continue;
+    if (skipped(from, from + m[0].length)) continue;
     const lineStart = text.lastIndexOf("\n", from - 1) + 1;
     if (/^\s{0,3}#{1,6}\s/.test(text.slice(lineStart, from + 1))) continue; // a heading
     out.push([from, from + m[0].length]);

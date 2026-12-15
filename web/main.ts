@@ -15,11 +15,11 @@ import { Workspace } from "./state/workspace.ts";
 import { NavHistory } from "./state/navhistory.ts";
 import { h, icons, isMac, toast } from "./ui/dom.ts";
 import { PaneGrid } from "./ui/panes.ts";
-import { editorForTarget, refreshGitMarks, setObsidianHost, type EditorPrefs } from "./editor/cm.ts";
+import { editorForTarget, pathOfView, refreshGitMarks, setObsidianHost, type EditorPrefs } from "./editor/cm.ts";
 import { imagesAround } from "./editor/images.ts";
 import type { ObsidianEditorOpts } from "./editor/obsidian.ts";
 import type { ObsidianApp } from "./obsidianapp.ts";
-import { fillTemplate, findHeading, localDate } from "../shared/markdown.ts";
+import { extractTitle, fillTemplate, findHeading, localDate } from "../shared/markdown.ts";
 import { editorCommands } from "./editor/commands.ts";
 import { allCommands, formatSequence, installKeys, keysFor, keysSuspended, onKeysChanged, onSuspend, registerCommands, type KeyCommand } from "./keys/keys.ts";
 import { startPerfMonitor } from "./perfmon.ts";
@@ -266,16 +266,33 @@ function patchNotes(changed: NoteMeta[]): boolean {
   const at = new Map(notes.map((n, i) => [n.path, i]));
   const next = notes.slice();
   let touched = false;
+  // Only the text changed (the usual autosave): same notes, titles, tags and conflict marks.
+  let textOnly = true;
+  const saved = new Set<string>();
   for (const m of changed) {
     if (!isNotePath(m.path) || m.path.startsWith("@")) continue;
     const i = at.get(m.path);
-    if (i === undefined) next.push(m);
-    else if (next[i].hash !== m.hash || next[i].title !== m.title || next[i].modifiedMs !== m.modifiedMs) next[i] = m;
-    else continue;
+    if (i === undefined) {
+      next.push(m);
+      textOnly = false;
+    } else if (next[i].hash !== m.hash || next[i].title !== m.title || next[i].modifiedMs !== m.modifiedMs) {
+      const was = next[i];
+      if (was.title !== m.title || was.conflict !== m.conflict || was.tags.join("\n") !== m.tags.join("\n")) textOnly = false;
+      next[i] = m;
+    } else continue;
+    saved.add(m.path);
     touched = true;
   }
   if (!touched) return true;
   notes = next.sort((a, b) => b.modifiedMs - a.modifiedMs);
+  if (textOnly) {
+    // Nothing a link, a tab title or a tag chip shows has changed: the list (order, times) is all there is to redo.
+    // "Linked from" in panes showing other notes may differ; that waits for a pause in the saves.
+    sidebar.setNotes(modeNotes(), true);
+    if (!ide.value) switcher.listChanged();
+    grid.backlinksSoon(saved);
+    return true;
+  }
   rebuildLinkKeys();
   sidebar.setNotes(modeNotes());
   if (!ide.value) switcher.listChanged();
@@ -402,6 +419,7 @@ async function chooseOutsideFolder(m: typeof import("./ide.ts")): Promise<void> 
 let serverIsLocal = false;
 
 const sidebar = new Sidebar({
+  noteMenu: (path, x, y) => void showNoteMenu(path, x, y).catch((err: Error) => toast(err.message, "error")),
   setTagsHidden: (hidden) => appearance.set({ obsTagChipsHidden: hidden }),
   showTrash: () => void showTrash(),
   today: openDailyNote,
@@ -627,7 +645,84 @@ const grid = new PaneGrid({
   },
   newNote: () => showNewNote(),
   extraKeys: () => [],
+  confluence: {
+    opened: (path) => void confluenceUi().then((c) => c.opened(path)),
+    menu: (path, url, anchor) => {
+      const r = anchor.getBoundingClientRect();
+      void Promise.all([confluenceUi(), import("./ui/notemenu.ts")]).then(([c, m]) => m.showMenu(r.left, r.bottom + 4, c.menuItems(path, url), "Confluence"));
+    },
+  },
+  calculator: (view, anchor) => void import("./ui/calculator.ts").then((m) => m.toggleCalculator(view, anchor)),
+  dictate: {
+    on: () => appearance.value.dictation,
+    toggle: (view) => void dictationUi().then((d) => d.toggle(view)),
+  },
 });
+
+// The dictation add-on (web/ui/dictation.ts, loaded on first use while its switch is on).
+let whisperHere = false;
+let dictationLoading: Promise<import("./ui/dictation.ts").DictationUi> | null = null;
+function dictationUi(): Promise<import("./ui/dictation.ts").DictationUi> {
+  dictationLoading ??= import("./ui/dictation.ts").then((m) => {
+    const d = new m.DictationUi({
+      buffers,
+      viewFor: (path) => grid.viewFor(path),
+      pathOf: (view) => pathOfView(view),
+      openNote: (path) => openNote(path, false),
+      whisperHere,
+    });
+    d.onActive((on) => grid.setDictating(on));
+    return d;
+  });
+  dictationLoading.catch(() => (dictationLoading = null));
+  return dictationLoading;
+}
+function withDictation(run: (d: import("./ui/dictation.ts").DictationUi) => unknown): boolean {
+  if (!appearance.value.dictation) {
+    toast("Dictation is an add-on: switch it on in Appearance → Dictation.", "info", [], 4000);
+    return true;
+  }
+  void dictationUi().then(run, () => toast("Dictation couldn't be loaded. Check the connection and try again.", "warn"));
+  return true;
+}
+
+// Notes linked to Confluence pages (web/ui/confluence.ts, loaded the first time one is shown or linked).
+let confluenceLoading: Promise<import("./ui/confluence.ts").ConfluenceUi> | null = null;
+function confluenceUi(): Promise<import("./ui/confluence.ts").ConfluenceUi> {
+  confluenceLoading ??= import("./ui/confluence.ts").then((m) => {
+    const ui = new m.ConfluenceUi();
+    ui.onStatus((st) => grid.confluenceStatus(st, m.STATE_LABEL[st.state]));
+    return ui;
+  });
+  return confluenceLoading;
+}
+// Back in the window, or every couple of minutes: pull what changed in Confluence for the linked notes on show.
+const pullLinked = () => {
+  if (!confluenceLoading || document.hidden) return;
+  void confluenceUi().then((c) => {
+    for (const p of grid.linkedNotes()) c.opened(p, 60_000);
+  });
+};
+window.addEventListener("focus", pullLinked);
+setInterval(pullLinked, 120_000);
+
+async function showNoteMenu(path: string, x: number, y: number): Promise<void> {
+  const [m, c, dictation] = await Promise.all([import("./ui/notemenu.ts"), confluenceUi(), appearance.value.dictation ? dictationUi() : Promise.resolve(null)]);
+  await m.noteMenu(path, x, y, {
+    open: openNote,
+    text: noteText,
+    confluence: true,
+    linkConfluence: (p) =>
+      void noteText(p)
+        .catch(() => "")
+        .then((text) => {
+          const body = text.replace(/^\uFEFF?---[\s\S]*?\n(?:---|\.\.\.)[ \t]*\n/, "").replace(/^\s*# .*\n?/, "");
+          void c.linkDialog(p, extractTitle(text, p), !body.trim());
+        }),
+    confluenceMenu: (p, url) => c.menuItems(p, url),
+    projectLog: appearance.value.dictation ? { items: (p, text) => (dictation ? dictation.logItems(p, text) : []) } : null,
+  });
+}
 
 setObsidianHost({
   resolve: (target) => resolveLink(target, modeNotes()) ?? resolveLink(target, notes),
@@ -1230,6 +1325,10 @@ appearance.onChange((a, changed) => {
   if (changed.includes("audiobooks")) applyBooks();
   else if (bookAddon && changed.some((k) => k.startsWith("audiobook"))) bookAddon.applyPrefs(a);
   if (changed.includes("imageViewer")) applyImageViewer();
+  if (changed.includes("dictation")) {
+    if (!a.dictation) void dictationLoading?.then((d) => d.stop());
+    grid.redrawHeaders();
+  }
   const obsidian = changed.some((k) => k === "obsidian" || k.startsWith("obs"));
   if (obsidian || changed.some((k) => k === "lineNumbers" || k === "activeLine" || k === "spellcheck" || k === "closeBrackets" || k === "tabSize" || k === "bulletTab" || k === "underscoreRules" || k === "minimap" || k === "performance")) {
     grid.applyEditorPrefs(editorPrefs(a));
@@ -1400,6 +1499,28 @@ registerCommands([
   app("newFromTemplate", "New note from template", [], () => withObsidian("obsTemplates", "Templates", (o) => void o.newFromTemplate())),
   app("newTemplate", "New template", [], () => withObsidian("obsTemplates", "Templates", (o) => void o.newTemplate())),
   app("randomNote", "Open a random note", [], () => withObsidian("obsRandom", "Random note", (o) => o.randomNote())),
+  app("dictate", "Dictation: start or stop", ["Alt-Shift-d"], () => {
+    const view = grid.activeView();
+    if (!view || !isNotePath(pathOfView(view))) return false;
+    return withDictation((d) => d.toggle(view));
+  }),
+  app("dictateNew", "Dictation: new note", [], () =>
+    withDictation(async (d) => {
+      const note = await api.create(`Dictation ${localDate(new Date())}`, mode.value);
+      openNote(note.path, false);
+      for (let i = 0; i < 40; i++) {
+        await new Promise((r) => setTimeout(r, 75));
+        const view = grid.viewFor(note.path);
+        if (view) return d.start(note.path, view, view.state.doc.length, false);
+      }
+    }),
+  ),
+  app("dictateFile", "Dictation: transcribe a recording into this note", [], () => {
+    const view = grid.activeView();
+    if (!view || !isNotePath(pathOfView(view))) return false;
+    return withDictation((d) => d.transcribeFile(view, pathOfView(view), false));
+  }),
+  app("dictationSetup", "Dictation: set up", [], () => withDictation((d) => d.setup())),
   app("togglePin", "Pin or unpin this note", ["Alt-p"], () => {
     const p = workspace.active.notePath;
     if (!p || !isNotePath(p)) return false;
@@ -1507,6 +1628,9 @@ const connectEvents = () => subscribe(
         break;
       case "note-changed":
         void buffers.remoteChanged(ev.path, ev.hash);
+        break;
+      case "confluence":
+        void confluenceUi().then((c) => c.update(ev.status));
         break;
       case "note-deleted":
         buffers.remoteDeleted(ev.path);
@@ -1616,7 +1740,12 @@ window.addEventListener("beforeunload", (e) => {
   // Unsaved text is kept in this browser and saved next time; only warn if that failed.
   if (!buffers.stashNow()) e.preventDefault();
 });
-window.addEventListener("pagehide", () => buffers.saveOnUnload());
+// Phones close pages without "beforeunload", and a closing page's request carries at most 64 KB: keep the text here too.
+window.addEventListener("pagehide", () => {
+  if (!buffers.hasUnsaved()) return;
+  buffers.stashNow();
+  buffers.saveOnUnload();
+});
 
 // --- boot ----------------------------------------------------------------------
 
@@ -1658,6 +1787,12 @@ async function boot(): Promise<void> {
   applyChrome();
   const recovered = await buffers.recoverStash();
   if (recovered) toast(`Recovered ${recovered} unsaved note${recovered === 1 ? "" : "s"} from the last session.`, "info");
+  // The notes that were open last time first: they're asked for along with the list (2,000 notes are
+  // about 400 KB), not after it has arrived and been drawn. Not when a pane's note predates the
+  // Home/Work folders: followMovedNotes() needs the list to find where it went.
+  if (workspace.state.panes.some((p) => p.notePath) && workspace.state.panes.every((p) => !p.notePath || p.notePath.startsWith("@") || modeFolderOf(p.notePath))) {
+    grid.render();
+  }
   await refreshNotes();
   followMovedNotes();
   // First run, or nothing was open: show the most recent note.
@@ -1672,6 +1807,7 @@ async function boot(): Promise<void> {
   terminalAvailable = info.terminal === true;
   terminalBtn.hidden = !terminalAvailable;
   musicAvailable = info.music === true;
+  whisperHere = info.dictation === true;
   globalKeysAvailable = musicAvailable && info.globalKeys === true;
   setMusicAvailable(musicAvailable, globalKeysAvailable);
   applyMusic();

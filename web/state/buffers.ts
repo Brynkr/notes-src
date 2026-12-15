@@ -14,6 +14,33 @@ import type { IndentStyle } from "../../shared/types.ts";
 
 const STASH_KEY = "notes-app:unsaved:v1";
 
+/** Unsaved text kept in localStorage. `owner` is the page that wrote it (where the browser has Web Locks). */
+interface Stashed {
+  path: string;
+  text: string;
+  baseHash: string | null;
+  owner?: string;
+}
+
+// Which window does stashed text belong to, and is it still open? Each page
+// holds a Web Lock under its own name for as long as it lives; the browser
+// frees it when the page closes or crashes. Web Locks need a secure context
+// (localhost, HTTPS): without them entries carry no owner and any window
+// recovers them, as before.
+const LOCKS: LockManager | null = typeof navigator !== "undefined" && navigator.locks ? navigator.locks : null;
+const PAGE_ID = Math.random().toString(36).slice(2, 12);
+const pageLock = (id: string): string => `notes-app:page:${id}`;
+void LOCKS?.request(pageLock(PAGE_ID), () => new Promise<never>(() => undefined)).catch(() => undefined);
+/** True when the page that stashed under `id` is gone (its lock is free). */
+async function pageClosed(id: string): Promise<boolean> {
+  if (!LOCKS) return true;
+  try {
+    return await LOCKS.request(pageLock(id), { ifAvailable: true }, async (lock) => lock !== null);
+  } catch {
+    return true;
+  }
+}
+
 /** Couldn't reach the server at all, or a proxy in front of it says it's down. */
 function isUnreachable(err: unknown): boolean {
   return err instanceof ApiError && (err.status === 0 || err.status === 502 || err.status === 503 || err.status === 504);
@@ -108,7 +135,7 @@ export class BufferStore {
         b.indent = note.indent;
         // Text typed earlier that never reached the server (offline, crash)
         // wins over the copy we just got, and is saved as soon as possible.
-        const stashed = this.stashed().find((e) => e.path === path);
+        const stashed = this.stashed().find((e) => e.path === path && !this.othersEntry(e));
         if (stashed && stashed.text !== note.text.replace(/\r\n?/g, "\n")) {
           b.doc = Text.of(stashed.text.split(/\r\n?|\n/));
           b.diskHash = stashed.baseHash;
@@ -288,8 +315,10 @@ export class BufferStore {
   // --- crash safety ---------------------------------------------------------
 
   private stashTimer: ReturnType<typeof setTimeout> | null = null;
+  /** Pages whose stashed text is ours to recover: they have closed (found at start-up). */
+  private readonly closedPages = new Set<string>();
 
-  private stashed(): { path: string; text: string; baseHash: string | null }[] {
+  private stashed(): Stashed[] {
     try {
       return JSON.parse(localStorage.getItem(STASH_KEY) ?? "[]");
     } catch {
@@ -297,9 +326,18 @@ export class BufferStore {
     }
   }
 
+  /**
+   * Another window of this browser is still open and this entry is its unsaved
+   * text: leave it alone. (Pushing it from here would make that window's own
+   * save collide with it, and leave a conflict copy.)
+   */
+  private othersEntry(e: Stashed): boolean {
+    return !!e.owner && e.owner !== PAGE_ID && !this.closedPages.has(e.owner);
+  }
+
   /** The server has this note's latest text: drop any stashed copy right away. */
   private unstash(path: string): void {
-    const rest = this.stashed().filter((e) => e.path !== path);
+    const rest = this.stashed().filter((e) => e.path !== path || this.othersEntry(e));
     try {
       if (rest.length) localStorage.setItem(STASH_KEY, JSON.stringify(rest));
       else localStorage.removeItem(STASH_KEY);
@@ -343,9 +381,9 @@ export class BufferStore {
       const unsaved = [
         ...this.all()
           .filter((b) => b.dirty)
-          .map((b) => ({ path: b.path, text: b.doc.toString(), baseHash: b.diskHash })),
-        // Keep stashed notes that aren't open right now (e.g. waiting since an offline reload).
-        ...this.stashed().filter((e) => !open.has(e.path)),
+          .map((b): Stashed => ({ path: b.path, text: b.doc.toString(), baseHash: b.diskHash, ...(LOCKS ? { owner: PAGE_ID } : {}) })),
+        // Keep stashed notes that aren't open right now (e.g. waiting since an offline reload), and other windows' own.
+        ...this.stashed().filter((e) => !open.has(e.path) || this.othersEntry(e)),
       ];
       try {
         if (unsaved.length) localStorage.setItem(STASH_KEY, JSON.stringify(unsaved));
@@ -357,28 +395,39 @@ export class BufferStore {
     }
   }
 
-  /** On startup: push any text that never reached the server. Returns how many were recovered. */
+  /**
+   * On startup: push any text that never reached the server. Returns how many
+   * were recovered. Text stashed by a window that is still open is that
+   * window's to save, and stays.
+   */
   async recoverStash(): Promise<number> {
-    let entries: { path: string; text: string; baseHash: string | null }[] = [];
-    try {
-      entries = JSON.parse(localStorage.getItem(STASH_KEY) ?? "[]");
-    } catch {
-      return 0;
+    const entries = this.stashed();
+    if (!entries.length) return 0;
+    for (const owner of new Set(entries.map((e) => e.owner))) {
+      if (owner && owner !== PAGE_ID && (await pageClosed(owner))) this.closedPages.add(owner);
     }
+    const done = new Set<string>();
+    const key = (e: Stashed): string => JSON.stringify([e.path, e.text, e.owner ?? ""]);
     let n = 0;
-    for (const e of entries) {
-      try {
-        const current = await api.read(e.path).catch(() => null);
-        if (current && current.text.replace(/\r\n/g, "\n") === e.text) continue;
-        const res = await api.save({ path: e.path, text: e.text, baseHash: e.baseHash });
-        n++;
-        if (res.conflictCopy) this.emit("conflictCopy", e.path, res.conflictCopy);
-      } catch {
-        return n; // server unreachable: keep the stash for next time
-      }
-    }
     try {
-      localStorage.removeItem(STASH_KEY);
+      for (const e of entries) {
+        if (this.othersEntry(e)) continue;
+        const current = await api.read(e.path).catch(() => null);
+        if (!current || current.text.replace(/\r\n/g, "\n") !== e.text) {
+          const res = await api.save({ path: e.path, text: e.text, baseHash: e.baseHash });
+          n++;
+          if (res.conflictCopy) this.emit("conflictCopy", e.path, res.conflictCopy);
+        }
+        done.add(key(e));
+      }
+    } catch {
+      /* server unreachable: what's left stays in the stash for next time */
+    }
+    // Read again: another window may have stashed something meanwhile.
+    const rest = this.stashed().filter((e) => !done.has(key(e)));
+    try {
+      if (rest.length) localStorage.setItem(STASH_KEY, JSON.stringify(rest));
+      else localStorage.removeItem(STASH_KEY);
     } catch {
       /* ignore */
     }

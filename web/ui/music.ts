@@ -796,6 +796,8 @@ export class LibraryView {
   private view: View;
   private detail: Detail = null;
   private query = "";
+  /** The last search made, and the tab it was made on (Enter in the search box goes back to it). */
+  private lastSearch: { text: string; view: View } | null = null;
   private searchTimer: ReturnType<typeof setTimeout> | null = null;
   private loaded = false;
   private loading: Promise<void> | null = null;
@@ -821,8 +823,27 @@ export class LibraryView {
         // An album, artist or folder page (or the queue) doesn't search: show the results instead.
         if (this.query && this.detail) this.detail = null;
         if (this.query && this.view === "queue") this.view = "songs";
+        if (this.query) this.lastSearch = { text: this.search.value, view: this.view };
         this.render();
       }, 60); // searching is quick now (search text made once, first rows only)
+    });
+    // Enter in the box goes back to the results of its search (after opening an artist or album from
+    // them, or anything else); in an empty box, to the last search made.
+    this.search.addEventListener("keydown", (e) => {
+      if (e.key !== "Enter" || e.isComposing) return;
+      e.preventDefault();
+      if (this.searchTimer) clearTimeout(this.searchTimer);
+      const last = this.lastSearch;
+      if (!this.search.value.trim() && last) this.search.value = last.text;
+      const text = this.search.value.trim();
+      if (!text) return;
+      this.query = text.toLowerCase();
+      this.detail = null;
+      if (last && last.text.trim().toLowerCase() === this.query) this.view = last.view;
+      if (this.view === "queue") this.view = "songs";
+      this.lastSearch = { text: this.search.value, view: this.view };
+      this.render();
+      this.body.scrollTop = 0;
     });
     const tabs = h("div", { class: "segmented music-tabs", role: "tablist", "aria-label": "Library" });
     for (const [v, label] of [["albums", "Albums"], ["artists", "Artists"], ["songs", "Songs"], ["folders", "Folders"], ["queue", "Queue"]] as [View, string][]) {
@@ -1481,7 +1502,7 @@ export class LibraryView {
           },
           h("span", { class: "mt-num" }, String(i + 1)),
           h("span", { class: "mt-title" }, t?.title ?? id),
-          h("span", { class: "mt-artist" }, t?.artist ?? ""),
+          this.artistCell(t?.artist ?? ""),
           h("span", { class: "mt-album" }, t?.album ?? ""),
           h("span", { class: "mt-time" }, formatTime(t?.duration)),
           h("button", { class: "icon-btn mt-action", title: "Remove from the queue", "aria-label": "Remove from the queue", html: icons.close, onclick: () => (p.removeAt(i), this.render()) }),
@@ -1567,6 +1588,30 @@ export class LibraryView {
     });
   }
 
+  /** A song row's artist: click it for that artist's page (from the queue, a search or a folder). */
+  private artistCell(name: string): HTMLElement {
+    if (!name) return h("span", { class: "mt-artist" });
+    return h(
+      "span",
+      { class: "mt-artist" },
+      h(
+        "button",
+        {
+          class: "mt-artist-link",
+          title: `Show ${name}`,
+          onclick: (e: MouseEvent) => {
+            e.stopPropagation();
+            this.detail = { kind: "artist", name };
+            this.render();
+            this.body.scrollTop = 0;
+          },
+          ondblclick: (e: MouseEvent) => e.stopPropagation(),
+        },
+        name,
+      ),
+    );
+  }
+
   /** Songs; double-click or Enter plays this list from that song. */
   private trackTable(list: MusicTrackDto[], show: { artist?: boolean; album?: boolean; numbers?: boolean }): HTMLElement {
     const ids = list.map((t) => t.id);
@@ -1592,7 +1637,7 @@ export class LibraryView {
         },
         h("span", { class: "mt-num" }, show.numbers ? `${multiDisc ? `${t.disc ?? 1}-` : ""}${t.track ?? ""}` : ""),
         h("span", { class: "mt-title" }, t.title),
-        show.artist ? h("span", { class: "mt-artist" }, t.artist) : "",
+        show.artist ? this.artistCell(t.artist) : "",
         show.album ? h("span", { class: "mt-album" }, t.album) : "",
         h("span", { class: "mt-time" }, formatTime(t.duration)),
         h("button", { class: "icon-btn mt-action", title: "Play next", "aria-label": `Play ${t.title} next`, html: ICONS.next, onclick: (e: MouseEvent) => (e.stopPropagation(), this.player.enqueue([t.id], true)) }),

@@ -76,13 +76,23 @@ const tablePlugin = ViewPlugin.fromClass(
   { decorations: (v) => v.decorations },
 );
 
+/**
+ * Where to ask the syntax tree whether a line is in a table: just past its
+ * first pipe. The start of the line isn't in the table when the table begins
+ * after a list marker ("- | a | b |").
+ */
+export function tableProbe(lineFrom: number, firstPipe: number): number {
+  return lineFrom + firstPipe + 1;
+}
+
 /** True when the (only) cursor is on a line of a table. */
 export function inTable(state: EditorState): boolean {
   if (state.selection.ranges.length !== 1) return false;
   const { head } = state.selection.main;
   const line = state.doc.lineAt(head);
-  if (!line.text.includes("|")) return false; // nearly every line: no tree lookup
-  for (let n: { name: string; parent: unknown } | null = syntaxTree(state).resolveInner(line.from + (line.length ? 1 : 0), -1); n; n = n.parent as typeof n) {
+  const pipe = line.text.indexOf("|");
+  if (pipe < 0) return false; // nearly every line: no tree lookup
+  for (let n: { name: string; parent: unknown } | null = syntaxTree(state).resolveInner(tableProbe(line.from, pipe), -1); n; n = n.parent as typeof n) {
     if (n.name === "Table") return true;
   }
   return false;

@@ -24,6 +24,8 @@ import { isNotePath } from "../shared/files.ts";
 import { indentFor } from "./editorconfig.ts";
 import { buildPattern, findInText, replaceInText, type GrepOptions, type LineMatch } from "../shared/grep.ts";
 import type {
+  ConfluenceAccountDto,
+  DictationConfigDto,
   ChangeEntry,
   CommitEntry,
   AppInfo,
@@ -54,6 +56,8 @@ import { AudiobookError, type Audiobooks } from "./audiobooks.ts";
 import { MUSIC_KEY_COMMANDS, type GlobalKeys } from "./hotkeys.ts";
 import type { SystemVolume } from "./sysvolume.ts";
 import { JamaError, type JamaClient } from "./jama.ts";
+import { ConfluenceError, type ConfluenceSync } from "./confluence.ts";
+import { DictationError, type Dictation } from "./dictation.ts";
 import { validateJamaUrl, validateMusicFolders } from "./settings.ts";
 import { acceptWebSocket } from "./ws.ts";
 
@@ -108,6 +112,13 @@ export interface AppContext {
   jama?(): JamaClient | null;
   /** The saved Jama address (so a test against another address can't be sent the saved secret). */
   jamaUrl?(): string;
+  /** Dictation through a local Whisper; null when other machines can reach this server. */
+  dictation?(): Dictation | null;
+  dictationSettings?: { get(): DictationConfigDto; set(patch: Partial<DictationConfigDto>): DictationConfigDto };
+  /** Notes linked to Confluence pages. */
+  confluence?(): ConfluenceSync | null;
+  /** The Confluence account (site, email; the token stays in the credential store). */
+  confluenceAccount?: { get(): Promise<ConfluenceAccountDto>; set(patch: { url?: unknown; email?: unknown; token?: unknown }): Promise<string> };
   /** True while the server holds its port but hasn't opened the notes folder yet: API calls get 503. */
   starting?(): boolean;
   /** True during the final sync before exit: the port is still held, API calls get 503. */
@@ -817,6 +828,84 @@ export function createApp(ctx: AppContext) {
           throw err;
         }
       }
+      case "GET /api/dictation/config":
+      case "PUT /api/dictation/config": {
+        const d = ctx.dictation?.();
+        if (!d || !ctx.dictationSettings) throw new HttpError(403, "Dictation with Whisper works on the computer running Notes only.");
+        try {
+          const cfg = route === "PUT /api/dictation/config" ? ctx.dictationSettings.set(await readJson<Partial<DictationConfigDto>>(req)) : ctx.dictationSettings.get();
+          return send(res, 200, { ...cfg, problem: d.problem() });
+        } catch (err) {
+          if (err instanceof DictationError) throw new HttpError(err.status, err.message);
+          throw err;
+        }
+      }
+      case "POST /api/dictation/transcribe": {
+        // A piece of 16 kHz mono WAV (the page records and encodes it); ?lang= overrides the language.
+        const d = ctx.dictation?.();
+        if (!d) throw new HttpError(403, "Dictation with Whisper works on the computer running Notes only.");
+        const LIMIT = 200 * 1024 * 1024; // about 100 minutes at 16 kHz
+        if (Number(req.headers["content-length"] ?? 0) > LIMIT) {
+          req.resume();
+          throw new HttpError(413, "That piece of audio is too long.");
+        }
+        const chunks: Buffer[] = [];
+        let size = 0;
+        for await (const chunk of req) {
+          size += (chunk as Buffer).length;
+          if (size <= LIMIT) chunks.push(chunk as Buffer);
+        }
+        if (size > LIMIT) throw new HttpError(413, "That piece of audio is too long.");
+        try {
+          return send(res, 200, await d.transcribe(Buffer.concat(chunks), url.searchParams.get("lang") ?? undefined));
+        } catch (err) {
+          if (err instanceof DictationError) throw new HttpError(err.status, err.message);
+          throw err;
+        }
+      }
+      case "GET /api/confluence/account": {
+        if (!ctx.confluenceAccount) throw new HttpError(404, "Not found");
+        return send(res, 200, await ctx.confluenceAccount.get());
+      }
+      case "PUT /api/confluence/account": {
+        if (!ctx.confluenceAccount) throw new HttpError(404, "Not found");
+        const body = await readJson<{ url?: unknown; email?: unknown; token?: unknown }>(req);
+        try {
+          const name = await ctx.confluenceAccount.set(body);
+          return send(res, 200, { ...(await ctx.confluenceAccount.get()), name });
+        } catch (err) {
+          if (err instanceof ConfluenceError) throw new HttpError(err.status, err.message);
+          throw err;
+        }
+      }
+      case "GET /api/confluence/status":
+      case "POST /api/confluence/link":
+      case "POST /api/confluence/unlink":
+      case "POST /api/confluence/sync": {
+        const c = ctx.confluence?.();
+        if (!c) throw new HttpError(404, "Not found");
+        const body = req.method === "POST" ? await readJson<{ path?: unknown; url?: unknown; start?: unknown; resolve?: unknown }>(req) : {};
+        const p = String((req.method === "POST" ? body.path : url.searchParams.get("path")) ?? "");
+        if (!p || p.startsWith("@") || !isNotePath(p) || p.split(/[\\/]/).includes("..") || /^([a-z]:|[\\/])/i.test(p)) throw new HttpError(400, "path must be a note");
+        rt();
+        try {
+          if (route === "GET /api/confluence/status") return send(res, 200, c.status(p) ?? { path: p, state: "unlinked", message: "", webUrl: "", at: 0 });
+          if (route === "POST /api/confluence/unlink") {
+            await c.unlink(p);
+            return send(res, 200, { path: p, state: "unlinked", message: "", webUrl: "", at: Date.now() });
+          }
+          if (route === "POST /api/confluence/link") {
+            if (typeof body.url !== "string" || !body.url.trim()) throw new HttpError(400, "url is required");
+            if (body.start !== "page" && body.start !== "note") throw new HttpError(400, 'start must be "page" or "note"');
+            return send(res, 200, await c.link(p, body.url.trim(), body.start));
+          }
+          const resolve = body.resolve === "page" || body.resolve === "note" ? body.resolve : undefined;
+          return send(res, 200, await c.sync(p, resolve));
+        } catch (err) {
+          if (err instanceof ConfluenceError) throw new HttpError(err.status, err.message);
+          throw err;
+        }
+      }
       case "GET /api/outside":
         return send(res, 200, outside().list());
       case "GET /api/grep": {
@@ -1056,6 +1145,7 @@ export function createApp(ctx: AppContext) {
         const saved = result.path ?? body.path;
         r.saved(result.conflictCopy ? [saved, result.conflictCopy] : [saved]);
         broadcast({ type: "note-changed", path: saved, hash: result.hash });
+        ctx.confluence?.()?.noteSaved(saved, body.text, result.hash);
         // A plain save changes one entry: send it, so pages needn't fetch the whole list again.
         const k = !result.conflictCopy && saved === body.path ? r.store.known.get(saved) : undefined;
         broadcast(k ? { type: "notes-changed", changed: [{ ...k.meta, size: k.size }] } : { type: "notes-changed" });
