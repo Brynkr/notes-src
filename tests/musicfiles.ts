@@ -37,6 +37,24 @@ export function id3v23(frames: [string, string][], picture?: Buffer): Buffer {
   return Buffer.concat([Buffer.from("ID3"), Buffer.from([3, 0, 0]), syncsafe(frameBytes.length), frameBytes]);
 }
 
+/** The body of an ID3 text frame, Latin-1. */
+export const id3Text = (text: string) => Buffer.concat([Buffer.from([0]), Buffer.from(text, "latin1")]);
+
+/**
+ * An ID3v2.2, 2.3 or 2.4 tag from raw frames ([id, body]), for the cases `id3v23` can't make.
+ * `plainSizes`: 2.4 frame sizes as old iTunes wrote them (a plain number, not syncsafe).
+ * `flags`: the tag header's flags byte. `padding`: zero bytes after the frames (16 unless given).
+ */
+export function id3Tag(version: 2 | 3 | 4, frames: [string, Buffer][], opts: { plainSizes?: boolean; flags?: number; padding?: number } = {}): Buffer {
+  const parts: Buffer[] = [];
+  for (const [id, body] of frames) {
+    if (version === 2) parts.push(Buffer.from(id, "latin1"), u32be(body.length).subarray(1), body);
+    else parts.push(Buffer.from(id, "latin1"), version === 4 && !opts.plainSizes ? syncsafe(body.length) : u32be(body.length), Buffer.alloc(2), body);
+  }
+  const frameBytes = Buffer.concat([...parts, Buffer.alloc(opts.padding ?? 16)]);
+  return Buffer.concat([Buffer.from("ID3"), Buffer.from([version, 0, opts.flags ?? 0]), syncsafe(frameBytes.length), frameBytes]);
+}
+
 /** MPEG-1 layer III, 128 kbit/s, 44.1 kHz frames. With `xingFrames`, the first is a Xing (VBR) header. */
 export function mp3Frames(count: number, xingFrames?: number): Buffer {
   const frame = () => {
