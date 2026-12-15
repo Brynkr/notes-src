@@ -569,8 +569,9 @@ export class NoteStore extends EventEmitter<NoteStoreEvents> {
       if ((err as NodeJS.ErrnoException).code === "ENOENT") throw new NotFound(`No such note: ${rel}`);
       throw err;
     }
-    await this.remember(rel, abs, buf);
-    return { path: rel, text: buf.toString("utf8"), hash: sha256(buf) };
+    const hash = sha256(buf);
+    await this.remember(rel, abs, buf, hash);
+    return { path: rel, text: buf.toString("utf8"), hash };
   }
 
   /**
@@ -601,7 +602,7 @@ export class NoteStore extends EventEmitter<NoteStoreEvents> {
       const newHash = sha256(bytes);
       const moved = rel !== asked ? { path: rel } : {};
       if (newHash === currentHash) {
-        await this.remember(rel, abs, bytes);
+        await this.remember(rel, abs, bytes, newHash);
         return { hash: newHash, ...moved };
       }
 
@@ -611,13 +612,13 @@ export class NoteStore extends EventEmitter<NoteStoreEvents> {
         const ymd = `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`;
         conflictCopy = await conflictCopyName(this.root, rel, ymd, this.machineName, new Set(this.known.keys()));
         await atomicWrite(this.resolve(conflictCopy), current);
-        await this.remember(conflictCopy, this.resolve(conflictCopy), current);
+        await this.remember(conflictCopy, this.resolve(conflictCopy), current, currentHash!);
       }
 
       if (!current) this.folderList = null; // a new file may have made folders
       await fs.mkdir(path.dirname(abs), { recursive: true });
       await atomicWrite(abs, bytes);
-      await this.remember(rel, abs, bytes);
+      await this.remember(rel, abs, bytes, newHash);
       return conflictCopy ? { hash: newHash, conflictCopy, ...moved } : { hash: newHash, ...moved };
     });
   }
@@ -831,11 +832,18 @@ export class NoteStore extends EventEmitter<NoteStoreEvents> {
     return rel;
   }
 
-  private async remember(rel: string, abs: string, buf: Buffer): Promise<void> {
+  /**
+   * Note what a file holds now. `hash`: the bytes' SHA-256 when the caller has it already
+   * (a save and a read each hash the bytes once, not again here).
+   */
+  private async remember(rel: string, abs: string, buf: Buffer, hash: string = sha256(buf)): Promise<void> {
     const st = await fs.stat(abs).catch(() => null);
     if (!st) return;
-    const hash = sha256(buf);
-    this.known.set(rel, { hash, mtimeMs: st.mtimeMs, size: st.size, meta: metaFor(rel, buf.toString("utf8"), st.mtimeMs, hash) });
+    // The same bytes as last time have the same title and tags (they come from the text alone):
+    // opening a note, or saving it unchanged, doesn't read them out of the text again.
+    const prev = this.known.get(rel);
+    const meta = prev && prev.hash === hash ? (prev.meta.modifiedMs === st.mtimeMs ? prev.meta : { ...prev.meta, modifiedMs: st.mtimeMs }) : metaFor(rel, buf.toString("utf8"), st.mtimeMs, hash);
+    this.known.set(rel, { hash, mtimeMs: st.mtimeMs, size: st.size, meta });
   }
 }
 
