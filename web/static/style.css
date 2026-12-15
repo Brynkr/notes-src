@@ -242,10 +242,23 @@ button { font: inherit; color: inherit; }
   background: var(--divider);
 }
 .pane-grid[data-layout="1"] { grid-template: "a" 1fr / 1fr; }
-.pane-grid[data-layout="2v"] { grid-template: "a b" 1fr / 1fr 1fr; }
-.pane-grid[data-layout="2h"] { grid-template: "a" 1fr "b" 1fr / 1fr; }
-.pane-grid[data-layout="3"] { grid-template: "a b" 1fr "a c" 1fr / 1fr 1fr; }
-.pane-grid[data-layout="2x2"] { grid-template: "a b" 1fr "c d" 1fr / 1fr 1fr; }
+.pane-grid[data-layout="2v"] { grid-template: "a b" 1fr / var(--split-c1, 1fr) var(--split-c2, 1fr); }
+.pane-grid[data-layout="2h"] { grid-template: "a" var(--split-r1, 1fr) "b" var(--split-r2, 1fr) / 1fr; }
+.pane-grid[data-layout="3"] { grid-template: "a b" var(--split-r1, 1fr) "a c" var(--split-r2, 1fr) / var(--split-c1, 1fr) var(--split-c2, 1fr); }
+.pane-grid[data-layout="2x2"] { grid-template: "a b" var(--split-r1, 1fr) "c d" var(--split-r2, 1fr) / var(--split-c1, 1fr) var(--split-c2, 1fr); }
+/* Split-view dividers (web/ui/panes.ts places them over the gaps between panes). */
+.pane-grid { position: relative; }
+.pane-split { position: absolute; z-index: 5; touch-action: none; outline: none; }
+.pane-split[hidden] { display: none; }
+.pane-split-col { width: 9px; margin-left: -4.5px; cursor: col-resize; }
+.pane-split-row { height: 9px; margin-top: -4.5px; cursor: row-resize; }
+.pane-split::after { content: ""; position: absolute; background: var(--accent); opacity: 0; transition: opacity 0.12s; }
+.pane-split-col::after { left: 3px; width: 3px; top: 0; bottom: 0; }
+.pane-split-row::after { top: 3px; height: 3px; left: 0; right: 0; }
+.pane-split:hover::after, .pane-split:focus-visible::after, .pane-grid.splitting .pane-split::after { opacity: 0.55; }
+.pane-grid.splitting { user-select: none; }
+.pane-grid.splitting-col, .pane-grid.splitting-col * { cursor: col-resize !important; }
+.pane-grid.splitting-row, .pane-grid.splitting-row * { cursor: row-resize !important; }
 
 .pane {
   display: flex;
@@ -403,6 +416,7 @@ html[data-hover="strong"] .pane:not(.active):hover .pane-head .icon-btn { opacit
 .app.narrow:not(.sidebar-collapsed) .scrim { display: block; position: fixed; inset: 0; z-index: 10; background: rgba(0, 0, 0, 0.25); }
 .app.narrow .hide-wide { display: inline-grid; }
 .app.narrow .pane-grid { grid-template: "a" 1fr / 1fr !important; }
+.app.narrow .pane-split { display: none; }
 .app.narrow .pane:not(.active) { display: none; }
 .app.narrow .pane.active { grid-area: a !important; }
 .app.narrow .pane-head { box-shadow: none !important; }
@@ -1404,6 +1418,9 @@ html[data-motion="off"] .np-play.np-loading::after { animation: none; border-rig
 .mt-num, .mt-time { color: var(--faint); font-variant-numeric: tabular-nums; font-size: 12px; }
 .mt-time { text-align: right; }
 .mt-artist, .mt-album { color: var(--muted); }
+.mt-artist-link { all: unset; display: inline-block; vertical-align: bottom; cursor: pointer; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: inherit; border-radius: var(--r-sm); }
+.mt-artist-link:hover { color: var(--accent); text-decoration: underline; text-underline-offset: 2px; }
+.mt-artist-link:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
 .mt-action { opacity: 0; }
 .music-track:hover .mt-action, .music-track:focus-within .mt-action { opacity: 1; }
 .music-track.playing .mt-title, .music-track.current .mt-title { color: var(--accent); font-weight: 600; }

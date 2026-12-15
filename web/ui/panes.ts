@@ -10,7 +10,7 @@ import { applyEditorPrefs, createEditor, indentOfView, minimalChange, type Edito
 import type { HistoryTarget } from "./history.ts";
 import { refreshLinks, type LinkHost } from "../editor/wikilinks.ts";
 import type { BufferStore, NoteBuffer } from "../state/buffers.ts";
-import type { PaneState, Workspace } from "../state/workspace.ts";
+import { clampSplit, type PaneState, type Workspace } from "../state/workspace.ts";
 import { h, icons, modKey } from "./dom.ts";
 import { shortcutLabel } from "../keys/keys.ts";
 import { dragKind, NOTE_DRAG, PANE_DRAG, makeNoteDraggable } from "./dnd.ts";
@@ -710,9 +710,127 @@ export class PaneGrid {
   private readonly panes = new Map<string, Pane>();
   private readonly deps: PaneDeps;
 
+  /** The split-view dividers: drag to resize (double-click: back to the middle). */
+  private readonly colSplit: HTMLElement;
+  private readonly rowSplit: HTMLElement;
+
   constructor(deps: PaneDeps) {
     this.deps = deps;
-    this.el = h("div", { class: "pane-grid" });
+    this.colSplit = this.splitter("col");
+    this.rowSplit = this.splitter("row");
+    this.el = h("div", { class: "pane-grid" }, this.colSplit, this.rowSplit);
+    // Read layout only when the grid has panes to split (one pane: nothing to place).
+    if (typeof ResizeObserver !== "undefined") new ResizeObserver(() => this.el.classList.contains("multi") && this.placeSplits()).observe(this.el);
+  }
+
+  private splitter(axis: "col" | "row"): HTMLElement {
+    const el = h("div", {
+      class: `pane-split pane-split-${axis}`,
+      role: "separator",
+      tabindex: "0",
+      "aria-orientation": axis === "col" ? "vertical" : "horizontal",
+      title: "Drag to resize (double-click: equal sizes)",
+    });
+    const set = (f: number, save: boolean) => {
+      const split = { ...this.deps.workspace.state.split, [axis]: f };
+      this.applySplit(split);
+      if (save) this.deps.workspace.setSplit({ [axis]: f });
+    };
+    el.addEventListener("pointerdown", (e) => {
+      if (e.button !== 0) return;
+      e.preventDefault();
+      el.setPointerCapture(e.pointerId);
+      this.el.classList.add("splitting", `splitting-${axis}`);
+      let last = this.deps.workspace.state.split[axis];
+      const move = (ev: PointerEvent) => {
+        const span = this.splitSpan(axis);
+        if (!span) return;
+        last = clampSplit(((axis === "col" ? ev.clientX : ev.clientY) - span.start) / (span.end - span.start));
+        set(last, false);
+      };
+      const up = () => {
+        el.removeEventListener("pointermove", move);
+        el.removeEventListener("lostpointercapture", up);
+        this.el.classList.remove("splitting", `splitting-${axis}`);
+        set(last, true);
+        this.remeasure();
+      };
+      el.addEventListener("pointermove", move);
+      el.addEventListener("pointerup", up, { once: true });
+      el.addEventListener("lostpointercapture", up, { once: true });
+    });
+    el.addEventListener("dblclick", () => {
+      set(0.5, true);
+      this.remeasure();
+    });
+    el.addEventListener("keydown", (e) => {
+      const back = axis === "col" ? "ArrowLeft" : "ArrowUp";
+      const fwd = axis === "col" ? "ArrowRight" : "ArrowDown";
+      if (e.key !== back && e.key !== fwd) return;
+      e.preventDefault();
+      const step = e.shiftKey ? 0.1 : 0.02;
+      set(clampSplit(this.deps.workspace.state.split[axis] + (e.key === fwd ? step : -step)), true);
+    });
+    return el;
+  }
+
+  /** The panes either side of a divider, by grid area (layout 3 splits only its right column). */
+  private splitPanes(axis: "col" | "row"): [HTMLElement, HTMLElement] | null {
+    const { layout, panes } = this.deps.workspace.state;
+    const at = (i: number) => this.panes.get(panes[i]?.id ?? "")?.el ?? null;
+    let pair: [HTMLElement | null, HTMLElement | null] = [null, null];
+    if (axis === "col" && (layout === "2v" || layout === "3" || layout === "2x2")) pair = [at(0), at(1)];
+    if (axis === "row" && layout === "2h") pair = [at(0), at(1)];
+    if (axis === "row" && layout === "3") pair = [at(1), at(2)];
+    if (axis === "row" && layout === "2x2") pair = [at(0), at(2)];
+    return pair[0] && pair[1] ? [pair[0], pair[1]] : null;
+  }
+
+  /** Screen coordinates the divider moves between (from the first pane's start to the second's end). */
+  private splitSpan(axis: "col" | "row"): { start: number; end: number } | null {
+    const pair = this.splitPanes(axis);
+    if (!pair) return null;
+    const [a, b] = [pair[0].getBoundingClientRect(), pair[1].getBoundingClientRect()];
+    const span = axis === "col" ? { start: a.left, end: b.right } : { start: a.top, end: b.bottom };
+    return span.end - span.start > 20 ? span : null;
+  }
+
+  private applySplit(split: { col: number; row: number }): void {
+    this.el.style.setProperty("--split-c1", `minmax(0, ${split.col}fr)`);
+    this.el.style.setProperty("--split-c2", `minmax(0, ${1 - split.col}fr)`);
+    this.el.style.setProperty("--split-r1", `minmax(0, ${split.row}fr)`);
+    this.el.style.setProperty("--split-r2", `minmax(0, ${1 - split.row}fr)`);
+    if (!this.placing) this.placing = requestAnimationFrame(() => {
+      this.placing = 0;
+      this.placeSplits();
+    });
+  }
+  private placing = 0;
+
+  /** Put each divider over the gap between its panes (or hide it when this layout has none). */
+  private placeSplits(): void {
+    const pairs = { col: this.splitPanes("col"), row: this.splitPanes("row") };
+    this.colSplit.hidden = !pairs.col;
+    this.rowSplit.hidden = !pairs.row;
+    if (!pairs.col && !pairs.row) return; // one pane: no layout read
+    const grid = this.el.getBoundingClientRect();
+    for (const axis of ["col", "row"] as const) {
+      const el = axis === "col" ? this.colSplit : this.rowSplit;
+      const pair = pairs[axis];
+      if (!pair) continue;
+      const [a, b] = [pair[0].getBoundingClientRect(), pair[1].getBoundingClientRect()];
+      if (axis === "col") {
+        el.style.left = `${(a.right + b.left) / 2 - grid.left}px`;
+        el.style.top = "0px";
+        el.style.height = `${grid.height}px`;
+        el.style.width = "";
+      } else {
+        el.style.top = `${(a.bottom + b.top) / 2 - grid.top}px`;
+        el.style.left = `${Math.min(a.left, b.left) - grid.left}px`;
+        el.style.width = `${Math.max(a.right, b.right) - Math.min(a.left, b.left)}px`;
+        el.style.height = "";
+      }
+    }
   }
 
   /** Reconcile DOM panes with workspace state. DOM order never changes; grid-area places them. */
@@ -741,6 +859,7 @@ export class PaneGrid {
       pane.el.classList.toggle("active", ps.id === state.activePaneId);
     });
     this.el.classList.toggle("multi", state.panes.length > 1);
+    this.applySplit(state.split);
   }
 
   applyEditorPrefs(p: EditorPrefs): void {
