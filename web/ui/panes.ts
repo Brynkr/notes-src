@@ -215,8 +215,9 @@ class Pane {
     });
     this.el.addEventListener("drop", (e) => this.onDrop(e), true);
     // A drag that ends anywhere (dropped elsewhere, or Esc) takes the drop UI away.
-    document.addEventListener("dragend", () => this.hideDropUi());
+    document.addEventListener("dragend", this.onDragEnd);
   }
+  private readonly onDragEnd = (): void => this.hideDropUi();
 
   private dropHideTimer: ReturnType<typeof setTimeout> | null = null;
   private hideDropUiSoon(): void {
@@ -701,6 +702,7 @@ class Pane {
   destroy(): void {
     this.loadSeq++;
     this.teardown();
+    document.removeEventListener("dragend", this.onDragEnd);
     this.el.remove();
   }
 }

@@ -1616,7 +1616,12 @@ window.addEventListener("beforeunload", (e) => {
   // Unsaved text is kept in this browser and saved next time; only warn if that failed.
   if (!buffers.stashNow()) e.preventDefault();
 });
-window.addEventListener("pagehide", () => buffers.saveOnUnload());
+// Phones close pages without "beforeunload", and a closing page's request carries at most 64 KB: keep the text here too.
+window.addEventListener("pagehide", () => {
+  if (!buffers.hasUnsaved()) return;
+  buffers.stashNow();
+  buffers.saveOnUnload();
+});
 
 // --- boot ----------------------------------------------------------------------
 

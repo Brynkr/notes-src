@@ -125,6 +125,40 @@ try {
     await waitFor(() => page.evaluate(() => !localStorage.getItem("notes-app:unsaved:v1")), "stash cleared");
   });
 
+  await step("a second window leaves this window's unsaved text for it to save (no conflict copy)", async () => {
+    // Hold this window's saves, as on a slow connection.
+    const held = [];
+    const hold = (req) => (req.method() === "PUT" && req.url().endsWith("/api/note") ? held.push(req) : req.continue().catch(() => undefined));
+    await page.setRequestInterception(true);
+    page.on("request", hold);
+    await page.click(".pane.active .cm-content");
+    await page.keyboard.down("Control");
+    await page.keyboard.press("End");
+    await page.keyboard.up("Control");
+    await page.keyboard.type(" Window one.");
+    await page.keyboard.down("Control");
+    await page.keyboard.press("KeyS");
+    await page.keyboard.up("Control");
+    await waitFor(() => held.length > 0, "the save is on its way");
+    const stashed = () => page.evaluate(() => JSON.parse(localStorage.getItem("notes-app:unsaved:v1") ?? "[]"));
+    assert.ok((await stashed()).some((e) => e.text.includes("Window one.") && e.owner), "stashed under this window's name");
+    // Another window of the same browser starts up meanwhile.
+    const other = await browser.newPage();
+    await other.goto(`http://localhost:${PORT}/`, { waitUntil: "domcontentloaded" });
+    await other.waitForSelector(".pane .cm-content");
+    await sleep(1500);
+    assert.equal(fs.readFileSync(second, "utf8").includes("Window one."), false, "the other window didn't push it");
+    assert.equal(await other.$(".toast"), null, "nothing 'recovered' there");
+    assert.ok((await stashed()).some((e) => e.text.includes("Window one.")), "still stashed");
+    await other.close();
+    page.off("request", hold);
+    await page.setRequestInterception(false);
+    for (const req of held) await req.continue().catch(() => undefined);
+    await waitFor(() => fs.readFileSync(second, "utf8").includes("Window one."), "saved by its own window", 30000);
+    assert.deepEqual(fs.readdirSync(path.dirname(second)).filter((f) => f.includes("conflict")), [], "no conflict copy");
+    await waitFor(() => page.evaluate(() => !localStorage.getItem("notes-app:unsaved:v1")), "stash cleared");
+  });
+
   assert.deepEqual(errors, [], "page errors");
   console.log("\nAll offline checks passed.");
 } catch (err) {
