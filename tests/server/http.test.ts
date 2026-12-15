@@ -22,6 +22,8 @@ import { PNG, wav } from "../musicfiles.ts";
 import { tempDir } from "../helpers.ts";
 import { JamaClient } from "../../server/jama.ts";
 import { Podcasts } from "../../server/podcasts.ts";
+import { Audiobooks } from "../../server/audiobooks.ts";
+import { m4b } from "../audiobookfiles.ts";
 // @ts-expect-error: plain JS helper shared with the UI tests
 import { CLIENT_ID, CLIENT_SECRET, startFakeJama } from "../fakejama.mjs";
 // @ts-expect-error: plain JS helper shared with the UI tests
@@ -29,7 +31,7 @@ import { startFakePodcasts } from "../fakepodcasts.mjs";
 
 const status: SyncStatusDto = { state: "synced", lastSyncMs: 0, lastAttemptMs: 0, message: null, conflicts: [], ahead: 0, skipped: [] };
 
-async function start(passwordHash?: string, opts: { allowedHosts?: string[]; noRuntime?: boolean; onShutdown?: () => void; outside?: OutsideFolders | null; starting?: () => boolean; terminals?: Terminals | null; music?: MusicLibrary | null; podcasts?: Podcasts | null; jama?: JamaClient; jamaUrl?: string; globalKeys?: GlobalKeys | null; systemVolume?: SystemVolume | null; pageError?: (line: string) => void } = {}) {
+async function start(passwordHash?: string, opts: { allowedHosts?: string[]; noRuntime?: boolean; onShutdown?: () => void; outside?: OutsideFolders | null; starting?: () => boolean; terminals?: Terminals | null; music?: MusicLibrary | null; podcasts?: Podcasts | null; audiobooks?: Audiobooks | null; jama?: JamaClient; jamaUrl?: string; globalKeys?: GlobalKeys | null; systemVolume?: SystemVolume | null; pageError?: (line: string) => void } = {}) {
   const dir = await tempDir("notes-http-");
   const store = new NoteStore({ root: dir, worktreeLock: new Queue(), machineName: "t" });
   const saved: string[][] = [];
@@ -72,6 +74,7 @@ async function start(passwordHash?: string, opts: { allowedHosts?: string[]; noR
     terminals: () => opts.terminals ?? null,
     music: () => opts.music ?? null,
     podcasts: () => opts.podcasts ?? null,
+    audiobooks: () => opts.audiobooks ?? null,
     globalKeys: () => opts.globalKeys ?? null,
     systemVolume: () => opts.systemVolume ?? null,
     jama: () => opts.jama ?? null,
@@ -1064,6 +1067,114 @@ describe("HTTP API: podcasts", () => {
       await fake.close();
       fs.rmSync(s.dir, { recursive: true, force: true });
       fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("HTTP API: audiobooks", () => {
+  const H = { "Content-Type": "application/json", "X-Notes-App": "1" };
+
+  test("not available (a server other machines reach): every route says so", async () => {
+    const s = await start(undefined, { audiobooks: null });
+    try {
+      for (const u of ["/api/audiobooks", "/api/audiobooks/file?id=x&part=0", "/api/audiobooks/cover?id=x"]) assert.equal((await fetch(s.base + u)).status, 403, u);
+      for (const [method, u] of [["PUT", "/api/audiobooks/folders"], ["POST", "/api/audiobooks/rescan"], ["PUT", "/api/audiobooks/progress"]]) {
+        assert.equal((await fetch(s.base + u, { method, headers: H, body: JSON.stringify({ folders: [], id: "x" }) })).status, 403, u);
+      }
+    } finally {
+      await s.close();
+      fs.rmSync(s.dir, { recursive: true, force: true });
+    }
+  });
+
+  test("folders, the list with its ETag, a part played in pieces (Range), covers, where you got to", async () => {
+    const folder = fs.mkdtempSync(path.join(os.tmpdir(), "notes-audiobooks-http-"));
+    fs.mkdirSync(path.join(folder, "lib", "The Trip"), { recursive: true });
+    const part = wav(1);
+    fs.writeFileSync(path.join(folder, "lib", "The Trip", "01 - Start.wav"), part);
+    fs.writeFileSync(path.join(folder, "lib", "The Trip", "02 - End.wav"), wav(2));
+    fs.writeFileSync(path.join(folder, "lib", "The Trip", "cover.png"), PNG);
+    fs.writeFileSync(path.join(folder, "lib", "Deep.m4b"), m4b(600, { title: "Deep Water", artist: "Bea Diver", nero: [[0, "Down"], [200, "Up"]] }));
+    const told: string[] = [];
+    const audiobooks = new Audiobooks({ dir: path.join(folder, "data"), onProgress: (id) => void told.push(id) });
+    const s = await start(undefined, { audiobooks });
+    const json = (r: Response) => r.json();
+    const put = (u: string, body: unknown, headers: Record<string, string> = H) => fetch(s.base + u, { method: "PUT", headers, body: JSON.stringify(body) });
+    try {
+      // Nothing chosen yet (and nothing read until this first request).
+      assert.equal(fs.existsSync(path.join(folder, "data")), false);
+      assert.deepEqual((await json(await fetch(`${s.base}/api/audiobooks`))).folders, []);
+      // Choosing folders needs the app's header; a folder that isn't there is refused with why.
+      assert.equal((await put("/api/audiobooks/folders", { folders: [path.join(folder, "lib")] }, { "Content-Type": "application/json" })).status, 403, "CSRF header required");
+      const bad = await put("/api/audiobooks/folders", { folders: [path.join(folder, "nope")] });
+      assert.equal(bad.status, 400);
+      assert.match((await bad.json()).error, /^Audiobook folder: .*isn't a folder on this computer/);
+      assert.equal((await put("/api/audiobooks/folders", { folders: "x" })).status, 400);
+      const chosen = await json(await put("/api/audiobooks/folders", { folders: [path.join(folder, "lib")] }));
+      assert.deepEqual([chosen.folders, chosen.scanning], [[path.resolve(folder, "lib")], true]);
+      await audiobooks.idle();
+
+      const first = await fetch(`${s.base}/api/audiobooks`);
+      const lib = await first.json();
+      const etag = first.headers.get("etag");
+      assert.equal(etag, `"audiobooks-${lib.version}"`);
+      assert.equal((await fetch(`${s.base}/api/audiobooks`, { headers: { "If-None-Match": etag! } })).status, 304);
+      assert.deepEqual(lib.books.map((b: { title: string }) => b.title).sort(), ["Deep Water", "The Trip"]);
+      const trip = lib.books.find((b: { title: string }) => b.title === "The Trip");
+      const deep = lib.books.find((b: { title: string }) => b.title === "Deep Water");
+      assert.deepEqual(deep.chapters, [{ title: "Down", part: 0, start: 0 }, { title: "Up", part: 0, start: 200 }]);
+
+      // A part of the book, whole and in pieces (seeking).
+      const whole = await fetch(`${s.base}/api/audiobooks/file?id=${trip.id}&part=0`);
+      assert.equal(whole.status, 200);
+      assert.equal(whole.headers.get("content-type"), "audio/wav");
+      assert.equal(whole.headers.get("accept-ranges"), "bytes");
+      assert.equal((await whole.arrayBuffer()).byteLength, part.length);
+      const piece = await fetch(`${s.base}/api/audiobooks/file?id=${trip.id}&part=0`, { headers: { Range: "bytes=100-199" } });
+      assert.equal(piece.status, 206);
+      assert.equal(piece.headers.get("content-range"), `bytes 100-199/${part.length}`);
+      assert.equal((await piece.arrayBuffer()).byteLength, 100);
+      assert.equal((await fetch(`${s.base}/api/audiobooks/file?id=${trip.id}&part=0`, { headers: { Range: `bytes=${part.length + 5}-` } })).status, 416);
+      const head = await fetch(`${s.base}/api/audiobooks/file?id=${trip.id}&part=1`, { method: "HEAD", headers: { "X-Notes-App": "1" } });
+      assert.equal(head.status, 200);
+      assert.equal(head.headers.get("content-type"), "audio/wav");
+      assert.equal((await fetch(`${s.base}/api/audiobooks/file?id=${trip.id}&part=2`)).status, 404, "no such part");
+      assert.equal((await fetch(`${s.base}/api/audiobooks/file?id=${deep.id}`)).headers.get("content-type"), "audio/mp4");
+      assert.equal((await fetch(`${s.base}/api/audiobooks/file?id=nope&part=0`)).status, 404);
+
+      // The picture: kept for good by pages when asked for with its token.
+      const cover = await fetch(`${s.base}/api/audiobooks/cover?id=${trip.id}&v=${trip.cover}`);
+      assert.equal(cover.headers.get("content-type"), "image/png");
+      assert.match(cover.headers.get("cache-control") ?? "", /immutable/);
+      assert.deepEqual(Buffer.from(await cover.arrayBuffer()), PNG);
+      assert.equal(deep.cover, "");
+      assert.equal((await fetch(`${s.base}/api/audiobooks/cover?id=${deep.id}`)).status, 404);
+
+      // Where you got to: saved, in the list (a new version), and passed on (main.ts tells the other windows).
+      assert.equal((await put("/api/audiobooks/progress", { id: trip.id, part: 1, pos: 1.5 }, { "Content-Type": "application/json" })).status, 403);
+      assert.equal((await put("/api/audiobooks/progress", { part: 1 })).status, 400);
+      assert.equal((await put("/api/audiobooks/progress", { id: "nope", part: 0, pos: 1 })).status, 404);
+      const st = await json(await put("/api/audiobooks/progress", { id: trip.id, part: 1, pos: 1.5 }));
+      assert.deepEqual([st.part, st.pos, st.finished], [1, 1.5, false]);
+      assert.deepEqual(told, [trip.id]);
+      const after = await fetch(`${s.base}/api/audiobooks`, { headers: { "If-None-Match": etag! } });
+      assert.equal(after.status, 200);
+      assert.deepEqual((await after.json()).state[trip.id], st);
+      const done = await json(await put("/api/audiobooks/progress", { id: trip.id, finished: true }));
+      assert.deepEqual([done.part, done.pos, done.finished], [0, 0, true]);
+
+      // Rescan (needs the header too), and no folders at all.
+      assert.equal((await fetch(`${s.base}/api/audiobooks/rescan`, { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" })).status, 403, "CSRF header required");
+      assert.equal((await fetch(`${s.base}/api/audiobooks/rescan`, { method: "POST", headers: H, body: "{}" })).status, 200);
+      await audiobooks.idle();
+      assert.deepEqual((await json(await put("/api/audiobooks/folders", { folders: [] }))).folders, []);
+      await audiobooks.idle();
+      assert.deepEqual((await json(await fetch(`${s.base}/api/audiobooks`))).books, []);
+    } finally {
+      await s.close();
+      await audiobooks.stop();
+      fs.rmSync(s.dir, { recursive: true, force: true });
+      fs.rmSync(folder, { recursive: true, force: true });
     }
   });
 });

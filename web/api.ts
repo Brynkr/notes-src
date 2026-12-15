@@ -10,6 +10,8 @@ import type {
   EpisodeStateDto,
   PodcastFeedDto,
   PodcastLibraryDto,
+  AudiobookLibraryDto,
+  AudiobookStateDto,
   JamaItemDto,
   CommitEntry,
   AppInfo,
@@ -101,6 +103,12 @@ export const api = {
   podcastSearch: (query: string, country: string) => call<DirectoryPodcastDto[]>("GET", `/api/podcasts/search?q=${q(query)}&country=${q(country)}`),
   podcastTop: (genre: number | null, country: string) => call<DirectoryPodcastDto[]>("GET", `/api/podcasts/top?genre=${genre ?? ""}&country=${q(country)}`),
   podcastImport: (opml: string) => call<{ added: number; already: number }>("POST", "/api/podcasts/import", { opml }),
+  audiobooks: () => call<AudiobookLibraryDto>("GET", "/api/audiobooks"),
+  audiobookFolders: (folders: string[]) => call<AudiobookLibraryDto>("PUT", "/api/audiobooks/folders", { folders }),
+  audiobookRescan: () => call<AudiobookLibraryDto>("POST", "/api/audiobooks/rescan"),
+  /** Where a book got to (keepalive: sent as the page closes). */
+  audiobookProgress: (id: string, p: { part?: number; pos?: number; finished?: boolean }, keepalive = false) =>
+    call<AudiobookStateDto>("PUT", "/api/audiobooks/progress", { id, ...p }, keepalive ? { keepalive: true } : {}),
   /** This window's music keys, system-wide (empty = none); see POST /api/music/keys. */
   musicKeys: (client: string, keys: Record<string, string>, playing: boolean, used: boolean) =>
     call<{ available: boolean; active: boolean; taken: string[]; unsupported: string[] }>("POST", "/api/music/keys", { client, keys, playing, used }),

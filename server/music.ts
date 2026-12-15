@@ -26,8 +26,8 @@ export const AUDIO_TYPES: Record<string, string> = {
 };
 
 const MAX_FILES = 100_000;
-const COVER_NAMES = ["cover", "folder", "front", "album", "albumart", "albumartsmall"];
-const COVER_EXTS = [".jpg", ".jpeg", ".png", ".webp"];
+export const COVER_NAMES = ["cover", "folder", "front", "album", "albumart", "albumartsmall"];
+export const COVER_EXTS = [".jpg", ".jpeg", ".png", ".webp"];
 /** Files and folders read at once: much faster than one by one, above all on a cold disk or a network drive. */
 const PARALLEL = 16;
 
@@ -50,7 +50,7 @@ interface CacheFile {
 }
 
 /** Run `fn` over `items`, `limit` at a time. */
-async function eachLimited<T>(items: T[], limit: number, fn: (item: T, i: number) => Promise<void>): Promise<void> {
+export async function eachLimited<T>(items: T[], limit: number, fn: (item: T, i: number) => Promise<void>): Promise<void> {
   let next = 0;
   const worker = async () => {
     while (next < items.length) {

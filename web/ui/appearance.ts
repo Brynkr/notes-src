@@ -115,6 +115,11 @@ let podcastsAvailable = false;
 export function setPodcastsAvailable(on: boolean): void {
   podcastsAvailable = on;
 }
+/** The audiobook player can be used here (desktop only, like the podcast player). */
+let audiobooksAvailable = false;
+export function setAudiobooksAvailable(on: boolean): void {
+  audiobooksAvailable = on;
+}
 
 export class AppearancePanel {
   readonly el: HTMLElement;
@@ -403,9 +408,9 @@ export class AppearancePanel {
         this.switchRow("Image viewer (add-on)", a.imageViewer, (v) => this.store.set({ imageViewer: v }), "ap-image-viewer"),
         h("p", { class: "ap-hint" }, "Click a picture in a note to see it over the whole window. Hold the left button to zoom in, and move the mouse to look around; let go to zoom back out. Arrow keys or the wheel show the note's other pictures. Esc closes."),
       ),
-      musicAvailable || podcastsAvailable
+      musicAvailable || podcastsAvailable || audiobooksAvailable
         ? this.section(
-            musicAvailable && podcastsAvailable ? "Music and podcasts" : musicAvailable ? "Music player" : "Podcasts",
+            musicAvailable && podcastsAvailable ? (audiobooksAvailable ? "Music, podcasts and audiobooks" : "Music and podcasts") : musicAvailable ? "Music player" : podcastsAvailable ? "Podcasts" : "Audiobooks",
             ...(musicAvailable ? [this.switchRow("Music player (add-on)", a.music, (v) => this.store.set({ music: v }))] : []),
             ...(musicAvailable && a.music
               ? [
@@ -456,13 +461,30 @@ export class AppearancePanel {
                   this.switchRow("Play the next episode in the playlist", a.podcastContinuous, (v) => this.store.set({ podcastContinuous: v })),
                 ]
               : []),
-            ...(globalKeysAvailable && (a.music || a.podcasts)
+            // Underneath the podcast player's switch: audiobooks, from folders on this computer.
+            ...(audiobooksAvailable ? [this.switchRow("Audiobook player (add-on)", a.audiobooks, (v) => this.store.set({ audiobooks: v }), "ap-audiobooks")] : []),
+            ...(audiobooksAvailable && a.audiobooks
               ? [
-                  this.switchRow("Music keys work in other programs too", a.musicGlobalKeys, (v) => this.store.set({ musicGlobalKeys: v })),
-                  h("p", { class: "ap-hint" }, "F8, F9, F7 and Ctrl+F7/F9 (or your own, in Settings → Keyboard) control the music or podcast wherever you are. Other programs then can't use those keys."),
+                  this.segmented("Audiobook bar", a.audiobookBar, [
+                    { value: "sidebar", label: "Sidebar" },
+                    { value: "statusbar", label: "Status bar" },
+                    { value: "bottom", label: "Full width" },
+                  ], (v) => this.store.set({ audiobookBar: v })),
+                  this.segmented("Books as", a.audiobookLayout, [
+                    { value: "grid", label: "Covers" },
+                    { value: "list", label: "List" },
+                  ], (v) => this.store.set({ audiobookLayout: v })),
+                  this.segmented("Skip back", String(a.audiobookBack), PODCAST_BACK.map((n) => ({ value: String(n), label: `${n} s` })), (v) => this.store.set({ audiobookBack: Number(v) })),
+                  this.segmented("Skip forward", String(a.audiobookForward), PODCAST_FORWARD.map((n) => ({ value: String(n), label: `${n} s` })), (v) => this.store.set({ audiobookForward: Number(v) })),
                 ]
               : []),
-            ...((musicAvailable && a.music) || (podcastsAvailable && a.podcasts)
+            ...(globalKeysAvailable && (a.music || a.podcasts || a.audiobooks)
+              ? [
+                  this.switchRow("Music keys work in other programs too", a.musicGlobalKeys, (v) => this.store.set({ musicGlobalKeys: v })),
+                  h("p", { class: "ap-hint" }, "F8, F9, F7 and Ctrl+F7/F9 (or your own, in Settings → Keyboard) control the music, podcast or audiobook wherever you are. Other programs then can't use those keys."),
+                ]
+              : []),
+            ...((musicAvailable && a.music) || (podcastsAvailable && a.podcasts) || (audiobooksAvailable && a.audiobooks)
               ? [
                   this.switchRow("Pause when the volume is turned to 0", a.pauseAtZeroVolume, (v) => this.store.set({ pauseAtZeroVolume: v })),
                   h("p", { class: "ap-hint" }, "The player's own volume or the computer's, or muting either. Turning it back up doesn't start playing again."),

@@ -87,19 +87,19 @@ export function validateJamaSecret(raw: unknown): string {
   return s;
 }
 
-/** The music folder: "" (none) or an existing folder. */
-export function validateMusicFolder(raw: unknown): string {
+/** The music folder: "" (none) or an existing folder. `what` names it in messages (the audiobook folders are checked the same way). */
+export function validateMusicFolder(raw: unknown, what = "Music"): string {
   let s = String(raw ?? "").trim();
   if (!s) return "";
   if (s === "~" || s.startsWith("~/") || s.startsWith("~\\")) s = path.join(os.homedir(), s.slice(1));
-  if (!path.isAbsolute(s)) throw new SettingsError("Music folder: use a full folder path, e.g. " + path.join(os.homedir(), "Music"));
+  if (!path.isAbsolute(s)) throw new SettingsError(`${what} folder: use a full folder path, e.g. ${path.join(os.homedir(), what === "Music" ? what : `${what}s`)}`);
   let ok = false;
   try {
     ok = fs.statSync(s).isDirectory();
   } catch {
     ok = false;
   }
-  if (!ok) throw new SettingsError(`Music folder: ${s} isn't a folder on this computer.`);
+  if (!ok) throw new SettingsError(`${what} folder: ${s} isn't a folder on this computer.`);
   return path.resolve(s);
 }
 
@@ -112,14 +112,14 @@ const samePath = (a: string, b: string) => a === b || (process.platform === "win
  * missing folder never stops adding another or taking one out. The library
  * shows them as missing (MusicLibraryDto.missing).
  */
-export function validateMusicFolders(raw: unknown, saved: readonly string[] = []): string[] {
-  if (!Array.isArray(raw)) throw new SettingsError("Music folders: expected a list of folders.");
-  if (raw.length > 50) throw new SettingsError("Music folders: at most 50.");
+export function validateMusicFolders(raw: unknown, saved: readonly string[] = [], what = "Music"): string[] {
+  if (!Array.isArray(raw)) throw new SettingsError(`${what} folders: expected a list of folders.`);
+  if (raw.length > 50) throw new SettingsError(`${what} folders: at most 50.`);
   const out: string[] = [];
   for (const f of raw) {
     let v: string;
     try {
-      v = validateMusicFolder(f);
+      v = validateMusicFolder(f, what);
     } catch (err) {
       const s = String(f ?? "").trim();
       const kept = path.isAbsolute(s) ? saved.find((o) => samePath(path.resolve(o), path.resolve(s))) : undefined;

@@ -78,6 +78,29 @@ for (const [rel, data] of [
 const MUSIC2 = path.join(root, "music2");
 fs.mkdirSync(path.join(MUSIC2, "Birds", "Dawn"), { recursive: true });
 fs.writeFileSync(path.join(MUSIC2, "Birds", "Dawn", "01 - Chirp.wav"), wav(1, { title: "Chirp", artist: "Birds", album: "Dawn", track: 1 }));
+// An audiobook folder: a book in three playable parts (a folder of WAVs), a one-file book, and an
+// .m4b that only lists (tags, a narrator and Nero chapters in its moov; no audio a browser can play).
+const m4b = (seconds, tags, chapters) => {
+  const u32 = (n) => { const b = Buffer.alloc(4); b.writeUInt32BE(n); return b; };
+  const atom = (type, ...body) => { const b = Buffer.concat(body); return Buffer.concat([u32(b.length + 8), Buffer.from(type, "latin1"), b]); };
+  const mvhd = Buffer.alloc(100);
+  mvhd.writeUInt32BE(1000, 12);
+  mvhd.writeUInt32BE(seconds * 1000, 16);
+  const ilst = Object.entries(tags).map(([k, v]) => atom(k, atom("data", u32(1), Buffer.alloc(4), Buffer.from(v))));
+  const chpl = chapters.flatMap(([at, title]) => { const s = Buffer.alloc(8); s.writeBigUInt64BE(BigInt(at) * 10_000_000n); return [s, Buffer.from([Buffer.byteLength(title)]), Buffer.from(title)]; });
+  return Buffer.concat([atom("ftyp", Buffer.from("M4B \0\0\0\0M4B mp42")), atom("moov", atom("mvhd", mvhd), atom("udta", atom("meta", Buffer.alloc(4), atom("ilst", ...ilst)), atom("chpl", Buffer.from([1, 0, 0, 0, 0, 0, 0, 0]), Buffer.from([chapters.length]), ...chpl)))]);
+};
+const BOOKS = path.join(root, "books");
+for (const [rel, data] of [
+  ["Ann Author/The Trip/01 - Start.wav", wav(3)],
+  ["Ann Author/The Trip/02 - Middle.wav", wav(3)],
+  ["Ann Author/The Trip/03 - End.wav", wav(2)],
+  ["Short Tale.wav", wav(2, { title: "Short Tale", artist: "Cy Brief" })],
+  ["Deep Water.m4b", m4b(9 * 3600 + 120, { "©nam": "Deep Water", "©ART": "Bea Diver", "©nrt": "Nora Reader", "©day": "2019" }, Array.from({ length: 12 }, (_, i) => [i * 2710, i ? `Chapter ${i}: ${["Down", "Dark", "Cold", "Deeper", "The Wreck", "Air", "Lights", "The Reef", "Storm", "Up", "Home"][i - 1]}` : "Opening credits"]))],
+]) {
+  fs.mkdirSync(path.dirname(path.join(BOOKS, rel)), { recursive: true });
+  fs.writeFileSync(path.join(BOOKS, rel), data);
+}
 fs.mkdirSync(SHOTS, { recursive: true });
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
@@ -1294,6 +1317,169 @@ try {
     await page.keyboard.press("Escape");
     await page.waitForSelector(".podcast-btn[hidden]");
     assert.equal(await page.$$eval(".pod-bar, .pod-view", (els) => els.length), 0);
+  });
+
+  await step("audiobooks: off by default; switched on under the podcast player, its button is right of the podcast one; a folder's books, chapters, speed, the place kept, sleep timer, finished", async () => {
+    assert.equal(await page.$eval(".audiobook-btn", (e) => e.hidden), true, "no audiobooks button until the add-on is on");
+    assert.equal(requests.some((p) => /\/chunks\/audiobooks-/.test(p) || p.startsWith("/api/audiobooks")), false, "audiobook code not loaded, and the server not asked, while off");
+    await page.click(".appearance-btn");
+    const toggle = await page.waitForSelector("xpath/.//label[contains(., 'Audiobook player (add-on)')]");
+    assert.equal(await toggle.evaluate((e) => e.previousElementSibling?.textContent), "Podcast player (add-on)", "right under the podcast player's switch");
+    await toggle.click();
+    // Its own options show under it.
+    await page.waitForSelector("xpath/.//*[contains(@class, 'ap-row')][contains(., 'Audiobook bar')]");
+    // With the podcast player on too, for a moment: the audiobooks button is just to its right.
+    await (await page.waitForSelector("xpath/.//label[contains(., 'Podcast player (add-on)')]")).click();
+    await page.keyboard.press("Escape");
+    await page.waitForSelector(".audiobook-btn:not([hidden])");
+    await page.waitForSelector(".podcast-btn:not([hidden])");
+    assert.ok(requests.some((p) => /\/chunks\/audiobooks-/.test(p)), "audiobook code loads once it's switched on");
+    const [pod, book] = await Promise.all([".podcast-btn", ".audiobook-btn"].map((q) => page.$eval(q, (e) => e.getBoundingClientRect().toJSON())));
+    assert.ok(book.left >= pod.right && book.left - pod.right < 12 && Math.abs(book.top - pod.top) < 2, `the audiobooks button is right of the podcasts button (${pod.right} → ${book.left})`);
+    await page.click(".appearance-btn");
+    await (await page.waitForSelector("xpath/.//label[contains(., 'Podcast player (add-on)')]")).click();
+    await page.keyboard.press("Escape");
+    await page.waitForSelector(".podcast-btn[hidden]");
+    await page.waitForSelector(".sidebar .book-slot-sidebar:not([hidden]) .book-bar");
+
+    // No folder yet: the view says how to start. The folder is chosen in the player.
+    await page.click(".audiobook-btn");
+    await page.waitForSelector(".book-view:not([hidden]) .pod-empty");
+    assert.match(await page.$eval(".book-view .pod-empty", (e) => e.textContent), /Choose the folder your audiobooks are in/);
+    const [view, grid] = await Promise.all([".book-view", ".pane-grid"].map((q) => page.$eval(q, (e) => e.getBoundingClientRect().toJSON())));
+    assert.ok(Math.abs(view.width - grid.width) < 2 && view.bottom >= grid.bottom - 1, "the library covers the panes");
+    await page.click(".book-view .pod-empty .btn-primary");
+    const picker = await page.waitForSelector(".dialog-backdrop:not([hidden]) .picker-dialog");
+    assert.match(await picker.$eval("h2", (e) => e.textContent), /Add audiobook folders/);
+    const input = await picker.$(".picker-bar .text-input");
+    await waitFor(() => input.evaluate((e) => e.value !== ""), "the picker's first listing");
+    await input.evaluate((e) => (e.value = ""));
+    await input.type(BOOKS);
+    await input.press("Enter");
+    await sleep(300);
+    await picker.$eval(".picker-choose", (e) => e.click());
+    // Not started: by author. A folder of files is one book; tags name the others.
+    await waitFor(async () => (await page.$$eval(".book-card .pod-card-title", (els) => els.map((e) => e.textContent))).join() === "The Trip,Deep Water,Short Tale", "the books are listed");
+    assert.deepEqual(await page.$$eval(".book-card .pod-card-sub", (els) => els.map((e) => e.textContent)), ["Ann Author · 8 sec", "Bea Diver · 9 hr 2 min", "Cy Brief · 2 sec"]);
+    assert.match(await page.$eval(".book-status", (e) => e.textContent), /books.*3 books/);
+    await shot("55-audiobooks-library");
+
+    // A book's page: its chapters (from the .m4b's own list; a part each for the folder of files).
+    await page.click(".book-card-wrap:nth-child(2) .book-card");
+    await page.waitForSelector(".book-page .book-chapter");
+    assert.equal(await page.$$eval(".book-chapter", (els) => els.length), 12);
+    assert.match(await page.$eval(".book-page", (e) => e.textContent), /By Bea Diver · Read by Nora Reader.*9 hr 2 min · 12 chapters · 2019/);
+    assert.deepEqual(await page.$eval(".book-chapter:nth-child(2)", (e) => [...e.children].map((c) => c.textContent)), ["2", "Chapter 1: Down", "45:10"]);
+    await page.keyboard.press("Escape");
+    await page.waitForSelector(".book-view:not([hidden]) .book-card");
+    await page.click(".book-card-wrap:nth-child(1) .book-card");
+    await page.waitForSelector(".book-page .book-chapter");
+    assert.deepEqual(await page.$$eval(".book-chapter .book-chapter-title", (els) => els.map((e) => e.textContent)), ["Start", "Middle", "End"]);
+
+    // Play: the bar shows the book and its chapter, and the time moves.
+    await page.evaluate(() => {
+      const play = HTMLMediaElement.prototype.play;
+      HTMLMediaElement.prototype.play = function () {
+        window.__book = this;
+        return play.call(this);
+      };
+    });
+    await page.click(".book-page .book-play");
+    await waitFor(() => page.$eval(".book-bar .np-title", (e) => e.textContent === "The Trip"), "the book in the bar");
+    await waitFor(() => page.$eval(".book-bar .np-artist", (e) => e.textContent === "Start"), "its first chapter");
+    await waitFor(() => page.evaluate(() => window.__book && !window.__book.paused && window.__book.currentTime > 0.2), "playing");
+    assert.match(await page.evaluate(() => window.__book.getAttribute("src")), /\/api\/audiobooks\/file\?id=[\w-]+&part=0$/);
+    assert.equal(await page.$eval(".book-chapter.current .book-chapter-title", (e) => e.textContent), "Start");
+    // Jump to a chapter: the next file plays.
+    await page.click('.book-chapter[data-chapter="1"]');
+    await waitFor(() => page.$eval(".book-bar .np-artist", (e) => e.textContent === "Middle"), "the chapter that was clicked");
+    await waitFor(() => page.evaluate(() => /part=1$/.test(window.__book.getAttribute("src")) && !window.__book.paused && window.__book.currentTime > 0.3), "its file playing");
+    assert.equal(await page.$eval(".book-chapter.current .book-chapter-title", (e) => e.textContent), "Middle");
+    assert.match(await page.$eval(".book-where", (e) => e.textContent), /sec left · \d+%/);
+    await page.waitForSelector(".book-page .book-restart");
+    await shot("56-audiobook-playing");
+    // F8 (the music key) pauses the player that's playing; where it got to goes to the server.
+    await page.keyboard.press("F8");
+    await waitFor(() => page.evaluate(() => window.__book.paused), "F8 pauses the book");
+    const left = await page.evaluate(() => window.__book.currentTime);
+    const saved = () => page.evaluate(() => fetch("/api/audiobooks").then((r) => r.json()).then((l) => l.state[l.books.find((b) => b.title === "The Trip").id] ?? null));
+    await waitFor(async () => (await saved())?.part === 1, "the place is saved");
+    assert.ok(Math.abs((await saved()).pos - left) < 0.3, "to the moment it was paused at");
+    // Speed.
+    await page.select(".book-bar .np-speed", "1.5");
+    await waitFor(() => page.evaluate(() => window.__book.playbackRate === 1.5), "playback speed");
+
+    // A reload, with the bar set to full width: it remembers the book, the chapter and the speed; nothing is fetched until it's played.
+    await page.evaluate(() => {
+      const a = JSON.parse(localStorage.getItem("notes-app:appearance:v1"));
+      localStorage.setItem("notes-app:appearance:v1", JSON.stringify({ ...a, audiobookBar: "bottom" }));
+    });
+    const before = requests.length;
+    await page.reload({ waitUntil: "domcontentloaded" });
+    await page.waitForSelector(".main > .book-slot-bottom:not([hidden]) .book-bar.np-bottom");
+    const [row, status] = await Promise.all([".book-slot-bottom", ".statusbar"].map((q) => page.$eval(q, (e) => e.getBoundingClientRect().toJSON())));
+    assert.ok(Math.abs(row.bottom - status.top) < 2, "the full-width bar sits just above the status bar");
+    await waitFor(() => page.$eval(".book-bar .np-title", (e) => e.textContent === "The Trip"), "the book is back in the bar");
+    await waitFor(() => page.$eval(".book-bar .np-artist", (e) => e.textContent === "Middle"), "at its chapter");
+    assert.equal(await page.$eval(".book-bar .np-speed", (e) => e.value), "1.5");
+    await shot("57-audiobook-bar-full-width");
+    assert.equal(requests.slice(before).some((p) => p === "/api/audiobooks/file"), false, "the audio isn't asked for until it's played");
+    await page.evaluate(() => {
+      window.__playing = [];
+      const play = HTMLMediaElement.prototype.play;
+      HTMLMediaElement.prototype.play = function () {
+        window.__book = this;
+        this.addEventListener("playing", () => window.__playing.push(this.currentTime), { once: true });
+        return play.call(this);
+      };
+    });
+    await page.click(".book-bar .np-play");
+    await waitFor(() => page.evaluate(() => window.__playing.length > 0), "plays again");
+    assert.ok(Math.abs((await page.evaluate(() => window.__playing[0])) - left) < 0.5, "from where it was left");
+    assert.match(await page.evaluate(() => window.__book.getAttribute("src")), /part=1$/);
+    assert.equal(await page.evaluate(() => window.__book.playbackRate), 1.5);
+    // Next and previous chapter, from the bar.
+    await page.click(".book-bar .book-chapter-next");
+    await waitFor(() => page.$eval(".book-bar .np-artist", (e) => e.textContent === "End"), "next chapter");
+    await page.click(".book-bar .book-chapter-prev");
+    await waitFor(() => page.$eval(".book-bar .np-artist", (e) => e.textContent === "Middle"), "previous chapter (from a chapter's first moments)");
+    // The sleep timer, "end of chapter": it stops where the next one starts.
+    assert.equal(await page.$eval(".book-bar .np-sleep option:last-child", (e) => e.textContent), "Sleep: end of chapter");
+    await page.select(".book-bar .np-sleep", "end");
+    await waitFor(() => page.evaluate(() => window.__book.paused) && page.$eval(".book-bar .np-artist", (e) => e.textContent === "End"), "paused at the end of the chapter", 15_000);
+    assert.equal(await page.$eval(".book-bar .np-sleep", (e) => e.value), "0", "the timer is off again");
+    assert.equal((await saved()).part, 2, "the place is the start of the next chapter");
+    // Played on, it runs to the end: the book is finished, and back at its start for next time.
+    await page.click(".book-bar .np-play");
+    await waitFor(async () => (await saved())?.finished === true, "finished at the end", 15_000);
+    await waitFor(() => page.$eval(".book-bar .np-time", (e) => e.textContent === "0:00"), "the bar is back at the start");
+    assert.equal(await page.evaluate(() => window.__book.paused), true);
+
+    // The library: finished books last, marked; as a list too. The mark can be taken off.
+    await page.click(".audiobook-btn");
+    await page.waitForSelector(".book-view:not([hidden]) .book-done .book-card");
+    assert.deepEqual(await page.$$eval(".book-done .pod-card-title", (els) => els.map((e) => e.textContent)), ["The Trip"]);
+    assert.equal(await page.$$eval(".book-done .pod-badge", (els) => els.length), 1);
+    await page.click('.book-view [data-layout="list"]');
+    await page.waitForSelector(".book-view .book-row");
+    assert.deepEqual(await page.$$eval(".book-row .pod-ep-title", (els) => els.map((e) => e.textContent)), ["Deep Water", "Short Tale", "The Trip"]);
+    assert.match(await page.$eval(".book-row.played .pod-ep-meta", (e) => e.textContent), /Ann Author · Finished/);
+    await shot("58-audiobooks-list");
+    await page.click('.book-row.played [data-act="finished"]');
+    await waitFor(async () => (await saved()) === null, "not finished any more: not started");
+    await waitFor(() => page.$$eval(".book-done", (els) => els.length === 0), "no finished books");
+    await page.click('.book-view [data-layout="grid"]');
+    await page.waitForSelector(".book-view .book-card");
+    await page.keyboard.press("Escape");
+    await page.waitForSelector(".book-view[hidden]");
+    assert.equal(await page.$$eval(".book-view .book-card", (els) => els.length), 0, "nothing is kept drawn while it's closed");
+
+    // Switched off: everything goes away.
+    await page.click(".appearance-btn");
+    await (await page.waitForSelector("xpath/.//label[contains(., 'Audiobook player (add-on)')]")).click();
+    await page.keyboard.press("Escape");
+    await page.waitForSelector(".audiobook-btn[hidden]");
+    assert.equal(await page.$$eval(".book-bar, .book-view", (els) => els.length), 0);
   });
 
   await step("Ctrl+Shift+F in IDE mode opens find in files (the search box is replaced by the tree there)", async () => {

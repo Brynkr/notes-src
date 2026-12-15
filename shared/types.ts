@@ -157,6 +157,8 @@ export interface AppInfo {
   globalKeys?: boolean;
   /** The podcast player can be used (desktop only, like the music player). */
   podcasts?: boolean;
+  /** The audiobook player can be used (desktop only, like the podcast player). */
+  audiobooks?: boolean;
   /** The server can watch the computer's volume, so the players can pause when it's turned to 0 (desktop only). */
   systemVolume?: boolean;
   /** Jama Connect address for linking Jama IDs; "" when not set. */
@@ -253,7 +255,11 @@ export type ServerEvent =
   /** A podcast episode is downloading: bytes so far, of `size` (0 = not known). About once a second. */
   | { type: "podcast-download"; id: string; got: number; size: number }
   /** Where another window got to in an episode. */
-  | { type: "podcast-progress"; id: string; state: EpisodeStateDto };
+  | { type: "podcast-progress"; id: string; state: EpisodeStateDto }
+  /** The audiobook library changed (a scan, another folder): GET /api/audiobooks again unless you have this version. */
+  | { type: "audiobooks-changed"; version: number }
+  /** Where a window got to in a book, or that it was marked finished (or not). */
+  | { type: "audiobook-progress"; id: string; state: AudiobookStateDto };
 
 export const MARK_START = "\u0001";
 export const MARK_END = "\u0002";
@@ -459,4 +465,62 @@ export interface DirectoryPodcastDto {
   genre: string;
   /** Episodes, when the directory says. */
   episodes: number;
+}
+
+// --- audiobooks (GET /api/audiobooks and friends; desktop only) ------------------------------
+
+/** A chapter: where it starts. It ends where the next one in the same part starts, else with its part. */
+export interface AudiobookChapterDto {
+  title: string;
+  /** Which file of the book: an index into AudiobookDto.parts. */
+  part: number;
+  /** Seconds from the start of that file. */
+  start: number;
+}
+
+/** A book: one audio file, or a folder of them (its parts, in natural order of their names). */
+export interface AudiobookDto {
+  id: string;
+  title: string;
+  author: string;
+  narrator: string;
+  year: number | null;
+  /** Each part's length in seconds, in playing order (null = not known until it's played). */
+  parts: (number | null)[];
+  /** Seconds in all; null when a part's length isn't known. */
+  duration: number | null;
+  /** From the files (M4B chapters, MP3 CHAP frames), else one per part. */
+  chapters: AudiobookChapterDto[];
+  /** "" = no picture; else a token for GET /api/audiobooks/cover?id=…&v=<token> (it changes when the picture's file does). */
+  cover: string;
+  /** Which library folder it's in: an index into AudiobookLibraryDto.folders. */
+  root: number;
+  /** The file or folder, inside that library folder ("/"-separated). */
+  path: string;
+  /** ms: when its newest file last changed (for "recently added"). */
+  added: number;
+}
+
+/** Where you got to in a book (kept on this computer). */
+export interface AudiobookStateDto {
+  /** Which part (file). */
+  part: number;
+  /** Seconds into that part. */
+  pos: number;
+  finished: boolean;
+  /** ms, when this last changed. */
+  at: number;
+}
+
+export interface AudiobookLibraryDto {
+  /** Changes whenever anything here does; audiobooks-changed carries it too. */
+  version: number;
+  /** The folders books are looked for in, in the order they were added. */
+  folders: string[];
+  /** Folders in that list that aren't there now (moved, renamed, a drive unplugged). */
+  missing: string[];
+  scanning: boolean;
+  books: AudiobookDto[];
+  /** By book id: only books that were started or finished. */
+  state: Record<string, AudiobookStateDto>;
 }
