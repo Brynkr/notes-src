@@ -306,6 +306,21 @@ try {
     await page.keyboard.press("Escape");
   });
 
+  await step("wiki links are styled on the lines in view, not inside `code` or a fence", async () => {
+    fs.writeFileSync(path.join(notesDir, "Home", "20261201-000000-link-styles.md"), "# Link styles\n\n[[Garden plans]] and `[[In code]]`\n\n```\n[[In fence]]\n```\n\n~~~\n[[In tildes]]\n~~~\n[[No such note]]\n" + "\nfiller\n".repeat(400) + "[[Far below]]\n");
+    await waitFor(() => page.$('.note-item[data-path="Home/20261201-000000-link-styles.md"]'), "listed");
+    await page.click('.note-item[data-path="Home/20261201-000000-link-styles.md"]');
+    await waitFor(async () => (await activeTitle()) === "Link styles", "opened");
+    const styled = () => page.$$eval(".pane.active .cm-wikilink", (els) => els.map((e) => `${e.dataset.target}${e.classList.contains("cm-wikilink-missing") ? " (missing)" : ""}`));
+    await waitFor(async () => (await styled()).length === 2, "two links styled");
+    assert.deepEqual(await styled(), ["Garden plans", "No such note (missing)"]);
+    // The link 800 lines down is styled once it scrolls into view.
+    await page.click(".pane.active .cm-content");
+    await combo(["Control"], "End");
+    await waitFor(async () => (await styled()).includes("Far below (missing)"), "styled after scrolling to it");
+    await combo(["Control"], "Home");
+  });
+
   await step("Tab: four spaces at the cursor, a bullet line indents whole; Settings (top bar) changes both", async () => {
     await combo(["Control"], "KeyP");
     await page.type(".switcher-input", "Indent drill");
@@ -657,6 +672,62 @@ try {
     assert.match(stored, /"editor.duplicate":\["Alt-j"\]/);
     await page.evaluate(() => localStorage.removeItem("notes-app:keys:v1"));
     await shot("27-keys");
+  });
+
+  await step("split-view divider drags; calculator shows bases and inserts; Ctrl+F panel follows the theme", async () => {
+    await page.click('.layouts [aria-label="Two side by side"]');
+    await waitFor(async () => (await page.$$(".pane")).length === 2, "two panes");
+    const div = await waitFor(async () => {
+      const b = await page.$eval(".pane-split-col", (e) => (e.offsetParent ? e.getBoundingClientRect().toJSON() : null));
+      return b && b.width > 0 ? b : null;
+    }, "column divider placed");
+    const leftBefore = await page.$eval('.pane[style*="grid-area: a"]', (e) => e.getBoundingClientRect().width);
+    await page.mouse.move(div.x + div.width / 2, div.y + 40);
+    await page.mouse.down();
+    await page.mouse.move(div.x - 120, div.y + 40, { steps: 6 });
+    await page.mouse.up();
+    const leftAfter = await page.$eval('.pane[style*="grid-area: a"]', (e) => e.getBoundingClientRect().width);
+    assert.ok(leftAfter < leftBefore - 80, `left pane narrower (${leftBefore} → ${leftAfter})`);
+    await waitFor(async () => /"split":\{"col":0\.[0-4]/.test(await page.evaluate(() => localStorage.getItem("notes-app:workspace:v1") ?? "")), "divider position saved");
+    await shot("28-split-resized");
+    await page.click(".pane-split-col", { count: 2 });
+    await waitFor(async () => Math.abs((await page.$eval('.pane[style*="grid-area: a"]', (e) => e.getBoundingClientRect().width)) - leftBefore) < 3, "double-click evens the panes");
+    await page.click('.layouts [aria-label="One pane"]');
+
+    // Calculator: hex in, every base out; Enter puts the decimal answer at the cursor.
+    await page.click(".pane.active .cm-content");
+    await combo(["Control"], "End");
+    await page.keyboard.press("Enter");
+    const before = await activeText();
+    await page.click(".pane.active .pane-calc");
+    await page.waitForSelector(".calc-pop:not([hidden]) .calc-input");
+    await page.type(".calc-input", "0x10 + 1");
+    await waitFor(async () => (await page.$eval(".calc-rows", (e) => e.innerText)).includes("0x11"), "hex row");
+    const rows = await page.$eval(".calc-rows", (e) => e.innerText);
+    assert.match(rows, /17/);
+    assert.match(rows, /0b1\s?0001/);
+    await shot("29-calculator");
+    await page.keyboard.press("Enter");
+    await waitFor(async () => (await activeText()).length > before.length && (await activeText()).includes("17"), "answer inserted");
+    assert.ok(await page.$(".calc-pop[hidden]") || !(await page.$(".calc-pop")), "calculator closed");
+    await combo(["Control"], "KeyZ");
+
+    // Ctrl+F: the search panel uses the theme's colours, not CodeMirror's light defaults.
+    await combo(["Control"], "KeyF");
+    await page.waitForSelector(".pane.active .cm-search");
+    const colours = await page.$eval(".pane.active .cm-search", (e) => {
+      const field = e.querySelector(".cm-textfield");
+      const probe = document.createElement("span");
+      probe.style.cssText = "background: var(--bg); color: var(--ink)";
+      e.append(probe);
+      const want = { bg: getComputedStyle(probe).backgroundColor, ink: getComputedStyle(probe).color };
+      probe.remove();
+      return { field: getComputedStyle(field).backgroundColor, ink: getComputedStyle(field).color, want };
+    });
+    assert.equal(colours.field, colours.want.bg, "search field uses the theme's background");
+    assert.equal(colours.ink, colours.want.ink, "and its text colour");
+    await shot("30-find-panel");
+    await page.keyboard.press("Escape");
   });
 
   // The setup refusal above is an expected 400. While Settings restarts the

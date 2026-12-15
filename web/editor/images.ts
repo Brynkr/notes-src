@@ -50,7 +50,8 @@ export async function insertImages(view: EditorView, files: Blob[], pos?: number
     }
   }
   if (!parts.length || !view.dom.isConnected) return;
-  const at = pos ?? view.state.selection.main.head;
+  // The drop's place was read before the upload: text may have been deleted since.
+  const at = Math.min(pos ?? view.state.selection.main.head, view.state.doc.length);
   const line = view.state.doc.lineAt(at);
   // Each image on a line of its own.
   const before = at === line.from ? "" : "\n";

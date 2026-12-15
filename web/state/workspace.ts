@@ -29,6 +29,18 @@ export interface WorkspaceState {
   activePaneId: string;
   sidebarWidth: number;
   sidebarCollapsed: boolean;
+  /**
+   * Where the split-view dividers sit, as a fraction of the main area: `col`
+   * between the left and right columns, `row` between the top and bottom rows
+   * (in layout 3, the right column's two panes). 0.5 is the middle.
+   */
+  split: { col: number; row: number };
+}
+
+/** The dividers can't squeeze a pane below this share of the area. */
+export const SPLIT_MIN = 0.12;
+export function clampSplit(f: number): number {
+  return Number.isFinite(f) ? Math.min(1 - SPLIT_MIN, Math.max(SPLIT_MIN, f)) : 0.5;
 }
 
 export const PRESET_SIZE: Record<LayoutPreset, number> = { "1": 1, "2v": 2, "2h": 2, "3": 3, "2x2": 4 };
@@ -44,7 +56,7 @@ export function newPane(notePath: string | null = null): PaneState {
 
 export function defaultState(): WorkspaceState {
   const p = newPane();
-  return { layout: "1", panes: [p], activePaneId: p.id, sidebarWidth: 280, sidebarCollapsed: false };
+  return { layout: "1", panes: [p], activePaneId: p.id, sidebarWidth: 280, sidebarCollapsed: false, split: { col: 0.5, row: 0.5 } };
 }
 
 /** Preset for a pane count, preferring the current orientation for two panes. */
@@ -92,6 +104,7 @@ export function validate(raw: unknown): WorkspaceState {
     activePaneId,
     sidebarWidth: Math.min(600, Math.max(180, Number(s.sidebarWidth) || d.sidebarWidth)),
     sidebarCollapsed: Boolean(s.sidebarCollapsed),
+    split: { col: clampSplit(Number(s.split?.col ?? 0.5)), row: clampSplit(Number(s.split?.row ?? 0.5)) },
   };
 }
 
@@ -312,6 +325,15 @@ export class Workspace {
     if (!p) return;
     p.cursor = cursor;
     p.scrollTop = scrollTop;
+    this.commit(false);
+  }
+
+  /** Move a split-view divider (fractions; see `split`). Not structural: the grid restyles itself. */
+  setSplit(patch: Partial<WorkspaceState["split"]>): void {
+    const split = { ...this.state.split };
+    if (patch.col !== undefined) split.col = clampSplit(patch.col);
+    if (patch.row !== undefined) split.row = clampSplit(patch.row);
+    this.state = { ...this.state, split };
     this.commit(false);
   }
 

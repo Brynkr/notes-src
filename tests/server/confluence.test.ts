@@ -1,0 +1,146 @@
+import assert from "node:assert/strict";
+import path from "node:path";
+import { after, before, test } from "node:test";
+import { Queue } from "../../server/git.ts";
+import { NoteStore } from "../../server/notes.ts";
+import { ConfluenceClient, ConfluenceSync, normalizeSiteUrl, pageRef } from "../../server/confluence.ts";
+import { confluenceLinkOf } from "../../shared/confluence.ts";
+import type { ConfluenceStatusDto } from "../../shared/types.ts";
+import { tempDir } from "../helpers.ts";
+// @ts-expect-error: plain JS helper shared with the UI tests
+import { EMAIL, TOKEN, startFakeConfluence } from "../fakeconfluence.mjs";
+
+type Fake = { url: string; pages: Map<string, { id: string; title: string; version: number; storage: string }>; stats: { gets: number; puts: number; badAuth: number }; close(): Promise<void> };
+let fake: Fake;
+before(async () => {
+  fake = (await startFakeConfluence()) as Fake;
+});
+after(() => fake.close());
+
+async function world(token: string | null = TOKEN) {
+  const dir = await tempDir("notes-confluence-");
+  const store = new NoteStore({ root: dir, worktreeLock: new Queue(), machineName: "t" });
+  const events: ConfluenceStatusDto[] = [];
+  const written: string[] = [];
+  const client = new ConfluenceClient({ creds: async () => ({ url: fake.url, email: EMAIL, token }) });
+  const sync = new ConfluenceSync({ client, store: () => store, stateFile: path.join(dir, ".state", "confluence.json"), written: (p) => void written.push(p), changed: (s) => void events.push(s) });
+  return { dir, store, sync, client, events, written };
+}
+
+test("confluence: site addresses and page addresses", () => {
+  assert.equal(normalizeSiteUrl("acme.atlassian.net"), "https://acme.atlassian.net/wiki");
+  assert.equal(normalizeSiteUrl("https://acme.atlassian.net/wiki/spaces/ENG/pages/123/Plan"), "https://acme.atlassian.net/wiki");
+  assert.equal(normalizeSiteUrl("https://wiki.acme.com/confluence/display/ENG/Plan"), "https://wiki.acme.com/confluence");
+  assert.throws(() => normalizeSiteUrl("ftp://x"));
+  assert.deepEqual(pageRef("https://acme.atlassian.net/wiki/spaces/ENG/pages/123456/Release+plan"), { id: "123456" });
+  assert.deepEqual(pageRef("https://wiki.acme.com/pages/viewpage.action?pageId=77"), { id: "77" });
+  assert.deepEqual(pageRef("https://wiki.acme.com/display/ENG/Release+plan"), { space: "ENG", title: "Release plan" });
+  assert.equal(pageRef("https://wiki.acme.com/x/AbCd"), null);
+});
+
+test("confluence: linking from the page, then edits flow both ways", async () => {
+  const w = await world();
+  const note = await w.store.create("Scratch", null);
+  const st = await w.sync.link(note.path, `${fake.url}/display/ENG/Release+plan`, "page");
+  assert.equal(st.state, "synced");
+  let text = (await w.store.read(note.path)).text;
+  assert.equal(confluenceLinkOf(text), `${fake.url}/pages/viewpage.action?pageId=101`);
+  assert.match(text, /^---\nconfluence: .*\n---\n# Release plan\n\n## Goals\n\n- Ship \*\*1\.0\*\*\n\nSee <ac:link><ri:user ri:account-id="u1" \/><\/ac:link>\.\n$/);
+
+  // Nothing changed: nothing written.
+  const puts = fake.stats.puts;
+  assert.equal((await w.sync.sync(note.path)).state, "synced");
+  assert.equal(fake.stats.puts, puts);
+
+  // An edit in the note goes to the page (keeping the mention).
+  const edited = text.replace("Ship **1.0**", "Ship **1.1**");
+  const saved = await w.store.write(note.path, edited, (await w.store.read(note.path)).hash);
+  assert.equal((await w.sync.sync(note.path)).message, "Saved to Confluence.");
+  const page = fake.pages.get("101")!;
+  assert.equal(page.version, 4);
+  assert.ok(page.storage.includes("<strong>1.1</strong>"));
+  assert.ok(page.storage.includes('<ri:user ri:account-id="u1" />'));
+  assert.ok(saved.hash);
+
+  // An edit in Confluence comes back into the note.
+  page.storage = page.storage.replace("1.1", "2.0");
+  page.version++;
+  assert.equal((await w.sync.sync(note.path)).message, "Updated from Confluence.");
+  text = (await w.store.read(note.path)).text;
+  assert.match(text, /Ship \*\*2\.0\*\*/);
+  assert.ok(w.written.includes(note.path));
+
+  // Both changed: nothing is written until a side is picked.
+  page.storage = page.storage.replace("Goals", "Aims");
+  page.version++;
+  await w.store.write(note.path, text.replace("2.0", "3.0"), (await w.store.read(note.path)).hash);
+  const c = await w.sync.sync(note.path);
+  assert.equal(c.state, "conflict");
+  assert.match((await w.store.read(note.path)).text, /3\.0/);
+  assert.ok(page.storage.includes("Aims"));
+  assert.equal((await w.sync.sync(note.path, "note")).state, "synced");
+  assert.ok(page.storage.includes("3.0") && page.storage.includes("Goals"));
+
+  // A title change in the note renames the page.
+  text = (await w.store.read(note.path)).text;
+  await w.store.write(note.path, text.replace("# Release plan", "# Release plan 2"), (await w.store.read(note.path)).hash);
+  await w.sync.sync(note.path);
+  assert.equal(page.title, "Release plan 2");
+  page.title = "Release plan";
+  page.version++;
+
+  // Unlinking takes the front matter line away and forgets the page.
+  await w.sync.unlink(note.path);
+  assert.equal(confluenceLinkOf((await w.store.read(note.path)).text), null);
+  assert.equal(w.sync.status(note.path), null);
+});
+
+test("confluence: linking from the note replaces the page; the state survives a restart", async () => {
+  const w = await world();
+  const note = await w.store.create("Fresh doc", null, "# Fresh doc\n\n- [ ] first task\n\n| a | b |\n| --- | --- |\n| 1 | 2 |\n");
+  await w.sync.link(note.path, `${fake.url}/pages/viewpage.action?pageId=102`, "note");
+  const page = fake.pages.get("102")!;
+  assert.equal(page.title, "Fresh doc");
+  assert.ok(page.storage.includes("<ac:task-status>incomplete</ac:task-status>"));
+  assert.ok(page.storage.includes("<th><p>a</p></th>"));
+  // A second ConfluenceSync (the server restarted) knows the note and page are in step.
+  const again = new ConfluenceSync({ client: w.client, store: () => w.store, stateFile: path.join(w.dir, ".state", "confluence.json"), written: () => undefined, changed: () => undefined });
+  const puts = fake.stats.puts;
+  const st = await again.sync(note.path);
+  assert.equal(st.state, "synced");
+  assert.equal(fake.stats.puts, puts);
+});
+
+test("confluence: the token only goes to its own site; errors are explained", async () => {
+  const w = await world();
+  const note = await w.store.create("Other", null);
+  await assert.rejects(w.sync.link(note.path, "https://evil.example.com/pages/viewpage.action?pageId=101", "page"), /is on evil\.example\.com/);
+  await assert.rejects(w.sync.link(note.path, `${fake.url}/pages/viewpage.action?pageId=999`, "page"), /no page 999/);
+  const bad = await world("wrong");
+  const n2 = await bad.store.create("Bad", null);
+  await assert.rejects(bad.sync.link(n2.path, `${fake.url}/pages/viewpage.action?pageId=101`, "page"), /refused the email or API token/);
+  const none = await world(null);
+  const n3 = await none.store.create("None", null);
+  await assert.rejects(none.sync.link(n3.path, `${fake.url}/pages/viewpage.action?pageId=101`, "page"), /Set up your Confluence account/);
+  assert.equal(await w.client.whoAmI(), "Test Person");
+});
+
+test("confluence: a save of a linked note is sent after a pause; its own writes aren't", async () => {
+  const w = await world();
+  const note = await w.store.create("Saver", null);
+  const page = fake.pages.get("101")!;
+  await w.sync.link(note.path, `${fake.url}/pages/viewpage.action?pageId=101`, "page");
+  const unlinked = await w.store.create("Plain", null);
+  w.sync.noteSaved(unlinked.path, "# Plain\n", "h"); // not linked: nothing scheduled
+  const text = (await w.store.read(note.path)).text;
+  w.sync.noteSaved(note.path, text, (await w.store.read(note.path)).hash); // its own write: ignored
+  assert.equal((w.sync as unknown as { timers: Map<string, unknown> }).timers.size, 0);
+  const r = await w.store.write(note.path, text + "\nMore.\n", (await w.store.read(note.path)).hash);
+  w.sync.noteSaved(note.path, text + "\nMore.\n", r.hash);
+  assert.equal((w.sync as unknown as { timers: Map<string, unknown> }).timers.size, 1);
+  const before = page.version;
+  await new Promise((res) => setTimeout(res, 3300));
+  await w.sync.sync(note.path); // waits behind the scheduled one
+  assert.equal(page.version, before + 1);
+  assert.ok(page.storage.includes("<p>More.</p>"));
+});
