@@ -1851,6 +1851,8 @@ function registerOffline(): void {
 }
 
 let warming = false;
+/** The service worker was in charge when this page started, so what start-up fetched is in its cache. */
+let bootWentThroughWorker = "serviceWorker" in navigator && !!navigator.serviceWorker.controller;
 /** Re-warm once things go quiet: every save changes the list, and typing shouldn't trigger a fetch each time. */
 let warmTimer: ReturnType<typeof setTimeout> | null = null;
 function warmSoon(): void {
@@ -1871,9 +1873,14 @@ async function warmOfflineCache(): Promise<void> {
     } catch {
       /* start over */
     }
-    // App info and the list too, so the app can start with no server at all.
-    if (!(await api.info().then(() => true, () => false))) return;
-    await api.list().catch(() => undefined);
+    // App info and the list too, so the app can start with no server at all. Not on the first pass
+    // of a page the worker served from the start: start-up has just fetched both through it (the
+    // list is about 400 KB for 2,000 notes), so they are in its cache already.
+    if (bootWentThroughWorker) bootWentThroughWorker = false;
+    else {
+      if (!(await api.info().then(() => true, () => false))) return;
+      await api.list().catch(() => undefined);
+    }
     const next: Record<string, string> = {};
     const keep = () => {
       try {
