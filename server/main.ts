@@ -32,6 +32,7 @@ import { OutsideFolders } from "./folders.ts";
 import { Terminals } from "./terminal.ts";
 import { MusicLibrary } from "./music.ts";
 import { Podcasts } from "./podcasts.ts";
+import { Audiobooks } from "./audiobooks.ts";
 import { GlobalKeys } from "./hotkeys.ts";
 import { SystemVolume } from "./sysvolume.ts";
 import { JAMA_SECRET_KEY, JamaClient } from "./jama.ts";
@@ -197,6 +198,7 @@ async function serve(cli: Cli, initialFileCfg: Partial<Config>): Promise<void> {
       terminal: !exposed(),
       music: !exposed(),
       podcasts: !exposed(),
+      audiobooks: !exposed(),
       globalKeys: !exposed() && globalKeys.available,
       systemVolume: !exposed() && systemVolume.available,
       jamaUrl: cfg.jamaUrl ?? "",
@@ -412,6 +414,13 @@ async function serve(cli: Cli, initialFileCfg: Partial<Config>): Promise<void> {
     onDownload: (id, got, size) => app.broadcast({ type: "podcast-download", id, got, size }),
     onProgress: (id, state) => app.broadcast({ type: "podcast-progress", id, state }),
   });
+  // The audiobook player (desktop only too): its folders, positions and cache in the data folder.
+  // Nothing is read or scanned until a page with the add-on switched on asks for the library.
+  const audiobooks = new Audiobooks({
+    dir: path.join(dataDir(), "audiobooks"),
+    onChange: (version) => app.broadcast({ type: "audiobooks-changed", version }),
+    onProgress: (id, state) => app.broadcast({ type: "audiobook-progress", id, state }),
+  });
   // Its keys system-wide (Windows): the helper is built beside the window exe, like the terminal's.
   // NOTES_HOTKEYS_HELPER (tests): "off", or a .mjs stand-in run with this Node, so a test
   // run never takes F8 and friends from the rest of the PC.
@@ -440,6 +449,7 @@ async function serve(cli: Cli, initialFileCfg: Partial<Config>): Promise<void> {
     terminals: () => (exposed() ? null : terminals),
     music: () => (exposed() ? null : music),
     podcasts: () => (exposed() ? null : podcasts),
+    audiobooks: () => (exposed() ? null : audiobooks),
     globalKeys: () => (exposed() ? null : globalKeys),
     systemVolume: () => (exposed() ? null : systemVolume),
     jama: () => jama,
@@ -513,6 +523,7 @@ async function serve(cli: Cli, initialFileCfg: Partial<Config>): Promise<void> {
     globalKeys.stop();
     systemVolume.stop();
     await podcasts.stop().catch(() => undefined);
+    await audiobooks.stop().catch(() => undefined);
     await switching;
     await runtime?.stop(10_000);
     fs.rmSync(tokenFile, { force: true });

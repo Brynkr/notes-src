@@ -50,10 +50,11 @@ import { SettingsError } from "./settings.ts";
 import { terminalCwd, type Terminals } from "./terminal.ts";
 import { audioType, type MusicLibrary } from "./music.ts";
 import { PodcastError, type Podcasts } from "./podcasts.ts";
+import { AudiobookError, type Audiobooks } from "./audiobooks.ts";
 import { MUSIC_KEY_COMMANDS, type GlobalKeys } from "./hotkeys.ts";
 import type { SystemVolume } from "./sysvolume.ts";
 import { JamaError, type JamaClient } from "./jama.ts";
-import { validateJamaUrl } from "./settings.ts";
+import { validateJamaUrl, validateMusicFolders } from "./settings.ts";
 import { acceptWebSocket } from "./ws.ts";
 
 /** The page's Content-Security-Policy. Podcasts stream from their own servers (media-src https:/http:). */
@@ -97,6 +98,8 @@ export interface AppContext {
   music?(): MusicLibrary | null;
   /** The podcast player, or null when other machines can reach this server. */
   podcasts?(): Podcasts | null;
+  /** The audiobook player, or null when other machines can reach this server. */
+  audiobooks?(): Audiobooks | null;
   /** System-wide music keys (Windows desktop only); null elsewhere. */
   globalKeys?(): GlobalKeys | null;
   /** Watching the computer's volume (desktop only); null when other machines can reach this server. */
@@ -294,6 +297,14 @@ export function createApp(ctx: AppContext) {
     const p = ctx.podcasts?.();
     if (!p) throw new HttpError(403, "The podcast player is only available in Notes on your own computer, not over the network.");
     return p;
+  }
+
+  /** The audiobook library, with what it saved read in (its first use starts the first scan). */
+  async function audiobooks(): Promise<Audiobooks> {
+    const a = ctx.audiobooks?.();
+    if (!a) throw new HttpError(403, "The audiobook player is only available in Notes on your own computer, not over the network.");
+    await a.ready();
+    return a;
   }
 
   /** Send a file, honouring a Range request (audio seeking needs it). */
@@ -702,6 +713,59 @@ export function createApp(ctx: AppContext) {
         const xml = podcasts().exportOpml();
         res.writeHead(200, { "Content-Type": "text/x-opml; charset=utf-8", "Content-Disposition": 'attachment; filename="podcasts.opml"', "Cache-Control": "no-store" });
         res.end(xml);
+        return;
+      }
+      // --- audiobooks (desktop only) ---
+      case "GET /api/audiobooks": {
+        const { version, body } = (await audiobooks()).listJson();
+        const etag = `"audiobooks-${version}"`;
+        if (req.headers["if-none-match"] === etag) {
+          res.writeHead(304, { ETag: etag, "Cache-Control": "no-cache" });
+          res.end();
+          return;
+        }
+        res.writeHead(200, { "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-cache", ETag: etag });
+        res.end(body);
+        return;
+      }
+      case "PUT /api/audiobooks/folders": {
+        const a = await audiobooks();
+        const body = await readJson<{ folders?: unknown }>(req);
+        await a.setFolders(validateMusicFolders(body.folders, a.folderPaths, "Audiobook"));
+        return send(res, 200, a.list());
+      }
+      case "POST /api/audiobooks/rescan": {
+        const a = await audiobooks();
+        void a.rescan();
+        return send(res, 200, a.list());
+      }
+      case "PUT /api/audiobooks/progress": {
+        const a = await audiobooks();
+        const body = await readJson<{ id?: unknown; part?: unknown; pos?: unknown; finished?: unknown }>(req);
+        if (typeof body.id !== "string" || !body.id) throw new HttpError(400, "id is required");
+        return send(
+          res,
+          200,
+          a.setProgress(body.id, {
+            part: typeof body.part === "number" ? body.part : undefined,
+            pos: typeof body.pos === "number" ? body.pos : undefined,
+            finished: typeof body.finished === "boolean" ? body.finished : undefined,
+          }),
+        );
+      }
+      case "GET /api/audiobooks/file":
+      case "HEAD /api/audiobooks/file": {
+        const file = (await audiobooks()).file(url.searchParams.get("id") ?? "", Number(url.searchParams.get("part") ?? "0"));
+        const type = file && audioType(file);
+        if (!file || !type) throw new HttpError(404, "No such book. Rescan the audiobook folders.");
+        return await sendFile(req, res, file, type, "That file is gone. Rescan the audiobook folders.");
+      }
+      case "GET /api/audiobooks/cover": {
+        const cover = await (await audiobooks()).cover(url.searchParams.get("id") ?? "");
+        if (!cover) throw new HttpError(404, "No picture for that book.");
+        // The address carries a token that changes with the picture (AudiobookDto.cover), so pages can keep it.
+        res.writeHead(200, { "Content-Type": cover.mime, "Cache-Control": url.searchParams.has("v") ? "private, max-age=31536000, immutable" : "private, max-age=3600", "X-Content-Type-Options": "nosniff" });
+        res.end(cover.data);
         return;
       }
       case "GET /api/jama/item": {
@@ -1305,7 +1369,7 @@ export function createApp(ctx: AppContext) {
         res.end();
         return;
       }
-      if (err instanceof HttpError || err instanceof PodcastError) return send(res, err.status, { error: err.message });
+      if (err instanceof HttpError || err instanceof PodcastError || err instanceof AudiobookError) return send(res, err.status, { error: err.message });
       if (err instanceof BadPath || err instanceof SettingsError || err instanceof FolderError || err instanceof ProjectGitError) return send(res, 400, { error: err.message });
       if (err instanceof NotFound) return send(res, 404, { error: err.message });
       if (err instanceof Changed || err instanceof Exists) return send(res, 409, { error: err.message });

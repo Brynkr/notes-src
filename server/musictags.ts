@@ -26,14 +26,14 @@ export interface Cover {
 }
 
 /** Random access to a file. */
-interface Source {
+export interface Source {
   size: number;
   read(pos: number, len: number): Promise<Buffer>;
 }
 
 const MAX_TAG = 32 * 1024 * 1024;
 
-async function withFile<T>(file: string, fn: (src: Source) => Promise<T>): Promise<T> {
+export async function withFile<T>(file: string, fn: (src: Source) => Promise<T>): Promise<T> {
   const fh = await fs.open(file, "r");
   try {
     const { size } = await fh.stat();
@@ -124,7 +124,7 @@ function merge(a: Parsed, b: Parsed | null): Parsed {
   return { tags: { ...b.tags, ...a.tags }, cover: a.cover ?? b.cover };
 }
 
-function clean(s: string): string | undefined {
+export function clean(s: string): string | undefined {
   // eslint-disable-next-line no-control-regex
   const t = s.replace(/\u0000+$/g, "").split("\u0000")[0].trim();
   return t || undefined;
@@ -159,9 +159,9 @@ function genreName(g: string | undefined): string | undefined {
   return t || undefined;
 }
 
-const syncsafe = (b: Buffer, o: number) => ((b[o] & 0x7f) << 21) | ((b[o + 1] & 0x7f) << 14) | ((b[o + 2] & 0x7f) << 7) | (b[o + 3] & 0x7f);
+export const syncsafe = (b: Buffer, o: number) => ((b[o] & 0x7f) << 21) | ((b[o + 1] & 0x7f) << 14) | ((b[o + 2] & 0x7f) << 7) | (b[o + 3] & 0x7f);
 
-function decodeText(enc: number, b: Buffer): string {
+export function decodeText(enc: number, b: Buffer): string {
   if (enc === 0) return b.toString("latin1");
   if (enc === 3) return b.toString("utf8");
   if (enc === 1) {
@@ -476,13 +476,13 @@ async function parseOgg(src: Source, wantCover: boolean): Promise<Parsed> {
 
 // --- MP4 -------------------------------------------------------------------------------------
 
-interface Atom {
+export interface Atom {
   type: string;
   start: number; // of the body
   end: number;
 }
 
-function atoms(b: Buffer, from: number, to: number): Atom[] {
+export function atoms(b: Buffer, from: number, to: number): Atom[] {
   const out: Atom[] = [];
   let pos = from;
   while (pos + 8 <= to) {
@@ -501,10 +501,8 @@ function atoms(b: Buffer, from: number, to: number): Atom[] {
   return out;
 }
 
-async function parseMp4(src: Source, wantCover: boolean): Promise<Parsed> {
-  const tags: TrackTags = {};
-  let cover: Cover | undefined;
-  // Find moov among the top-level atoms (it may come after the audio).
+/** An MP4 file's moov atom (its body), found among the top-level atoms: it may come after the audio. */
+export async function readMoov(src: Source): Promise<Buffer | null> {
   let pos = 0;
   let moov: Buffer | null = null;
   while (pos + 8 <= src.size) {
@@ -526,6 +524,13 @@ async function parseMp4(src: Source, wantCover: boolean): Promise<Parsed> {
     }
     pos += size;
   }
+  return moov;
+}
+
+async function parseMp4(src: Source, wantCover: boolean): Promise<Parsed> {
+  const tags: TrackTags = {};
+  let cover: Cover | undefined;
+  const moov = await readMoov(src);
   if (!moov) return { tags };
   const top = atoms(moov, 0, moov.length);
   const mvhd = top.find((a) => a.type === "mvhd");

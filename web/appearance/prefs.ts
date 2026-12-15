@@ -187,6 +187,16 @@ export interface Appearance {
   podcastContinuous: boolean;
   /** The directory's country for charts and search ("" = from the browser's language). */
   podcastCountry: string;
+  /** The audiobook player add-on (desktop only): off = none of its code is loaded. */
+  audiobooks: boolean;
+  /** Where its playing bar sits. */
+  audiobookBar: (typeof MUSIC_BARS)[number];
+  /** Its library as covers or a list. */
+  audiobookLayout: "grid" | "list";
+  /** Seconds the skip-back button goes back. */
+  audiobookBack: number;
+  /** Seconds the skip-forward button goes on. */
+  audiobookForward: number;
 }
 
 /** "Plain look" in Appearance: everything that makes the app look generated, turned down at once. */
@@ -303,6 +313,11 @@ export const DEFAULTS: Appearance = {
   podcastForward: 30,
   podcastContinuous: true,
   podcastCountry: "",
+  audiobooks: false,
+  audiobookBar: "sidebar",
+  audiobookLayout: "grid",
+  audiobookBack: 15,
+  audiobookForward: 30,
 };
 
 export const ZOOM_MIN = 0.7;
@@ -412,6 +427,11 @@ export function validate(raw: unknown): Appearance {
     podcastForward: (PODCAST_FORWARD as readonly unknown[]).includes(r.podcastForward) ? (r.podcastForward as number) : d.podcastForward,
     podcastContinuous: typeof r.podcastContinuous === "boolean" ? r.podcastContinuous : d.podcastContinuous,
     podcastCountry: typeof r.podcastCountry === "string" && /^([a-z]{2})?$/.test(r.podcastCountry) ? r.podcastCountry : d.podcastCountry,
+    audiobooks: typeof r.audiobooks === "boolean" ? r.audiobooks : d.audiobooks,
+    audiobookBar: oneOf(r.audiobookBar, MUSIC_BARS, d.audiobookBar),
+    audiobookLayout: oneOf(r.audiobookLayout, ["grid", "list"] as const, d.audiobookLayout),
+    audiobookBack: (PODCAST_BACK as readonly unknown[]).includes(r.audiobookBack) ? (r.audiobookBack as number) : d.audiobookBack,
+    audiobookForward: (PODCAST_FORWARD as readonly unknown[]).includes(r.audiobookForward) ? (r.audiobookForward as number) : d.audiobookForward,
   };
 }
 

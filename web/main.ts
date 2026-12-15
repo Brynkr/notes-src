@@ -34,7 +34,7 @@ import { QuickSwitcher } from "./ui/switcher.ts";
 import { APP_ICONS, AppearanceStore, iconFile, obsidianOn, TAB_SIZES, type Appearance } from "./appearance/prefs.ts";
 import { setWindowIcon } from "./native.ts";
 import { explainGitProblem } from "../shared/gitproblems.ts";
-import { setMusicAvailable, setPodcastsAvailable, TopBar } from "./ui/appearance.ts";
+import { setAudiobooksAvailable, setMusicAvailable, setPodcastsAvailable, TopBar } from "./ui/appearance.ts";
 import { setSmoothScrolling } from "./ui/scrolling.ts";
 
 // Apply the saved look before anything renders (setup screen included).
@@ -201,6 +201,7 @@ function goNav(step: 1 | -1): boolean {
   if (!(step < 0 ? nav.back() : nav.forward())) return true; // nothing there: still don't let the window go back a page
   musicAddon?.view.close();
   podcastAddon?.view.close();
+  bookAddon?.view.close();
   requestAnimationFrame(() => grid.focusActive());
   return true;
 }
@@ -216,6 +217,7 @@ function openNote(path: string, toSide: boolean): void {
   // The music library and podcasts cover the panes: a note picked in the sidebar (or anywhere) shows instead.
   musicAddon?.view.close();
   podcastAddon?.view.close();
+  bookAddon?.view.close();
   if (toSide) workspace.openToSide(path);
   else workspace.open(path);
   if (isNarrow()) setSidebarOpen(false);
@@ -854,7 +856,10 @@ function loadMusic(): Promise<import("./ui/music.ts").MusicAddon> {
     });
     new MutationObserver(() => {
       musicBtn.setAttribute("aria-pressed", String(!addon.view.el.hidden));
-      if (!addon.view.el.hidden) podcastAddon?.view.close(); // one over the panes at a time
+      if (!addon.view.el.hidden) {
+        podcastAddon?.view.close(); // one over the panes at a time
+        bookAddon?.view.close();
+      }
     }).observe(addon.view.el, { attributes: true, attributeFilter: ["hidden"] });
     musicAddon = addon;
     pauseWhenTurnedDown(addon.player.audio, () => appearance.value.pauseAtZeroVolume, () => addon.player.audio.pause());
@@ -863,6 +868,7 @@ function loadMusic(): Promise<import("./ui/music.ts").MusicAddon> {
       if (addon.player.playing) {
         lastAudio = "music";
         podcastAddon?.player.pause(); // one thing playing at a time
+        bookAddon?.player.pause();
       }
       syncGlobalKeys();
       syncVolumeWatch();
@@ -914,7 +920,7 @@ let podcastsAvailable = false;
 let podcastAddon: import("./ui/podcasts.ts").PodcastAddon | null = null;
 let podcastLoading: Promise<import("./ui/podcasts.ts").PodcastAddon> | null = null;
 /** Which played last: F8 and the other music keys work that one. */
-let lastAudio: "music" | "podcast" = "music";
+let lastAudio: "music" | "podcast" | "book" = "music";
 function podcastsOn(): boolean {
   return podcastsAvailable && appearance.value.podcasts;
 }
@@ -926,7 +932,7 @@ function loadPodcasts(): Promise<import("./ui/podcasts.ts").PodcastAddon> {
       prefs: appearance.value,
       setPrefs: (p) => appearance.set(p),
       onViewClosed: () => grid.focusActive(),
-      onViewOpened: () => musicAddon?.view.close(),
+      onViewOpened: () => (musicAddon?.view.close(), bookAddon?.view.close()),
     });
     new MutationObserver(() => podcastBtn.setAttribute("aria-pressed", String(!addon.view.el.hidden))).observe(addon.view.el, { attributes: true, attributeFilter: ["hidden"] });
     podcastAddon = addon;
@@ -936,6 +942,7 @@ function loadPodcasts(): Promise<import("./ui/podcasts.ts").PodcastAddon> {
       if (addon.player.playing) {
         lastAudio = "podcast";
         musicAddon?.player.audio.pause();
+        bookAddon?.player.pause();
       }
       syncGlobalKeys();
       syncVolumeWatch();
@@ -966,6 +973,71 @@ function applyPodcasts(): void {
   }
 }
 musicSlots.statusbar.after(podcastBtn, podcastSlots.statusbar);
+
+// --- audiobook player (a desktop-only add-on, like the podcast player; its code loads only when it's on) ---
+const bookSlots = {
+  sidebar: h("div", { class: "music-slot book-slot-sidebar", hidden: true }),
+  statusbar: h("div", { class: "music-slot book-slot-statusbar", hidden: true }),
+  bottom: h("div", { class: "music-slot book-slot-bottom", hidden: true }),
+};
+const bookBtn = h("button", {
+  class: "icon-btn audiobook-btn",
+  title: "Audiobooks",
+  "aria-label": "Audiobooks",
+  "aria-pressed": "false",
+  hidden: true,
+  html: icons.book,
+  onclick: () => void toggleBooks(),
+});
+let booksAvailable = false;
+let bookAddon: import("./ui/audiobooks.ts").AudiobookAddon | null = null;
+let bookLoading: Promise<import("./ui/audiobooks.ts").AudiobookAddon> | null = null;
+function booksOn(): boolean {
+  return booksAvailable && appearance.value.audiobooks;
+}
+function loadBooks(): Promise<import("./ui/audiobooks.ts").AudiobookAddon> {
+  bookLoading ??= import("./ui/audiobooks.ts").then(({ AudiobookAddon }) => {
+    const addon = new AudiobookAddon({
+      slots: bookSlots,
+      host: main,
+      prefs: appearance.value,
+      setPrefs: (p) => appearance.set(p),
+      onViewClosed: () => grid.focusActive(),
+      onViewOpened: () => (musicAddon?.view.close(), podcastAddon?.view.close()),
+    });
+    new MutationObserver(() => bookBtn.setAttribute("aria-pressed", String(!addon.view.el.hidden))).observe(addon.view.el, { attributes: true, attributeFilter: ["hidden"] });
+    bookAddon = addon;
+    pauseWhenTurnedDown(addon.player.audio, () => appearance.value.pauseAtZeroVolume, () => addon.player.pause());
+    addon.player.onChange((kind) => {
+      if (kind !== "state") return;
+      if (addon.player.playing) {
+        lastAudio = "book";
+        musicAddon?.player.audio.pause(); // one thing playing at a time
+        podcastAddon?.player.pause();
+      }
+      syncGlobalKeys();
+      syncVolumeWatch();
+    });
+    syncGlobalKeys();
+    return addon;
+  });
+  return bookLoading;
+}
+async function toggleBooks(): Promise<void> {
+  if (booksOn()) (await loadBooks()).toggleView();
+}
+function applyBooks(): void {
+  bookBtn.hidden = !booksOn();
+  if (booksOn()) void loadBooks();
+  else if (bookAddon) {
+    bookAddon.dispose();
+    bookAddon = null;
+    bookLoading = null;
+    syncGlobalKeys();
+  }
+}
+// To the right of the podcast button (and of its bar, when that's in the status bar).
+podcastSlots.statusbar.after(bookBtn, bookSlots.statusbar);
 
 // --- image viewer (an add-on, switched on in Appearance; off = no listener and none of its code) ---
 let imageViewer: import("./ui/imageviewer.ts").ImageViewer | null = null;
@@ -1008,15 +1080,20 @@ function applyImageViewer(): void {
  * The player the music keys (F8, F9, F7, volume) work: the one that played last,
  * else whichever add-on is on.
  */
-function keyPlayer(): "music" | "podcast" | null {
+function keyPlayer(): "music" | "podcast" | "book" | null {
+  if (lastAudio === "book" && bookAddon) return "book";
   if (lastAudio === "podcast" && podcastAddon) return "podcast";
   if (musicAddon) return "music";
-  return podcastAddon ? "podcast" : null;
+  return podcastAddon ? "podcast" : bookAddon ? "book" : null;
+}
+/** The podcast or audiobook player, when the keys work that one (they skip back and forward where music changes song). */
+function talkPlayer(): NonNullable<typeof podcastAddon | typeof bookAddon>["player"] | undefined {
+  const which = keyPlayer();
+  return which === "book" ? bookAddon?.player : which === "podcast" ? podcastAddon?.player : undefined;
 }
 function mediaKey(what: "play" | "next" | "prev"): boolean {
-  const which = keyPlayer();
-  if (which === "podcast" && podcastAddon) {
-    const p = podcastAddon.player;
+  const p = talkPlayer();
+  if (p) {
     if (what === "play") p.toggle();
     else p.skip(what === "next" ? p.forward : -p.back);
     return true;
@@ -1032,6 +1109,9 @@ function mediaKey(what: "play" | "next" | "prev"): boolean {
 // too"). Each window with the player tells the server its keys and whether it's
 // playing; the server gives the presses to one window (server/hotkeys.ts).
 let globalKeysAvailable = false;
+function anyPlaying(): boolean {
+  return (musicAddon?.player.playing ?? false) || (podcastAddon?.player.playing ?? false) || (bookAddon?.player.playing ?? false);
+}
 /** By the names the server knows them by; here they're "app.musicPlay" and so on. */
 const MUSIC_KEYS = ["musicPlay", "musicNext", "musicPrev", "musicVolumeDown", "musicVolumeUp"];
 let globalKeysSent = "";
@@ -1044,7 +1124,7 @@ function syncGlobalKeys(claim = false): void {
   const wasClaim = claim;
   globalKeysTimer = setTimeout(() => {
     globalKeysTimer = null;
-    const want = ((musicAddon !== null && musicOn()) || (podcastAddon !== null && podcastsOn())) && appearance.value.musicGlobalKeys && !keysSuspended();
+    const want = ((musicAddon !== null && musicOn()) || (podcastAddon !== null && podcastsOn()) || (bookAddon !== null && booksOn())) && appearance.value.musicGlobalKeys && !keysSuspended();
     const keys: Record<string, string> = {};
     if (want) {
       for (const id of MUSIC_KEYS) {
@@ -1052,7 +1132,7 @@ function syncGlobalKeys(claim = false): void {
         if (k) keys[id] = k;
       }
     }
-    const playing = (musicAddon?.player.playing ?? false) || (podcastAddon?.player.playing ?? false);
+    const playing = anyPlaying();
     const payload = JSON.stringify([keys, playing]);
     if (payload === globalKeysSent && !wasClaim) return;
     globalKeysSent = payload;
@@ -1086,8 +1166,7 @@ function syncVolumeWatch(again = false): void {
   // A short wait, so the pause and play between songs don't stop and start the watching.
   volumeWatchTimer = setTimeout(() => {
     volumeWatchTimer = null;
-    const playing = (musicAddon?.player.playing ?? false) || (podcastAddon?.player.playing ?? false);
-    const want = appearance.value.pauseAtZeroVolume && playing;
+    const want = appearance.value.pauseAtZeroVolume && anyPlaying();
     if (want === volumeWatching && !(again && want)) return;
     volumeWatching = want;
     if (want) systemSilence.start();
@@ -1110,8 +1189,7 @@ window.addEventListener("focus", () => syncGlobalKeys(true)); // the window used
 let volumeHintTimer: ReturnType<typeof setTimeout> | null = null;
 /** The volume keys: up or down, shown for a moment in the status bar. */
 function musicVolume(by: number): boolean {
-  const which = keyPlayer();
-  const player = which === "podcast" ? podcastAddon?.player : musicAddon?.player;
+  const player = talkPlayer() ?? musicAddon?.player;
   if (!player) return false;
   statusbar.hint(`Volume ${player.nudgeVolume(by)}%`);
   if (volumeHintTimer) clearTimeout(volumeHintTimer);
@@ -1148,8 +1226,10 @@ appearance.onChange((a, changed) => {
   if (changed.includes("music")) applyMusic();
   else if (musicAddon && changed.some((k) => k.startsWith("music"))) musicAddon.applyPrefs(a);
   if (changed.includes("podcasts")) applyPodcasts();
-  if (changed.includes("imageViewer")) applyImageViewer();
   else if (podcastAddon && changed.some((k) => k.startsWith("podcast"))) podcastAddon.applyPrefs(a);
+  if (changed.includes("audiobooks")) applyBooks();
+  else if (bookAddon && changed.some((k) => k.startsWith("audiobook"))) bookAddon.applyPrefs(a);
+  if (changed.includes("imageViewer")) applyImageViewer();
   const obsidian = changed.some((k) => k === "obsidian" || k.startsWith("obs"));
   if (obsidian || changed.some((k) => k === "lineNumbers" || k === "activeLine" || k === "spellcheck" || k === "closeBrackets" || k === "tabSize" || k === "bulletTab" || k === "underscoreRules" || k === "minimap" || k === "performance")) {
     grid.applyEditorPrefs(editorPrefs(a));
@@ -1163,8 +1243,8 @@ appearance.onChange((a, changed) => {
 });
 applyObsidian();
 applyImageViewer();
-const main = h("main", { class: "main" }, topbar.el, banner.el, grid.el, terminalHost, musicSlots.bottom, podcastSlots.bottom, statusbar.el);
-sidebar.el.querySelector(".sidebar-foot")?.before(musicSlots.sidebar, podcastSlots.sidebar);
+const main = h("main", { class: "main" }, topbar.el, banner.el, grid.el, terminalHost, musicSlots.bottom, podcastSlots.bottom, bookSlots.bottom, statusbar.el);
+sidebar.el.querySelector(".sidebar-foot")?.before(musicSlots.sidebar, podcastSlots.sidebar, bookSlots.sidebar);
 const root = h("div", { class: "app" }, sidebar.el, resizer, scrim, main, switcher.el);
 
 function showNewNote(): void {
@@ -1268,6 +1348,11 @@ window.addEventListener(
         podcastAddon.view.escape(); // back a page, else close
         return;
       }
+      if (bookAddon?.view.isOpen) {
+        e.preventDefault();
+        bookAddon.view.escape();
+        return;
+      }
       if (switcher.isOpen) {
         e.preventDefault();
         switcher.close(true);
@@ -1363,6 +1448,10 @@ registerCommands([
   app("podcastPlay", "Podcasts: play or pause", [], () => (podcastAddon ? podcastAddon.player.toggle() : false)),
   app("podcastBack", "Podcasts: skip back", [], () => (podcastAddon ? podcastAddon.player.skip(-podcastAddon.player.back) : false)),
   app("podcastForward", "Podcasts: skip forward", [], () => (podcastAddon ? podcastAddon.player.skip(podcastAddon.player.forward) : false)),
+  app("audiobooks", "Show or hide audiobooks", [], () => (booksOn() ? void toggleBooks() : false)),
+  app("audiobookPlay", "Audiobooks: play or pause", [], () => (bookAddon ? bookAddon.player.toggle() : false)),
+  app("audiobookPrevChapter", "Audiobooks: previous chapter", [], () => (bookAddon ? bookAddon.player.prevChapter() : false)),
+  app("audiobookNextChapter", "Audiobooks: next chapter", [], () => (bookAddon ? bookAddon.player.nextChapter() : false)),
   { ...app("musicVolumeDown", "Music: volume down", ["Ctrl-F7"], () => musicVolume(-0.025)), beforeEditor: true },
   { ...app("musicVolumeUp", "Music: volume up", ["Ctrl-F9"], () => musicVolume(0.025)), beforeEditor: true },
   { ...app("terminal", "Show or hide the terminal", ["Ctrl-`"], () => (terminalAvailable ? void toggleTerminal() : false), ["Ctrl-`"]), inTerminal: true },
@@ -1442,16 +1531,23 @@ const connectEvents = () => subscribe(
       case "podcast-progress":
         podcastAddon?.progressFrom(ev.id, ev.state);
         break;
+      case "audiobooks-changed":
+        bookAddon?.libraryChanged(ev.version);
+        break;
+      case "audiobook-progress":
+        bookAddon?.progressFrom(ev.id, ev.state);
+        break;
       case "system-volume":
         // The computer's volume was turned to 0 or muted while this window was playing.
         if (systemSilence.event(ev.silent)) {
           musicAddon?.player.audio.pause();
           podcastAddon?.player.pause();
+          bookAddon?.player.pause();
         }
         break;
       case "music-key":
         // A system-wide music key, pressed in any program (it works the podcast player when that played last).
-        if ((musicAddon || podcastAddon) && MUSIC_KEYS.includes(ev.command)) allCommands().find((c) => c.id === `app.${ev.command}`)?.run();
+        if ((musicAddon || podcastAddon || bookAddon) && MUSIC_KEYS.includes(ev.command)) allCommands().find((c) => c.id === `app.${ev.command}`)?.run();
         break;
       case "reconfigured":
         // Another folder or sync setup: save what's open, then start fresh.
@@ -1583,6 +1679,9 @@ async function boot(): Promise<void> {
   systemVolumeAvailable = info.systemVolume === true;
   setPodcastsAvailable(podcastsAvailable);
   applyPodcasts();
+  booksAvailable = info.audiobooks === true;
+  setAudiobooksAvailable(booksAvailable);
+  applyBooks();
   // Open last time: bring it back once the notes are showing.
   if (terminalAvailable && terminalWasOpen()) setTimeout(() => void loadTerminal().then((p) => p.show(false)), 300);
 }

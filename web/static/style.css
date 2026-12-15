@@ -96,7 +96,7 @@ button { font: inherit; color: inherit; }
 
 .main {
   display: grid;
-  grid-template-rows: auto auto 1fr auto auto auto auto;
+  grid-template-rows: auto auto 1fr auto auto auto auto auto;
   /* A long status message is cut off with "…" rather than widening the window. */
   grid-template-columns: minmax(0, 1fr);
   min-width: 0;
@@ -108,7 +108,7 @@ button { font: inherit; color: inherit; }
 .main > .banner { grid-row: 2; }
 .main > .pane-grid { grid-row: 3; }
 .main > .terminal-host { grid-row: 4; }
-.main > .statusbar { grid-row: 7; }
+.main > .statusbar { grid-row: 8; }
 
 .icon-btn {
   display: inline-grid;
@@ -1601,9 +1601,47 @@ html[data-motion="off"] .pod-ep-actions .icon-btn.busy { animation: none; }
 .pod-notes pre { white-space: pre-wrap; }
 .pod-time { border: 0; background: var(--accent-soft); color: var(--accent); font: inherit; font-variant-numeric: tabular-nums; padding: 0 3px; border-radius: var(--r-sm); cursor: pointer; }
 .pod-time:hover { text-decoration: underline; }
-html[data-panels="flat"] .pod-head, html[data-panels="flat"] .pod-slot-bottom { background: var(--bg); }
+html[data-panels="flat"] .pod-head, html[data-panels="flat"] .pod-slot-bottom, html[data-panels="flat"] .book-slot-bottom { background: var(--bg); }
 html[data-buttons="outline"] .pod-card-follow:not(.on), html[data-buttons="outline"] .pod-badge { background: var(--bg); color: var(--ink); box-shadow: inset 0 0 0 1.5px var(--ink); }
 html[data-buttons="outline"] .pod-chip[aria-pressed="true"] { background: transparent; color: var(--ink); border-color: var(--ink); font-weight: 650; }
+
+/* --- audiobook player (add-on) ---------------------------------------------------------- */
+/* Its bar reuses the music bar's layout (.now-playing, .np-*) and its view the podcast view's pieces (.pod-head, .pod-card, .pod-ep…). */
+.main > .book-slot-bottom { grid-row: 7; }
+.main > .book-view { grid-row: 2 / 4; z-index: 5; }
+.audiobook-btn[aria-pressed="true"] { color: var(--accent); }
+.app.narrow .audiobook-btn { display: none; }
+.book-slot-sidebar { padding: 8px 12px 6px; border-top: 1px solid var(--divider); }
+.book-slot-statusbar { min-width: 0; max-width: 440px; flex: 0 1 440px; }
+.book-slot-bottom { border-top: 1px solid var(--divider); background: var(--panel); padding: 6px 12px; }
+.book-bar .icon-btn[hidden] { display: none; }
+.book-left { flex: 1; min-width: 0; font-size: 11px; color: var(--faint); font-variant-numeric: tabular-nums; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.book-sub { display: flex; align-items: baseline; gap: 5px; min-width: 0; }
+.book-sub .np-artist { flex: 0 1 auto; }
+.book-sub .book-left { flex: 0 2 auto; }
+.book-sub .book-left:not(:empty)::before { content: "· "; }
+.np-bottom.book-bar { grid-template-columns: minmax(0, 1fr) minmax(0, 1.2fr) minmax(0, 1.1fr); }
+.np-bottom.book-bar .np-sleep { flex: 0 1 100px; min-width: 62px; }
+.np-bottom.book-bar .np-volume { width: 70px; }
+.np-sidebar.book-bar .np-controls-row { gap: 4px; }
+.book-view { display: grid; grid-template-rows: auto auto minmax(0, 1fr); min-height: 0; background: var(--bg); color: var(--ink); }
+.book-view[hidden] { display: none; }
+.book-status { flex-wrap: wrap; }
+.book-art img { object-fit: contain; }
+.book-card .book-progress, .book-progress-gap { display: block; height: 3px; max-width: none; margin: 0 0 2px; }
+.book-card-wrap.current .pod-card-title, .book-chapter.current .book-chapter-title { color: var(--accent); }
+.book-card-play svg { margin-left: 1px; }
+.pod-badge svg { width: 12px; height: 12px; }
+.book-row { grid-template-columns: 52px minmax(0, 1fr) auto; }
+.book-path { margin: 0 0 14px; font-size: 12px; overflow-wrap: anywhere; }
+.book-where:empty, .book-facts:empty { display: none; }
+.book-chapters { display: grid; gap: 1px; max-width: 760px; }
+.book-chapter { display: grid; grid-template-columns: 34px minmax(0, 1fr) auto; align-items: baseline; gap: 10px; padding: 7px 8px; border: 0; border-radius: var(--r-sm); background: none; color: inherit; font: inherit; text-align: left; cursor: pointer; content-visibility: auto; contain-intrinsic-size: auto 32px; }
+.book-chapter:hover, .book-chapter:focus-visible { background: var(--panel); }
+.book-chapter-n, .book-chapter-len { color: var(--faint); font-size: 12px; font-variant-numeric: tabular-nums; }
+.book-chapter-n { text-align: right; }
+.book-chapter-title { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.book-chapter.current .book-chapter-title { font-weight: 600; }
 
 /* --- Appearance → Look: more ways to tone down the "generated" look ------- */
 /* No accent colour: selections and highlights in neutral grey rather than a tint of the text colour. */
