@@ -710,11 +710,60 @@ try {
     await page.waitForSelector(".music-queue .music-track.current");
     await shot("41c-music-strong-queue");
 
+    // The queue follows the player while it is open. Each of these reads the page in one go, straight
+    // after the click (nothing is awaited in between), so the songs' length (a second) doesn't matter.
+    const queueRows = () =>
+      page.evaluate(() => ({
+        titles: [...document.querySelectorAll(".music-queue .music-track .mt-title")].map((e) => e.textContent),
+        current: [...document.querySelectorAll(".music-queue .music-track.current .mt-title")].map((e) => e.textContent),
+        bar: document.querySelector(".np-title").textContent,
+      }));
+    // Double-click the row that shows `title`, or click its × (`remove`): what the queue and the bar show then.
+    const onQueueRow = (title, remove = false) =>
+      page.evaluate(
+        (title, remove) => {
+          const row = [...document.querySelectorAll(".music-queue .music-track")].find((r) => r.querySelector(".mt-title").textContent === title);
+          if (remove) {
+            row.querySelector(".mt-action").focus();
+            row.querySelector(".mt-action").click();
+          } else row.dispatchEvent(new MouseEvent("dblclick", { bubbles: true }));
+          return {
+            titles: [...document.querySelectorAll(".music-queue .music-track .mt-title")].map((e) => e.textContent),
+            current: [...document.querySelectorAll(".music-queue .music-track.current .mt-title")].map((e) => e.textContent),
+            bar: document.querySelector(".np-title").textContent,
+          };
+        },
+        title,
+        remove,
+      );
+    assert.deepEqual(await onQueueRow("Beep"), { titles: ["Beep", "Boop"], current: ["Beep"], bar: "Beep" }, "double-click plays that row, and the highlight goes to it");
+    // The song moves on (waited for by name): the highlight, and the filled row, go with it.
+    let rows;
+    await waitFor(async () => (rows = await queueRows()).bar === "Boop", "the song moves on with the queue open", 10_000);
+    assert.deepEqual(rows.current, ["Boop"], "the highlight moved to the playing song");
+    const fills = await page.$$eval(".music-queue .music-track", (els) => els.map((e) => getComputedStyle(e).backgroundColor));
+    assert.notEqual(fills[1], fills[0], "and so did the fill of 'stand out more'");
+    assert.equal(await page.$eval(".music-queue .music-track .mt-num", (e) => getComputedStyle(e, "::before").content), "none", "no ▶ left on the song before");
+    await shot("41f-music-queue-follows");
+    // Shuffle from the bar with the queue open: the playing song (Boop) goes first, and the rows are the
+    // new order, so a double-click or the × acts on the song its row shows.
+    await page.click(".np-sidebar .np-shuffle");
+    assert.deepEqual(await queueRows(), { titles: ["Boop", "Beep"], current: ["Boop"], bar: "Boop" }, "the queue shows the shuffled order");
+    assert.deepEqual(await onQueueRow("Beep"), { titles: ["Boop", "Beep"], current: ["Beep"], bar: "Beep" }, "shuffled: double-click plays the song its row shows");
+    assert.deepEqual(await onQueueRow("Boop", true), { titles: ["Beep"], current: ["Beep"], bar: "Beep" }, "shuffled: × takes out the song its row shows");
+    assert.match(await page.$eval(".music-queue-head", (e) => e.textContent), /^1 song\b/, "the count follows");
+    assert.equal(await page.evaluate(() => document.activeElement?.matches(".music-queue .music-track") && document.activeElement.dataset.i), "0", "the focus stays in the list after ×");
+    await shot("41g-music-queue-shuffled");
+    await page.click(".np-sidebar .np-shuffle");
+    assert.deepEqual((await queueRows()).titles, ["Beep"], "shuffle off again");
+
     // Edit a song's details: written into its file. Renaming an artist changes all their songs.
     await page.click('.music-tabs [data-view="artists"]');
     await page.click('.music-tabs [data-view="albums"]');
     await page.click('.music-card[data-album*="tests"]');
     await page.waitForSelector(".music-detail-head");
+    // The album again, both songs (the queue checks above took one out).
+    await page.click(".music-play-all");
     await page.$eval(".music-track .mt-edit", (e) => e.click());
     await page.waitForSelector(".music-edit-dialog");
     await shot("41d-music-edit-song");
@@ -801,8 +850,12 @@ try {
     await page.waitForSelector(".music-slot-bottom[hidden]");
     await page.click(".music-btn");
     await page.waitForSelector(".music-view:not([hidden]) .music-shuffle-all");
+    // "Shuffle all" with the queue open: the queue shows the new songs, the playing one marked.
+    await page.click('.music-tabs [data-view="queue"]');
     await page.click(".music-shuffle-all");
     await page.waitForSelector(".music-slot-bottom:not([hidden]) .now-playing");
+    const all = await queueRows();
+    assert.deepEqual([[...all.titles].sort(), all.current], [["Beep", "Boop", "Hoot"], [all.bar]], "Shuffle all: the open queue is the new one");
 
     // Add folder: a second folder's songs join the library; its × takes them out again.
     await page.click(".music-add-folder");

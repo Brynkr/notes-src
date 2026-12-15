@@ -144,6 +144,11 @@ export class Player {
   queue: string[] = [];
   /** The order before shuffling, to go back to. */
   private unshuffled: string[] | null = null;
+  /**
+   * Goes up whenever the queue's songs or their order change (play, shuffle, add, play next, remove, move),
+   * not when only the place in it does. The queue view makes its rows again when this has changed.
+   */
+  queueVersion = 0;
   index = -1;
   shuffle = false;
   repeat: Repeat = "off";
@@ -232,7 +237,9 @@ export class Player {
     this.library = tracks;
     this.byId = new Map(tracks.map((t) => [t.id, t]));
     if (!tracks.length) return this.emit();
+    const queued = this.queue.length;
     this.queue = this.queue.filter((id) => this.byId.has(id));
+    if (this.queue.length !== queued) this.queueVersion++;
     if (this.unshuffled) this.unshuffled = this.unshuffled.filter((id) => this.byId.has(id));
     this.index = wasCurrent ? this.queue.indexOf(wasCurrent) : -1;
     if (this.index < 0 && this.queue.length) this.index = 0;
@@ -259,6 +266,7 @@ export class Player {
       this.queue = ids.slice();
       this.index = Math.min(Math.max(0, start), ids.length - 1);
     }
+    this.queueVersion++;
     this.load(this.current!, true);
   }
 
@@ -272,6 +280,7 @@ export class Player {
     if (this.index < 0 || !this.queue.length) return this.playList(ids, 0, false);
     const cur = this.queue[this.index];
     this.queue.splice(next ? this.index + 1 : this.queue.length, 0, ...ids);
+    this.queueVersion++;
     if (this.unshuffled) {
       const j = next ? this.unshuffled.indexOf(cur) : -1;
       this.unshuffled.splice(j >= 0 ? j + 1 : this.unshuffled.length, 0, ...ids);
@@ -283,6 +292,7 @@ export class Player {
   removeAt(i: number): void {
     if (i < 0 || i >= this.queue.length) return;
     const [id] = this.queue.splice(i, 1);
+    this.queueVersion++; // now: load() below already tells the listeners
     if (this.unshuffled) {
       const j = this.unshuffled.indexOf(id);
       if (j >= 0) this.unshuffled.splice(j, 1);
@@ -314,6 +324,7 @@ export class Player {
     if (this.index === from) this.index = to;
     else if (from < this.index && to >= this.index) this.index--;
     else if (from > this.index && to <= this.index) this.index++;
+    this.queueVersion++;
     this.changed();
   }
 
@@ -404,6 +415,7 @@ export class Player {
       this.index = cur ? this.queue.indexOf(cur) : -1;
       this.shuffle = false;
     }
+    this.queueVersion++;
     this.changed();
   }
 
@@ -864,7 +876,7 @@ export class LibraryView {
         else this.close();
       }
     });
-    player.onChange((kind) => kind === "state" && this.markPlaying());
+    player.onChange((kind) => kind === "state" && this.playerChanged());
     // Typing anywhere in the library (not in a field) searches: the key goes into the search box.
     this.el.addEventListener("keydown", (e) => {
       if (e.key.length !== 1 || e.key === " " || e.ctrlKey || e.metaKey || e.altKey || e.isComposing || e.defaultPrevented) return;
@@ -1149,6 +1161,7 @@ export class LibraryView {
     for (const o of this.observers) o.disconnect();
     this.observers = [];
     this.fillers = [];
+    this.queue = null; // queueList() says so when it's the queue that shows
     this.body.replaceChildren(this.content());
     if (!this.detail && scroll) {
       // Back where it was: rows past the first few are only made as they scroll near.
@@ -1445,22 +1458,47 @@ export class LibraryView {
     );
   }
 
+  /**
+   * The queue as it shows now (null: something else shows): the player's queue version it was made from,
+   * its rows (none when the queue is empty), the row marked as the playing one, and the "Show album" button.
+   * The list follows the player: made again when the version changes, the mark moved when only the place does.
+   */
+  private queue: { version: number; box: HTMLElement | null; current: HTMLElement | null; album: HTMLElement | null } | null = null;
+
   /** What's playing and what's next, in play order. Drag a song (or Alt+↑/↓) to change the order. */
   private queueList(): HTMLElement {
     const p = this.player;
+    this.queue = { version: p.queueVersion, box: null, current: null, album: null };
     if (!p.queue.length) return h("div", { class: "music-empty" }, h("p", {}, "The queue is empty. Play an album, a song or a folder."));
     const n = p.queue.length;
     const total = p.queue.reduce((s, id) => s + (p.track(id)?.duration ?? 0), 0);
-    const cur = p.current;
+    // The playing song's album: whichever song that is when the button is pressed.
+    const album = h("button", { class: "btn btn-small music-queue-album", hidden: true, onclick: () => p.current && this.showAlbumOf(p.current) }, "Show album");
     const head = h(
       "div",
       { class: "music-queue-head" },
       h("span", {}, [`${n} song${n === 1 ? "" : "s"}`, total ? formatTime(total) : ""].filter(Boolean).join(" · ")),
       h("span", { class: "music-queue-hint" }, "Drag a song to change the order (or Alt+↑ / Alt+↓)"),
       h("span", { class: "spacer" }),
-      cur ? h("button", { class: "btn btn-small music-queue-album", title: `Show ${cur.album || "the playing song's album"} in the library`, onclick: () => this.showAlbumOf(cur) }, "Show album") : "",
+      album,
     );
     const box = h("div", { class: "music-table music-queue", role: "grid", "aria-label": "Queue" });
+    this.queue.box = box;
+    this.queue.album = album;
+    // One listener each for the whole list, not three per row. A row's place in the queue is looked up
+    // when it is used (queuePlace), never kept from when the row was made.
+    box.addEventListener("dblclick", (e) => {
+      const at = e.target as Element;
+      if (at.closest(".mt-action")) return; // two quick clicks on ×: two songs out, none played
+      const i = this.queuePlace(at.closest(".music-track"));
+      if (i >= 0) p.jump(i);
+    });
+    box.addEventListener("click", (e) => {
+      const remove = (e.target as Element).closest(".mt-action");
+      const i = remove ? this.queuePlace(remove.closest(".music-track")) : -1;
+      if (i >= 0) p.removeAt(i); // the list is made again: the queue's version changed
+    });
+    box.addEventListener("keydown", (e) => this.queueKey(e));
     this.queueDrag(box);
     const rows = this.lazy(
       box,
@@ -1469,22 +1507,13 @@ export class LibraryView {
         const t = p.track(id);
         return h(
           "div",
-          {
-            class: `music-track${i === p.index ? " current" : ""}`,
-            "data-id": id,
-            "data-i": String(i),
-            role: "row",
-            tabindex: "0",
-            draggable: "true",
-            ondblclick: () => p.jump(i),
-            onkeydown: (e: KeyboardEvent) => this.queueKey(e, i),
-          },
+          { class: "music-track", "data-id": id, "data-i": String(i), role: "row", tabindex: "0", draggable: "true" },
           h("span", { class: "mt-num" }, String(i + 1)),
           h("span", { class: "mt-title" }, t?.title ?? id),
           h("span", { class: "mt-artist" }, t?.artist ?? ""),
           h("span", { class: "mt-album" }, t?.album ?? ""),
           h("span", { class: "mt-time" }, formatTime(t?.duration)),
-          h("button", { class: "icon-btn mt-action", title: "Remove from the queue", "aria-label": "Remove from the queue", html: icons.close, onclick: () => (p.removeAt(i), this.render()) }),
+          h("button", { class: "icon-btn mt-action", title: "Remove from the queue", "aria-label": "Remove from the queue", html: icons.close }),
         );
       },
       // At least as far as the playing song, so it's there to scroll to.
@@ -1493,13 +1522,48 @@ export class LibraryView {
     return h("div", {}, head, rows);
   }
 
-  private queueKey(e: KeyboardEvent, i: number): void {
-    const row = e.currentTarget as HTMLElement;
-    if (e.key === "Enter") this.player.jump(i);
-    else if (e.altKey && (e.key === "ArrowUp" || e.key === "ArrowDown")) this.moveInQueue(i, e.key === "ArrowUp" ? i - 1 : i + 1);
-    else if (e.ctrlKey || e.metaKey || e.altKey) return;
+  /**
+   * Where the song of a queue row is in the queue now (-1: not a row of the list that shows). Checked
+   * against the queue itself: if the row isn't that song any more, nothing is done to another song in its
+   * place, and the list is made again.
+   */
+  private queuePlace(row: Element | null): number {
+    if (!(row instanceof HTMLElement) || !this.queue?.box || row.parentElement !== this.queue.box) return -1;
+    const i = Number(row.dataset.i);
+    if (this.player.queue[i] === row.dataset.id) return i;
+    this.render();
+    return -1;
+  }
+
+  /** The player changed (not just its position): the open queue follows it, and the playing song is marked. */
+  private playerChanged(): void {
+    if (!this.isOpen) return;
+    if (!this.queue || this.queue.version === this.player.queueVersion) return this.markPlaying();
+    // Other songs or another order (shuffled, added to, one taken out): the rows again. The focus stays
+    // at the same place in the list (after ×, on the song that moved up).
+    const box = this.queue.box;
+    const focused = box && document.activeElement instanceof HTMLElement && box.contains(document.activeElement) ? document.activeElement.closest<HTMLElement>(".music-track") : null;
+    this.render();
+    if (!focused) return;
+    const row = this.queue?.box?.children[Math.min(Number(focused.dataset.i), this.player.queue.length - 1)];
+    if (row instanceof HTMLElement && row.matches(".music-track")) row.focus({ preventScroll: true });
+    else this.body.focus({ preventScroll: true }); // not made yet, or the queue is empty now: the keys still work
+  }
+
+  private queueKey(e: KeyboardEvent): void {
+    const row = (e.target as Element).closest<HTMLElement>(".music-track");
+    if (!row) return;
+    const up = e.key === "ArrowUp";
+    if (e.key === "Enter") {
+      if (e.target !== row) return; // on its ×: that button's own Enter
+      const i = this.queuePlace(row);
+      if (i >= 0) this.player.jump(i);
+    } else if (e.altKey && (up || e.key === "ArrowDown")) {
+      const i = this.queuePlace(row);
+      if (i >= 0) this.moveInQueue(i, up ? i - 1 : i + 1);
+    } else if (e.ctrlKey || e.metaKey || e.altKey) return;
     else if (e.key === "ArrowDown") (row.nextElementSibling as HTMLElement | null)?.focus();
-    else if (e.key === "ArrowUp") (row.previousElementSibling as HTMLElement | null)?.focus();
+    else if (up) (row.previousElementSibling as HTMLElement | null)?.focus();
     else return;
     e.preventDefault();
     e.stopPropagation();
@@ -1508,8 +1572,7 @@ export class LibraryView {
   /** Move a queued song and keep the focus on it in its new place. */
   private moveInQueue(from: number, to: number): void {
     if (from === to || to < 0 || to >= this.player.queue.length) return;
-    this.player.move(from, to);
-    this.render();
+    this.player.move(from, to); // the list is made again: the queue's version changed
     this.body.querySelector<HTMLElement>(`.music-queue .music-track[data-i="${to}"]`)?.focus();
   }
 
@@ -1519,7 +1582,8 @@ export class LibraryView {
    * panes and editors ignore it; and only drags that started in this list are taken.
    */
   private queueDrag(box: HTMLElement): void {
-    let from = -1;
+    /** The row being dragged: where its song is in the queue is looked up when it is dropped. */
+    let dragged: HTMLElement | null = null;
     let marked: HTMLElement | null = null;
     const mark = (row: HTMLElement | null, below = false) => {
       if (marked && marked !== row) marked.classList.remove("drop-before", "drop-after");
@@ -1533,14 +1597,14 @@ export class LibraryView {
     box.addEventListener("dragstart", (e) => {
       const row = rowAt(e);
       if (!row || !e.dataTransfer) return;
-      from = Number(row.dataset.i);
-      e.dataTransfer.setData(QUEUE_DRAG, String(from));
+      dragged = row;
+      e.dataTransfer.setData(QUEUE_DRAG, row.dataset.i ?? "");
       e.dataTransfer.effectAllowed = "move";
       row.classList.add("dragging");
     });
     box.addEventListener("dragover", (e) => {
       const row = rowAt(e);
-      if (from < 0 || !row) return;
+      if (!dragged || !row) return;
       e.preventDefault();
       if (e.dataTransfer) e.dataTransfer.dropEffect = "move";
       mark(row, below(row, e));
@@ -1551,17 +1615,19 @@ export class LibraryView {
     });
     box.addEventListener("drop", (e) => {
       const row = rowAt(e);
-      if (from < 0 || !row) return;
+      if (!dragged || !row) return;
       e.preventDefault();
-      let to = Number(row.dataset.i) + (below(row, e) ? 1 : 0);
-      if (to > from) to--;
-      const start = from;
-      from = -1;
+      const after = below(row, e);
+      const from = this.queuePlace(dragged);
+      const over = from < 0 ? -1 : this.queuePlace(row);
+      dragged = null;
       mark(null);
-      this.moveInQueue(start, to);
+      if (over < 0) return;
+      const to = over + (after ? 1 : 0);
+      this.moveInQueue(from, to > from ? to - 1 : to);
     });
     box.addEventListener("dragend", () => {
-      from = -1;
+      dragged = null;
       mark(null);
       box.querySelector(".dragging")?.classList.remove("dragging");
     });
@@ -1605,7 +1671,24 @@ export class LibraryView {
   private marked: string | undefined;
   private markPlaying(force = false): void {
     if (!this.isOpen) return;
-    const id = this.player.current?.id;
+    const playing = this.player.current;
+    const id = playing?.id;
+    const q = this.queue;
+    if (q?.box) {
+      // The queue marks a place, not a song (the same song can be queued twice): the row at the player's
+      // index, if it is made yet (rows are made as they scroll near; this runs again when more are).
+      const at = q.box.children[this.player.index];
+      const row = at instanceof HTMLElement && at.matches(".music-track") ? at : null;
+      if (row !== q.current) {
+        q.current?.classList.remove("current");
+        row?.classList.add("current");
+        q.current = row;
+      }
+      if (q.album && (force || id !== this.marked)) {
+        q.album.hidden = !playing;
+        q.album.title = `Show ${playing?.album || "the playing song's album"} in the library`;
+      }
+    }
     if (!force && id === this.marked) return;
     this.marked = id;
     for (const el of this.body.querySelectorAll<HTMLElement>(".music-track.playing")) if (el.dataset.id !== id) el.classList.remove("playing");
