@@ -163,10 +163,11 @@ export class Sidebar {
     this.searchInput.placeholder = `Search ${MODE_LABEL[mode]}`;
   }
 
-  setNotes(notes: NoteMeta[]): void {
+  /** `sameTags`: only notes' text and times changed (an autosave), so the tag chips and the count stand. */
+  setNotes(notes: NoteMeta[], sameTags = false): void {
     this.notes = notes;
-    if (this.tagChips) this.renderTags();
-    this.countEl.textContent = String(notes.length);
+    if (this.tagChips && !sameTags) this.renderTags();
+    if (!sameTags) this.countEl.textContent = String(notes.length);
     if (this.hits === null) this.render();
     else this.runSearch(); // results may have changed
   }

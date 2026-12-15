@@ -762,6 +762,23 @@ export class PaneGrid {
     }
   }
 
+  private backlinkTimer: ReturnType<typeof setTimeout> | null = null;
+  /**
+   * These notes' text was saved. "Linked from" (and unlinked mentions) of the
+   * other notes on show may have changed with it: look again once the saves
+   * pause. A pane showing a saved note itself has nothing to re-read, so typing
+   * in a single pane asks the server nothing.
+   */
+  backlinksSoon(saved: ReadonlySet<string>): void {
+    const others = [...this.panes.values()].some((p) => p.notePath && !saved.has(p.notePath));
+    if (!others && !this.backlinkTimer) return;
+    if (this.backlinkTimer) clearTimeout(this.backlinkTimer);
+    this.backlinkTimer = setTimeout(() => {
+      this.backlinkTimer = null;
+      for (const pane of this.panes.values()) void pane.loadBacklinks();
+    }, 1500);
+  }
+
   /** In the active pane, select a match once its file has opened (find in files). */
   selectInActive(path: string, line: number, col: number, len: number): Promise<boolean> {
     return this.panes.get(this.deps.workspace.state.activePaneId)?.selectAt(path, line, col, len) ?? Promise.resolve(false);

@@ -266,16 +266,33 @@ function patchNotes(changed: NoteMeta[]): boolean {
   const at = new Map(notes.map((n, i) => [n.path, i]));
   const next = notes.slice();
   let touched = false;
+  // Only the text changed (the usual autosave): same notes, titles, tags and conflict marks.
+  let textOnly = true;
+  const saved = new Set<string>();
   for (const m of changed) {
     if (!isNotePath(m.path) || m.path.startsWith("@")) continue;
     const i = at.get(m.path);
-    if (i === undefined) next.push(m);
-    else if (next[i].hash !== m.hash || next[i].title !== m.title || next[i].modifiedMs !== m.modifiedMs) next[i] = m;
-    else continue;
+    if (i === undefined) {
+      next.push(m);
+      textOnly = false;
+    } else if (next[i].hash !== m.hash || next[i].title !== m.title || next[i].modifiedMs !== m.modifiedMs) {
+      const was = next[i];
+      if (was.title !== m.title || was.conflict !== m.conflict || was.tags.join("\n") !== m.tags.join("\n")) textOnly = false;
+      next[i] = m;
+    } else continue;
+    saved.add(m.path);
     touched = true;
   }
   if (!touched) return true;
   notes = next.sort((a, b) => b.modifiedMs - a.modifiedMs);
+  if (textOnly) {
+    // Nothing a link, a tab title or a tag chip shows has changed: the list (order, times) is all there is to redo.
+    // "Linked from" in panes showing other notes may differ; that waits for a pause in the saves.
+    sidebar.setNotes(modeNotes(), true);
+    if (!ide.value) switcher.listChanged();
+    grid.backlinksSoon(saved);
+    return true;
+  }
   rebuildLinkKeys();
   sidebar.setNotes(modeNotes());
   if (!ide.value) switcher.listChanged();
