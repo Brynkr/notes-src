@@ -21,6 +21,7 @@ import { SystemVolume } from "../../server/sysvolume.ts";
 import { PNG, wav } from "../musicfiles.ts";
 import { tempDir } from "../helpers.ts";
 import { JamaClient } from "../../server/jama.ts";
+import type { ConfluenceSync } from "../../server/confluence.ts";
 import { Podcasts } from "../../server/podcasts.ts";
 import { Audiobooks } from "../../server/audiobooks.ts";
 import { m4b } from "../audiobookfiles.ts";
@@ -31,7 +32,7 @@ import { startFakePodcasts } from "../fakepodcasts.mjs";
 
 const status: SyncStatusDto = { state: "synced", lastSyncMs: 0, lastAttemptMs: 0, message: null, conflicts: [], ahead: 0, skipped: [] };
 
-async function start(passwordHash?: string, opts: { allowedHosts?: string[]; noRuntime?: boolean; onShutdown?: () => void; outside?: OutsideFolders | null; starting?: () => boolean; terminals?: Terminals | null; music?: MusicLibrary | null; podcasts?: Podcasts | null; audiobooks?: Audiobooks | null; jama?: JamaClient; jamaUrl?: string; globalKeys?: GlobalKeys | null; systemVolume?: SystemVolume | null; pageError?: (line: string) => void } = {}) {
+async function start(passwordHash?: string, opts: { allowedHosts?: string[]; noRuntime?: boolean; onShutdown?: () => void; outside?: OutsideFolders | null; starting?: () => boolean; terminals?: Terminals | null; music?: MusicLibrary | null; podcasts?: Podcasts | null; audiobooks?: Audiobooks | null; jama?: JamaClient; jamaUrl?: string; confluence?: (store: NoteStore, saved: (p: string, hash: string) => void) => ConfluenceSync; globalKeys?: GlobalKeys | null; systemVolume?: SystemVolume | null; pageError?: (line: string) => void } = {}) {
   const dir = await tempDir("notes-http-");
   const store = new NoteStore({ root: dir, worktreeLock: new Queue(), machineName: "t" });
   const saved: string[][] = [];
@@ -62,6 +63,7 @@ async function start(passwordHash?: string, opts: { allowedHosts?: string[]; noR
       music: true,
       jamaUrl: "",
       jamaPreview: false,
+      confluence: Boolean(opts.confluence),
     }),
     host: "127.0.0.1",
     passwordHash: () => passwordHash,
@@ -79,8 +81,10 @@ async function start(passwordHash?: string, opts: { allowedHosts?: string[]; noR
     systemVolume: () => opts.systemVolume ?? null,
     jama: () => opts.jama ?? null,
     jamaUrl: () => opts.jamaUrl ?? "",
+    confluence: () => confluence,
     starting: opts.starting,
   });
+  const confluence = opts.confluence?.(store, (p) => void saved.push([p])) ?? null;
   await new Promise<void>((r) => app.server.listen(0, "127.0.0.1", r));
   const base = `http://127.0.0.1:${(app.server.address() as AddressInfo).port}`;
   return {
@@ -1232,6 +1236,46 @@ describe("Obsidian extras' routes", () => {
     } finally {
       await s.close();
       fs.rmSync(s.dir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("HTTP API: Confluence links", () => {
+  test("link, status, sync and unlink a note; 404 without Confluence; bad input refused", async () => {
+    // @ts-expect-error: plain JS helper shared with the UI tests
+    const { EMAIL, TOKEN, startFakeConfluence } = await import("../fakeconfluence.mjs");
+    const { ConfluenceClient, ConfluenceSync } = await import("../../server/confluence.ts");
+    const fake = await startFakeConfluence();
+    const s = await start(undefined, {
+      confluence: (store) =>
+        new ConfluenceSync({
+          client: new ConfluenceClient({ creds: async () => ({ url: fake.url, email: EMAIL, token: TOKEN }) }),
+          store: () => store,
+          stateFile: path.join(os.tmpdir(), `notes-confluence-${process.pid}-${Date.now()}.json`),
+          written: () => undefined,
+          changed: () => undefined,
+        }),
+    });
+    const plain = await start();
+    const H = { "Content-Type": "application/json", "X-Notes-App": "1" };
+    try {
+      const note = (await (await fetch(`${s.base}/api/notes`, { method: "POST", headers: H, body: JSON.stringify({ title: "Linked" }) })).json()) as { path: string };
+      const post = (route: string, body: unknown, base = s.base) => fetch(`${base}/api/confluence/${route}`, { method: "POST", headers: H, body: JSON.stringify(body) });
+      assert.equal((await post("link", { path: note.path, url: `${fake.url}/pages/viewpage.action?pageId=102`, start: "sideways" })).status, 400);
+      assert.equal((await post("link", { path: "../x.md", url: "1", start: "page" })).status, 400);
+      const linked = await post("link", { path: note.path, url: `${fake.url}/pages/viewpage.action?pageId=102`, start: "page" });
+      assert.equal(linked.status, 200);
+      assert.equal(((await linked.json()) as { state: string }).state, "synced");
+      const status = (await (await fetch(`${s.base}/api/confluence/status?path=${encodeURIComponent(note.path)}`)).json()) as { state: string; webUrl: string };
+      assert.equal(status.state, "synced");
+      assert.match(status.webUrl, /pageId=102/);
+      assert.equal(((await (await post("sync", { path: note.path })).json()) as { state: string }).state, "synced");
+      assert.equal((await post("unlink", { path: note.path })).status, 200);
+      assert.equal((await post("sync", { path: note.path }, plain.base)).status, 404);
+    } finally {
+      await s.close();
+      await plain.close();
+      await fake.close();
     }
   });
 });

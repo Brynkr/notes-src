@@ -41,7 +41,14 @@ export interface PaneDeps {
   unlinkedOn: () => boolean;
   /** Turn the first unlinked mention of note `target` in note `path` into a link. */
   linkMention: (path: string, target: string) => Promise<void>;
+  /** A note linked to a Confluence page came into view, or its chip was clicked. */
+  confluence?: { opened: (path: string) => void; menu: (path: string, url: string, anchor: HTMLElement) => void };
+  /** The calculator (beside the image button). */
+  calculator?: (view: EditorView, anchor: HTMLElement) => void;
 }
+
+/** The `confluence:` line in a note's front matter (looked for in its first 2,000 characters). */
+const CONFLUENCE_RE = /^\uFEFF?---[ \t]*\r?\n(?:[^\n]*\n)*?confluence:[ \t]*["']?([^"'\r\n]+?)["']?[ \t]*\r?\n/;
 
 const BACKLINKS_KEY = "notes-app:backlinks-open";
 const MENTIONS_KEY = "notes-app:mentions-open";
@@ -80,6 +87,11 @@ class Pane {
   private readonly trashZone: HTMLElement;
   private readonly historyBtn: HTMLButtonElement;
   private readonly imageBtn: HTMLButtonElement;
+  private readonly calcBtn: HTMLButtonElement;
+  /** Shown when the note is linked to a Confluence page: its sync state; click for its menu. */
+  private readonly confluenceEl: HTMLButtonElement;
+  private confluenceUrl = "";
+  private confluenceFor = "";
   private readonly backlinksEl: HTMLElement;
   private readonly conflictEl: HTMLElement;
   private backlinkSeq = 0;
@@ -133,6 +145,24 @@ class Pane {
       onclick: () => picker.click(),
     });
     this.imageBtn.append(picker);
+    this.calcBtn = h("button", {
+      class: "icon-btn pane-calc",
+      title: "Calculator (decimal, hex, binary)",
+      "aria-label": "Calculator",
+      html: icons.calculator,
+      hidden: true,
+      onclick: () => this.editor && this.deps.calculator?.(this.editor.view, this.calcBtn),
+    }) as HTMLButtonElement;
+    this.confluenceEl = h(
+      "button",
+      {
+        class: "pane-confluence",
+        hidden: true,
+        onclick: () => this.notePath && this.deps.confluence?.menu(this.notePath, this.confluenceUrl, this.confluenceEl),
+      },
+      h("span", { class: "pane-confluence-dot", "aria-hidden": "true" }),
+      "Confluence",
+    ) as HTMLButtonElement;
     this.deleteBtn = h("button", {
       class: "icon-btn pane-delete",
       title: "Move to Trash",
@@ -172,7 +202,9 @@ class Pane {
         this.dotEl,
         h("span", { class: "spacer" }),
         this.langEl,
+        this.confluenceEl,
         this.imageBtn,
+        this.calcBtn,
         this.historyBtn,
         this.deleteBtn,
         h("button", {
@@ -661,7 +693,8 @@ class Pane {
       const state = b.lastError ? "error" : b.offline && b.dirty ? "offline" : b.saving ? "saving" : b.dirty ? "dirty" : "clean";
       const title = note ? extractTitle(b.doc.sliceString(0, 4000), b.path) /* the title is near the top: don't copy the whole note per keystroke */ : baseName(b.path);
       const indent = !note && this.editor ? indentOfView(this.editor.view) : null;
-      const key = JSON.stringify([b.path, title, state, b.lastError ?? "", indent]);
+      const link = note && this.deps.confluence && b.doc.length > 3 && b.doc.sliceString(0, 3) === "---" ? (CONFLUENCE_RE.exec(b.doc.sliceString(0, 2000))?.[1] ?? "") : "";
+      const key = JSON.stringify([b.path, title, state, b.lastError ?? "", indent, link]);
       if (key === this.headerDrawn) return;
       this.headerDrawn = key;
       this.deleteBtn.hidden = false;
@@ -671,6 +704,12 @@ class Pane {
       if (this.crumbsFor !== b.path) this.renderCrumbs(b.path);
       this.langEl.hidden = note;
       this.imageBtn.hidden = !note;
+      this.calcBtn.hidden = !this.deps.calculator;
+      const wasLinked = this.confluenceUrl;
+      this.confluenceUrl = link;
+      this.confluenceEl.hidden = !link;
+      if (link && (!wasLinked || this.confluenceFor !== b.path)) this.deps.confluence?.opened(b.path);
+      this.confluenceFor = link ? b.path : "";
       const lang = note ? "" : (languageName(b.path) ?? "");
       const ind = indent?.indent;
       this.langEl.textContent = ind ? `${lang} · ${ind.style === "tab" ? "Tabs" : `${ind.size} spaces`}` : lang;
@@ -686,6 +725,17 @@ class Pane {
         clean: "Saved",
       }[state];
     });
+  }
+
+  get linkedNote(): string | null {
+    return this.confluenceUrl ? this.confluenceFor || null : null;
+  }
+
+  /** How the linked page's syncing stands (the chip's colour and tooltip). */
+  setConfluence(st: { path: string; state: string; message: string }, label: string): void {
+    if (st.path !== this.notePath) return;
+    this.confluenceEl.dataset.state = st.state;
+    this.confluenceEl.title = [label, st.message].filter(Boolean).join("\n") + "\nClick for Confluence options";
   }
 
   private async onDelete(): Promise<void> {
@@ -868,6 +918,16 @@ export class PaneGrid {
 
   remeasure(): void {
     for (const pane of this.panes.values()) pane.remeasure();
+  }
+
+  /** Notes on show that are linked to Confluence pages. */
+  linkedNotes(): string[] {
+    return [...new Set([...this.panes.values()].map((p) => p.linkedNote).filter((p): p is string => Boolean(p)))];
+  }
+
+  /** A note's Confluence sync state changed. */
+  confluenceStatus(st: { path: string; state: string; message: string }, label: string): void {
+    for (const pane of this.panes.values()) pane.setConfluence(st, label);
   }
 
   /** The set of notes changed: restyle links, refresh backlinks. */

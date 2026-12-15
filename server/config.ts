@@ -39,6 +39,12 @@ export interface Config {
   jamaClientId: string;
   /** The Jama address the secret was saved for: it's only ever sent there (a changed address needs the secret again). */
   jamaSecretUrl: string;
+  /** Confluence site (e.g. https://acme.atlassian.net/wiki) for notes linked to pages. "" = not set up. */
+  confluenceUrl: string;
+  /** Atlassian account email (Cloud); "" with a Data Center personal access token. The token is in the OS credential store. */
+  confluenceEmail: string;
+  /** The Confluence site the token was saved for: it's only ever sent there. */
+  confluenceTokenUrl: string;
   /** The music player's folders. This computer only. */
   musicFolders: string[];
   /** Before several were allowed: the one music folder. Read into musicFolders, then dropped. */
@@ -80,6 +86,9 @@ export function defaults(): Config {
     jamaUrl: "",
     jamaClientId: "",
     jamaSecretUrl: "",
+    confluenceUrl: "",
+    confluenceEmail: "",
+    confluenceTokenUrl: "",
     musicFolders: [],
   };
 }

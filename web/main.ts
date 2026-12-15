@@ -19,7 +19,7 @@ import { editorForTarget, refreshGitMarks, setObsidianHost, type EditorPrefs } f
 import { imagesAround } from "./editor/images.ts";
 import type { ObsidianEditorOpts } from "./editor/obsidian.ts";
 import type { ObsidianApp } from "./obsidianapp.ts";
-import { fillTemplate, findHeading, localDate } from "../shared/markdown.ts";
+import { extractTitle, fillTemplate, findHeading, localDate } from "../shared/markdown.ts";
 import { editorCommands } from "./editor/commands.ts";
 import { allCommands, formatSequence, installKeys, keysFor, keysSuspended, onKeysChanged, onSuspend, registerCommands, type KeyCommand } from "./keys/keys.ts";
 import { startPerfMonitor } from "./perfmon.ts";
@@ -402,6 +402,7 @@ async function chooseOutsideFolder(m: typeof import("./ide.ts")): Promise<void> 
 let serverIsLocal = false;
 
 const sidebar = new Sidebar({
+  noteMenu: (path, x, y) => void showNoteMenu(path, x, y).catch((err: Error) => toast(err.message, "error")),
   setTagsHidden: (hidden) => appearance.set({ obsTagChipsHidden: hidden }),
   showTrash: () => void showTrash(),
   today: openDailyNote,
@@ -627,7 +628,53 @@ const grid = new PaneGrid({
   },
   newNote: () => showNewNote(),
   extraKeys: () => [],
+  confluence: {
+    opened: (path) => void confluenceUi().then((c) => c.opened(path)),
+    menu: (path, url, anchor) => {
+      const r = anchor.getBoundingClientRect();
+      void Promise.all([confluenceUi(), import("./ui/notemenu.ts")]).then(([c, m]) => m.showMenu(r.left, r.bottom + 4, c.menuItems(path, url), "Confluence"));
+    },
+  },
+  calculator: (view, anchor) => void import("./ui/calculator.ts").then((m) => m.toggleCalculator(view, anchor)),
 });
+
+// Notes linked to Confluence pages (web/ui/confluence.ts, loaded the first time one is shown or linked).
+let confluenceLoading: Promise<import("./ui/confluence.ts").ConfluenceUi> | null = null;
+function confluenceUi(): Promise<import("./ui/confluence.ts").ConfluenceUi> {
+  confluenceLoading ??= import("./ui/confluence.ts").then((m) => {
+    const ui = new m.ConfluenceUi();
+    ui.onStatus((st) => grid.confluenceStatus(st, m.STATE_LABEL[st.state]));
+    return ui;
+  });
+  return confluenceLoading;
+}
+// Back in the window, or every couple of minutes: pull what changed in Confluence for the linked notes on show.
+const pullLinked = () => {
+  if (!confluenceLoading || document.hidden) return;
+  void confluenceUi().then((c) => {
+    for (const p of grid.linkedNotes()) c.opened(p, 60_000);
+  });
+};
+window.addEventListener("focus", pullLinked);
+setInterval(pullLinked, 120_000);
+
+async function showNoteMenu(path: string, x: number, y: number): Promise<void> {
+  const [m, c] = await Promise.all([import("./ui/notemenu.ts"), confluenceUi()]);
+  await m.noteMenu(path, x, y, {
+    open: openNote,
+    text: noteText,
+    confluence: true,
+    linkConfluence: (p) =>
+      void noteText(p)
+        .catch(() => "")
+        .then((text) => {
+          const body = text.replace(/^\uFEFF?---[\s\S]*?\n(?:---|\.\.\.)[ \t]*\n/, "").replace(/^\s*# .*\n?/, "");
+          void c.linkDialog(p, extractTitle(text, p), !body.trim());
+        }),
+    confluenceMenu: (p, url) => c.menuItems(p, url),
+    projectLog: null,
+  });
+}
 
 setObsidianHost({
   resolve: (target) => resolveLink(target, modeNotes()) ?? resolveLink(target, notes),
@@ -1507,6 +1554,9 @@ const connectEvents = () => subscribe(
         break;
       case "note-changed":
         void buffers.remoteChanged(ev.path, ev.hash);
+        break;
+      case "confluence":
+        void confluenceUi().then((c) => c.update(ev.status));
         break;
       case "note-deleted":
         buffers.remoteDeleted(ev.path);

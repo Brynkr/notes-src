@@ -2,6 +2,8 @@
 
 import type { NoteOrder } from "../shared/order.ts";
 import type {
+  ConfluenceAccountDto,
+  ConfluenceStatusDto,
   ChangeEntry,
   MusicLibraryDto,
   MusicTagEdit,
@@ -115,6 +117,12 @@ export const api = {
   systemVolume: (client: string, watch: boolean) => call<{ available: boolean; silent: boolean | null }>("POST", "/api/system-volume", { client, watch }),
   jamaItem: (id: string) => call<JamaItemDto>("GET", `/api/jama/item?id=${q(id)}`),
   jamaTest: (body: { url?: string; clientId?: string; secret?: string }) => call<{ message: string }>("POST", "/api/jama/test", body),
+  confluenceAccount: () => call<ConfluenceAccountDto>("GET", "/api/confluence/account"),
+  setConfluenceAccount: (body: { url?: string; email?: string; token?: string }) => call<ConfluenceAccountDto & { name: string }>("PUT", "/api/confluence/account", body),
+  confluenceStatus: (path: string) => call<ConfluenceStatusDto>("GET", `/api/confluence/status?path=${q(path)}`),
+  confluenceLink: (path: string, url: string, start: "page" | "note") => call<ConfluenceStatusDto>("POST", "/api/confluence/link", { path, url, start }),
+  confluenceUnlink: (path: string) => call<ConfluenceStatusDto>("POST", "/api/confluence/unlink", { path }),
+  confluenceSync: (path: string, resolve?: "page" | "note") => call<ConfluenceStatusDto>("POST", "/api/confluence/sync", { path, resolve }),
   info: () => call<AppInfo>("GET", "/api/info"),
   status: () => call<SyncStatusDto>("GET", "/api/status"),
   list: () => call<NoteMeta[]>("GET", "/api/notes"),

@@ -28,6 +28,8 @@ export interface SidebarDeps {
   saveOrder: (o: NoteOrder) => void;
   /** Obsidian extras: collapse (or show again) the tag buttons under the search box. */
   setTagsHidden: (hidden: boolean) => void;
+  /** Right-click on a note: its menu (Confluence link, project log…). */
+  noteMenu?: (path: string, x: number, y: number) => void;
 }
 
 export class Sidebar {
@@ -106,6 +108,16 @@ export class Sidebar {
       this.newInput,
     );
     this.list = h("div", { class: "note-list", role: "listbox", "aria-label": "Notes" });
+    // One listener for every row: right-click (or the menu key) opens the note's menu.
+    this.list.addEventListener("contextmenu", (e) => {
+      const row = (e.target as Element).closest<HTMLElement>(".note-item");
+      const path = row?.dataset.path;
+      if (!row || !path || !this.deps.noteMenu) return;
+      e.preventDefault();
+      const r = row.getBoundingClientRect();
+      // The menu key has no pointer position: put the menu under the row.
+      this.deps.noteMenu(path, e.clientX || r.left + 24, e.clientY || r.bottom);
+    });
     this.tagsEl = h("div", { class: "tag-chips", role: "group", "aria-label": "Tags", hidden: true });
     this.countEl = h("span", { class: "note-count" });
     this.modeButtons = MODES.map((m) =>
