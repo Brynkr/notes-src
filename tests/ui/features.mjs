@@ -423,6 +423,8 @@ try {
     await waitFor(() => !files().includes(copy), "copy moved");
     assert.ok(fs.existsSync(path.join(notesDir, ".trash", copy)));
     await page.waitForSelector(".banner[hidden]");
+    // The list too, before the next step counts its rows (a guess at why "Home list back" timed out once).
+    await waitFor(() => page.$$eval(".note-list .note-item", (els) => !els.some((e) => /conflict/i.test(e.textContent))), "copy gone from the list");
   });
 
   await step("Home | Work switch: Work has its own notes and search", async () => {

@@ -358,7 +358,8 @@ try {
     // Close the active tab: its neighbour shows.
     await page.$eval(".pane.active .pane-tab.active .pane-tab-close", (e) => e.click());
     await waitFor(async () => !(await tabs()).some((t) => t.endsWith("plot.ts")), "closed");
-    assert.notEqual(await activeTitle(), "plot.ts");
+    // The header follows the tab strip a moment later (checked at once, this failed about 1 run in 3).
+    await waitFor(async () => (await activeTitle()) !== "plot.ts", "the neighbour shows");
   });
 
   await step("outside folders: add one from this computer, open and edit a file there, remove it from the list", async () => {
