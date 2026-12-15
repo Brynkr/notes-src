@@ -108,3 +108,18 @@ test("tabs: at most MAX_TABS per pane, oldest dropped", () => {
   assert.equal(w.active.tabs.includes("f24.py"), true);
   assert.equal(w.active.tabs.includes("f0.py"), false);
 });
+
+test("split: divider positions are kept, clamped, and survive a reload", () => {
+  const store = new Map<string, string>();
+  const storage = { getItem: (k: string) => store.get(k) ?? null, setItem: (k: string, v: string) => void store.set(k, v) } as unknown as Storage;
+  const w = new Workspace(storage);
+  assert.deepEqual(w.state.split, { col: 0.5, row: 0.5 });
+  w.setSplit({ col: 0.3 });
+  w.setSplit({ row: 2 }); // past the end: a pane can't be squeezed away
+  assert.equal(w.state.split.col, 0.3);
+  assert.ok(w.state.split.row < 0.9 && w.state.split.row > 0.5);
+  w.persist();
+  assert.deepEqual(new Workspace(storage).state.split, w.state.split);
+  store.set("notes-app:workspace:v1", JSON.stringify({ ...JSON.parse(store.get("notes-app:workspace:v1")!), split: { col: "x" } }));
+  assert.deepEqual(new Workspace(storage).state.split, { col: 0.5, row: 0.5 });
+});

@@ -10,7 +10,7 @@ import { applyEditorPrefs, createEditor, indentOfView, minimalChange, type Edito
 import type { HistoryTarget } from "./history.ts";
 import { refreshLinks, type LinkHost } from "../editor/wikilinks.ts";
 import type { BufferStore, NoteBuffer } from "../state/buffers.ts";
-import type { PaneState, Workspace } from "../state/workspace.ts";
+import { clampSplit, type PaneState, type Workspace } from "../state/workspace.ts";
 import { h, icons, modKey } from "./dom.ts";
 import { shortcutLabel } from "../keys/keys.ts";
 import { dragKind, NOTE_DRAG, PANE_DRAG, makeNoteDraggable } from "./dnd.ts";
@@ -41,7 +41,16 @@ export interface PaneDeps {
   unlinkedOn: () => boolean;
   /** Turn the first unlinked mention of note `target` in note `path` into a link. */
   linkMention: (path: string, target: string) => Promise<void>;
+  /** A note linked to a Confluence page came into view, or its chip was clicked. */
+  confluence?: { opened: (path: string) => void; menu: (path: string, url: string, anchor: HTMLElement) => void };
+  /** The calculator (beside the image button). */
+  calculator?: (view: EditorView, anchor: HTMLElement) => void;
+  /** The dictation add-on's microphone button (shown while the add-on is on). */
+  dictate?: { on: () => boolean; toggle: (view: EditorView) => void };
 }
+
+/** The `confluence:` line in a note's front matter (looked for in its first 2,000 characters). */
+const CONFLUENCE_RE = /^\uFEFF?---[ \t]*\r?\n(?:[^\n]*\n)*?confluence:[ \t]*["']?([^"'\r\n]+?)["']?[ \t]*\r?\n/;
 
 const BACKLINKS_KEY = "notes-app:backlinks-open";
 const MENTIONS_KEY = "notes-app:mentions-open";
@@ -80,6 +89,12 @@ class Pane {
   private readonly trashZone: HTMLElement;
   private readonly historyBtn: HTMLButtonElement;
   private readonly imageBtn: HTMLButtonElement;
+  private readonly calcBtn: HTMLButtonElement;
+  private readonly micBtn: HTMLButtonElement;
+  /** Shown when the note is linked to a Confluence page: its sync state; click for its menu. */
+  private readonly confluenceEl: HTMLButtonElement;
+  private confluenceUrl = "";
+  private confluenceFor = "";
   private readonly backlinksEl: HTMLElement;
   private readonly conflictEl: HTMLElement;
   private backlinkSeq = 0;
@@ -133,6 +148,33 @@ class Pane {
       onclick: () => picker.click(),
     });
     this.imageBtn.append(picker);
+    this.calcBtn = h("button", {
+      class: "icon-btn pane-calc",
+      title: "Calculator (decimal, hex, binary)",
+      "aria-label": "Calculator",
+      html: icons.calculator,
+      hidden: true,
+      onclick: () => this.editor && this.deps.calculator?.(this.editor.view, this.calcBtn),
+    }) as HTMLButtonElement;
+    this.micBtn = h("button", {
+      class: "icon-btn pane-mic",
+      title: "Dictate into this note (again to stop)",
+      "aria-label": "Dictate",
+      "aria-pressed": "false",
+      html: icons.mic,
+      hidden: true,
+      onclick: () => this.editor && this.deps.dictate?.toggle(this.editor.view),
+    }) as HTMLButtonElement;
+    this.confluenceEl = h(
+      "button",
+      {
+        class: "pane-confluence",
+        hidden: true,
+        onclick: () => this.notePath && this.deps.confluence?.menu(this.notePath, this.confluenceUrl, this.confluenceEl),
+      },
+      h("span", { class: "pane-confluence-dot", "aria-hidden": "true" }),
+      "Confluence",
+    ) as HTMLButtonElement;
     this.deleteBtn = h("button", {
       class: "icon-btn pane-delete",
       title: "Move to Trash",
@@ -172,7 +214,10 @@ class Pane {
         this.dotEl,
         h("span", { class: "spacer" }),
         this.langEl,
+        this.confluenceEl,
+        this.micBtn,
         this.imageBtn,
+        this.calcBtn,
         this.historyBtn,
         this.deleteBtn,
         h("button", {
@@ -662,7 +707,8 @@ class Pane {
       const state = b.lastError ? "error" : b.offline && b.dirty ? "offline" : b.saving ? "saving" : b.dirty ? "dirty" : "clean";
       const title = note ? extractTitle(b.doc.sliceString(0, 4000), b.path) /* the title is near the top: don't copy the whole note per keystroke */ : baseName(b.path);
       const indent = !note && this.editor ? indentOfView(this.editor.view) : null;
-      const key = JSON.stringify([b.path, title, state, b.lastError ?? "", indent]);
+      const link = note && this.deps.confluence && b.doc.length > 3 && b.doc.sliceString(0, 3) === "---" ? (CONFLUENCE_RE.exec(b.doc.sliceString(0, 2000))?.[1] ?? "") : "";
+      const key = JSON.stringify([b.path, title, state, b.lastError ?? "", indent, link]);
       if (key === this.headerDrawn) return;
       this.headerDrawn = key;
       this.deleteBtn.hidden = false;
@@ -672,6 +718,13 @@ class Pane {
       if (this.crumbsFor !== b.path) this.renderCrumbs(b.path);
       this.langEl.hidden = note;
       this.imageBtn.hidden = !note;
+      this.calcBtn.hidden = !this.deps.calculator;
+      this.micBtn.hidden = !note || !this.deps.dictate?.on();
+      const wasLinked = this.confluenceUrl;
+      this.confluenceUrl = link;
+      this.confluenceEl.hidden = !link;
+      if (link && (!wasLinked || this.confluenceFor !== b.path)) this.deps.confluence?.opened(b.path);
+      this.confluenceFor = link ? b.path : "";
       const lang = note ? "" : (languageName(b.path) ?? "");
       const ind = indent?.indent;
       this.langEl.textContent = ind ? `${lang} · ${ind.style === "tab" ? "Tabs" : `${ind.size} spaces`}` : lang;
@@ -687,6 +740,28 @@ class Pane {
         clean: "Saved",
       }[state];
     });
+  }
+
+  get linkedNote(): string | null {
+    return this.confluenceUrl ? this.confluenceFor || null : null;
+  }
+
+  /** Draw the header again (an add-on's button came or went). */
+  redrawHeader(): void {
+    this.headerDrawn = "";
+    this.refreshHeader();
+  }
+
+  setDictating(on: boolean): void {
+    this.micBtn.classList.toggle("on", on);
+    this.micBtn.setAttribute("aria-pressed", String(on));
+  }
+
+  /** How the linked page's syncing stands (the chip's colour and tooltip). */
+  setConfluence(st: { path: string; state: string; message: string }, label: string): void {
+    if (st.path !== this.notePath) return;
+    this.confluenceEl.dataset.state = st.state;
+    this.confluenceEl.title = [label, st.message].filter(Boolean).join("\n") + "\nClick for Confluence options";
   }
 
   private async onDelete(): Promise<void> {
@@ -712,9 +787,129 @@ export class PaneGrid {
   private readonly panes = new Map<string, Pane>();
   private readonly deps: PaneDeps;
 
+  /** The split-view dividers: drag to resize (double-click: back to the middle). */
+  private readonly colSplit: HTMLElement;
+  private readonly rowSplit: HTMLElement;
+
   constructor(deps: PaneDeps) {
     this.deps = deps;
-    this.el = h("div", { class: "pane-grid" });
+    this.colSplit = this.splitter("col");
+    this.rowSplit = this.splitter("row");
+    this.el = h("div", { class: "pane-grid" }, this.colSplit, this.rowSplit);
+    // Read layout only when the grid has panes to split (one pane: nothing to place).
+    if (typeof ResizeObserver !== "undefined") new ResizeObserver(() => this.el.classList.contains("multi") && this.placeSplits()).observe(this.el);
+  }
+
+  private splitter(axis: "col" | "row"): HTMLElement {
+    const el = h("div", {
+      class: `pane-split pane-split-${axis}`,
+      role: "separator",
+      tabindex: "0",
+      "aria-orientation": axis === "col" ? "vertical" : "horizontal",
+      title: "Drag to resize (double-click: equal sizes)",
+    });
+    const set = (f: number, save: boolean) => {
+      const split = { ...this.deps.workspace.state.split, [axis]: f };
+      this.applySplit(split);
+      if (save) this.deps.workspace.setSplit({ [axis]: f });
+    };
+    el.addEventListener("pointerdown", (e) => {
+      if (e.button !== 0) return;
+      e.preventDefault();
+      el.setPointerCapture(e.pointerId);
+      this.el.classList.add("splitting", `splitting-${axis}`);
+      let last = this.deps.workspace.state.split[axis];
+      const move = (ev: PointerEvent) => {
+        const span = this.splitSpan(axis);
+        if (!span) return;
+        last = clampSplit(((axis === "col" ? ev.clientX : ev.clientY) - span.start) / (span.end - span.start));
+        set(last, false);
+      };
+      const up = () => {
+        el.removeEventListener("pointermove", move);
+        el.removeEventListener("lostpointercapture", up);
+        this.el.classList.remove("splitting", `splitting-${axis}`);
+        set(last, true);
+        this.remeasure();
+      };
+      el.addEventListener("pointermove", move);
+      el.addEventListener("pointerup", up, { once: true });
+      el.addEventListener("lostpointercapture", up, { once: true });
+    });
+    el.addEventListener("dblclick", () => {
+      set(0.5, true);
+      this.remeasure();
+    });
+    el.addEventListener("keydown", (e) => {
+      const back = axis === "col" ? "ArrowLeft" : "ArrowUp";
+      const fwd = axis === "col" ? "ArrowRight" : "ArrowDown";
+      if (e.key !== back && e.key !== fwd) return;
+      e.preventDefault();
+      const step = e.shiftKey ? 0.1 : 0.02;
+      set(clampSplit(this.deps.workspace.state.split[axis] + (e.key === fwd ? step : -step)), true);
+    });
+    return el;
+  }
+
+  /** The panes either side of a divider, by grid area (layout 3 splits only its right column). */
+  private splitPanes(axis: "col" | "row"): [HTMLElement, HTMLElement] | null {
+    const { layout, panes } = this.deps.workspace.state;
+    const at = (i: number) => this.panes.get(panes[i]?.id ?? "")?.el ?? null;
+    let pair: [HTMLElement | null, HTMLElement | null] = [null, null];
+    if (axis === "col" && (layout === "2v" || layout === "3" || layout === "2x2")) pair = [at(0), at(1)];
+    if (axis === "row" && layout === "2h") pair = [at(0), at(1)];
+    if (axis === "row" && layout === "3") pair = [at(1), at(2)];
+    if (axis === "row" && layout === "2x2") pair = [at(0), at(2)];
+    return pair[0] && pair[1] ? [pair[0], pair[1]] : null;
+  }
+
+  /** Screen coordinates the divider moves between (from the first pane's start to the second's end). */
+  private splitSpan(axis: "col" | "row"): { start: number; end: number } | null {
+    const pair = this.splitPanes(axis);
+    if (!pair) return null;
+    const [a, b] = [pair[0].getBoundingClientRect(), pair[1].getBoundingClientRect()];
+    const span = axis === "col" ? { start: a.left, end: b.right } : { start: a.top, end: b.bottom };
+    return span.end - span.start > 20 ? span : null;
+  }
+
+  private applySplit(split: { col: number; row: number }): void {
+    this.el.style.setProperty("--split-c1", `minmax(0, ${split.col}fr)`);
+    this.el.style.setProperty("--split-c2", `minmax(0, ${1 - split.col}fr)`);
+    this.el.style.setProperty("--split-r1", `minmax(0, ${split.row}fr)`);
+    this.el.style.setProperty("--split-r2", `minmax(0, ${1 - split.row}fr)`);
+    if (!this.placing) this.placing = requestAnimationFrame(() => {
+      this.placing = 0;
+      this.placeSplits();
+    });
+  }
+  private placing = 0;
+
+  /** Put each divider over the gap between its panes (or hide it when this layout has none). */
+  private placeSplits(): void {
+    const pairs = { col: this.splitPanes("col"), row: this.splitPanes("row") };
+    this.colSplit.hidden = !pairs.col;
+    this.rowSplit.hidden = !pairs.row;
+    if (!pairs.col && !pairs.row) return; // one pane: no layout read
+    const grid = this.el.getBoundingClientRect();
+    for (const axis of ["col", "row"] as const) {
+      const el = axis === "col" ? this.colSplit : this.rowSplit;
+      const pair = pairs[axis];
+      if (!pair) continue;
+      const [a, b] = [pair[0].getBoundingClientRect(), pair[1].getBoundingClientRect()];
+      if (axis === "col") {
+        el.style.left = `${(a.right + b.left) / 2 - grid.left}px`;
+        el.style.top = "0px";
+        el.style.height = `${grid.height}px`;
+        el.style.width = "";
+      } else {
+        el.style.top = `${(a.bottom + b.top) / 2 - grid.top}px`;
+        // 2x2: one divider across both columns; layout 3: across the right column only.
+        const wide = this.deps.workspace.state.layout !== "3";
+        el.style.left = wide ? "0px" : `${Math.min(a.left, b.left) - grid.left}px`;
+        el.style.width = wide ? `${grid.width}px` : `${Math.max(a.right, b.right) - Math.min(a.left, b.left)}px`;
+        el.style.height = "";
+      }
+    }
   }
 
   /** Reconcile DOM panes with workspace state. DOM order never changes; grid-area places them. */
@@ -733,7 +928,7 @@ export class PaneGrid {
       if (!pane) {
         pane = new Pane(ps.id, this.deps);
         this.panes.set(ps.id, pane);
-        this.el.append(pane.el);
+        this.el.insertBefore(pane.el, this.colSplit); // panes first, dividers last (`.pane:nth-child(n)` stays the n-th pane)
         void pane.show(ps);
       } else if (pane.notePath !== ps.notePath) {
         void pane.show(ps);
@@ -743,6 +938,7 @@ export class PaneGrid {
       pane.el.classList.toggle("active", ps.id === state.activePaneId);
     });
     this.el.classList.toggle("multi", state.panes.length > 1);
+    this.applySplit(state.split);
   }
 
   applyEditorPrefs(p: EditorPrefs): void {
@@ -751,6 +947,33 @@ export class PaneGrid {
 
   remeasure(): void {
     for (const pane of this.panes.values()) pane.remeasure();
+  }
+
+  /** Header buttons that depend on add-ons (dictation switched on or off). */
+  redrawHeaders(): void {
+    for (const pane of this.panes.values()) pane.redrawHeader();
+  }
+
+  setDictating(on: boolean): void {
+    for (const pane of this.panes.values()) pane.setDictating(on);
+  }
+
+  /** The editor showing `path`: the active pane's if it does, else the first that does. */
+  viewFor(path: string): EditorView | null {
+    const active = this.panes.get(this.deps.workspace.state.activePaneId);
+    if (active?.notePath === path && active.view) return active.view;
+    for (const p of this.panes.values()) if (p.notePath === path && p.view) return p.view;
+    return null;
+  }
+
+  /** Notes on show that are linked to Confluence pages. */
+  linkedNotes(): string[] {
+    return [...new Set([...this.panes.values()].map((p) => p.linkedNote).filter((p): p is string => Boolean(p)))];
+  }
+
+  /** A note's Confluence sync state changed. */
+  confluenceStatus(st: { path: string; state: string; message: string }, label: string): void {
+    for (const pane of this.panes.values()) pane.setConfluence(st, label);
   }
 
   /** The set of notes changed: restyle links, refresh backlinks. */

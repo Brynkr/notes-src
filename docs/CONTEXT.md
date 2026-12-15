@@ -11,6 +11,8 @@ A Git-backed Markdown notes app for one owner on Windows, Linux, macOS and a Ras
 - Two modes: notes in `Home/` and `Work/`. IDE mode turns the sidebar into a file tree for code, including "outside folders" that aren't in the repo.
 - Optional add-ons, all desktop only: terminal, music player, podcast player, audiobook player.
 - Image viewer add-on (per device, off by default, works everywhere): click a picture in a note to see it over the window, hold to zoom.
+- Dictation and project logs (per device, off by default): speech into a note through a local Whisper (whisper.cpp on the desktop) or the browser's own recognition; a project log note gathers its meeting notes' decisions and actions.
+- Confluence links (any device; account per computer): right-click a note to link it to a Confluence page, then saves go to the page and page edits come back. Separate from git sync.
 - Obsidian extras (per device, off by default): link previews, heading links, #tags, unlinked mentions, link updates on rename, templates, callouts, word count, folding, random note.
 
 ## The running picture
@@ -20,7 +22,8 @@ desktop window / browser / phone ──HTTP+SSE──> server/http.ts ──> No
                                      (WebSocket: terminal)            NoteStore (all note writes)
                                                                       SyncEngine + Scheduler ──> git.ts ──> git
                                                                       Watcher, SearchIndex (SQLite FTS5)
-                                   main.ts also owns: MusicLibrary, Podcasts, Audiobooks, Terminals, OutsideFolders, GlobalKeys
+                                   main.ts also owns: MusicLibrary, Podcasts, Audiobooks, Terminals, OutsideFolders, GlobalKeys,
+                                                                      ConfluenceSync, Dictation
 ```
 - `exposed()` (other machines can reach the server, e.g. the Pi) turns off the desktop-only features. Their routes answer 403.
 - `NotesRuntime` (`server/runtime.ts`) holds everything tied to one notes folder. Settings can stop it and start another without restarting the process.
@@ -32,8 +35,8 @@ desktop window / browser / phone ──HTTP+SSE──> server/http.ts ──> No
 |---|---|
 | Notes, `.trash/`, each mode's `.notes-order` (pins, order), `images/`, `.podcasts/<machine>.json` | the notes repo, committed by sync |
 | Settings (`config.json`) | `configDir()`: `%APPDATA%\notes-app`, `~/.config/notes-app` |
-| Search index, note cache, logs (`logs/notes.log`), music cache, `podcasts/` (state, feeds, downloads, art), `audiobooks/` (its folders, where each book got to, the tag and chapter cache; per computer, not synced) | `dataDir()`: `%LOCALAPPDATA%\notes-app`, `~/.local/share/notes-app` |
-| Secrets (Jama API secret) | the OS credential store (`server/secrets.ts`) |
+| Search index, note cache, logs (`logs/notes.log`), music cache, `confluence.json` (which notes are linked to which page, per computer), `podcasts/` (state, feeds, downloads, art), `audiobooks/` (its folders, where each book got to, the tag and chapter cache; per computer, not synced) | `dataDir()`: `%LOCALAPPDATA%\notes-app`, `~/.local/share/notes-app` |
+| Secrets (Jama API secret, Confluence API token) | the OS credential store (`server/secrets.ts`) |
 | Layout, open panes, appearance prefs, players' "now playing" | the page's `localStorage` (`notes-app:*:v1` keys), per device |
 
 ## Module map
@@ -49,12 +52,14 @@ The biggest files are marked ⚠. Search them with Grep and read line ranges rat
 - `sync.ts`: `SyncEngine` (commit, fetch, merge, conflict copies, merges `.notes-order` and podcast files, push and retry) and `SyncScheduler` (idle, interval, focus, shutdown).
 - `watcher.ts` (fs.watch and rescans), `search.ts` (FTS5), `settings.ts` (validate, clone or adopt, remote), `config.ts` (config, flags, dirs, password hash).
 - `log.ts` (event log), `diagnostics.ts` (route timings), `appwindow.ts` (opening the native window), `sea.ts` (single-executable mode).
+- `confluence.ts`: `ConfluenceClient` (Cloud v2 / Data Center v1 REST, Basic or Bearer) and `ConfluenceSync` (link, pull/push/conflict per note, 3 s after a save; state in `confluence.json`). `dictation.ts`: runs whisper.cpp on posted WAV, one at a time.
 - IDE mode: `folders.ts` (outside folders), `projectgit.ts` (git for those: commit, pull, push; never destructive), `editorconfig.ts`.
 - Add-ons: `terminal.ts` and `ws.ts` (PTY helper and WebSocket), `music.ts`, `musictags.ts` (library and tag readers) and `musicwrite.ts` (writes edited tags into the owner's files; loaded on first edit), `podcasts.ts` ⚠ and `feeds.ts` (podcast library, Apple directory, RSS/Atom/OPML parser), `audiobooks.ts` and `audiobooktags.ts` (audiobook library: files grouped into books, positions, cache; chapters and narrator from M4B and MP3; nothing read until a page asks), `hotkeys.ts` (system-wide keys via `notes-hotkeys.exe`), `sysvolume.ts` (watches the computer's volume while a window plays, for pause at 0: `notes-volume.exe`, `wpctl`/`pactl`/`amixer`, `osascript`), `jama.ts` (Jama hover previews), `secrets.ts`.
 
 **shared/** (used by both sides; pure, unit-tested)
 - `types.ts`: every API and event type. Change this first when an API changes.
 - `files.ts` (which files count as notes, text or hidden), `modes.ts` (Home/Work), `markdown.ts` (titles, front matter), `links.ts` (`[[wiki links]]`), `fuzzy.ts`, `tables.ts` (splitting and lining up Markdown tables).
+- `confluence.ts` (Confluence storage XHTML ↔ Markdown; unknown blocks pass through as ```` ```confluence ```` fences), `projectlog.ts` (project log front matter, meeting notes, the generated log section), `calc.ts` (the calculator's BigInt expression parser).
 - `order.ts` (sidebar order file and its merge), `podcastsync.ts` (podcast file and its merge), `musicdupes.ts` (finding duplicate songs), `conflicts.ts`, `diff.ts`, `grep.ts`, `gitproblems.ts`, `podcasts.ts` (genres, countries), `version.ts`.
 
 **web/**
@@ -62,7 +67,8 @@ The biggest files are marked ⚠. Search them with Grep and read line ranges rat
 - `api.ts`: fetch wrappers, one per route.
 - `state/`: `buffers.ts` (one buffer per open file, autosave, crash stash), `workspace.ts` (layout, panes, tabs), `navhistory.ts` (Alt+Left/Right back and forward), `mode.ts`, `ide.ts`.
 - `editor/`: `cm.ts` (CodeMirror setup; panes sharing a buffer replay edits), `wikilinks.ts`, `images.ts` (paste, previews, and `imagesAround` for the viewer), `tasks.ts`, `jama.ts`, `commands.ts`, `symbols.ts`, `codeextras.ts`, `lazylang.ts` and `languages.ts` (parsers load on demand), `minimap.ts`, `tabkey.ts` (the Tab key: spaces at the cursor in notes, bullet lines indent whole; Settings → Editor), `tables.ts` (Markdown table styling and Tab/Enter keys; the editing in `tableedit.ts` loads once a table shows).
-- `ui/`: `panes.ts`, `sidebar.ts`, `statusbar.ts`, `switcher.ts`, `palette.ts`, `settings.ts`, `appearance.ts` (the top bar with the Appearance and Settings buttons; the Appearance dialog, including the add-on switches), `keyboard.ts`, `history.ts`, `trash.ts`, `diagnostics.ts`, `explorer.ts` and `findinfiles.ts` and `diffview.ts` (IDE mode), `terminal.ts`, `music.ts` ⚠, `musicedit.ts` (the song details / rename artist dialog), `musicdupes.ts` (Duplicates…: take extra copies out of the library), `podcasts.ts` ⚠ (1.9k lines), `audiobooks.ts` ⚠ (1.5k lines; the audiobook add-on: player, bar, library and book pages), `playerparts.ts` (what the podcast and audiobook players share: icons, time formats, speed and sleep controls), `imageviewer.ts` (the image viewer add-on, its own chunk; the zoom sums in `imagezoom.ts`), `dom.ts` (the `h()` helper and icons).
+- `ui/`: `panes.ts`, `sidebar.ts`, `statusbar.ts`, `switcher.ts`, `palette.ts`, `settings.ts`, `appearance.ts` (the top bar with the Appearance and Settings buttons), `appearancepanel.ts` (the Appearance dialog with the add-on switches; its own chunk, loaded on first open), `keyboard.ts`, `history.ts`, `trash.ts`, `diagnostics.ts`, `explorer.ts` and `findinfiles.ts` and `diffview.ts` (IDE mode), `terminal.ts`, `music.ts` ⚠, `musicedit.ts` (the song details / rename artist dialog), `musicdupes.ts` (Duplicates…: take extra copies out of the library), `podcasts.ts` ⚠ (1.9k lines), `audiobooks.ts` ⚠ (1.5k lines; the audiobook add-on: player, bar, library and book pages), `playerparts.ts` (what the podcast and audiobook players share: icons, time formats, speed and sleep controls), `imageviewer.ts` (the image viewer add-on, its own chunk; the zoom sums in `imagezoom.ts`), `dom.ts` (the `h()` helper and icons).
+- On-demand UI chunks for this group: `ui/notemenu.ts` (a note's right-click menu), `ui/confluence.ts` (link dialog, chip menu, account dialog), `ui/calculator.ts` (the title bar's calculator popover), `ui/dictation.ts` (recording, chunking, Whisper or browser speech, project log actions). `editor/urlclick.ts`: Ctrl/Cmd+click a web address opens it. Split-view divider sizes are `split` in `state/workspace.ts`.
 - `appearance/prefs.ts` (every per-device pref, with validation) and `themes.ts` (colours, contrast-checked). `keys/keys.ts` is the rebindable key table.
 - Obsidian extras (Appearance switch; both load on demand): `editor/obsidian.ts` (hover preview, heading completion, #tags, callouts, folding) and `obsidianapp.ts` (word count, link-rename offer, templates, random note). Pure helpers in `shared/markdown.ts` (tags, headings, templates) and `shared/links.ts` (`renameLinks`, `findMentions`).
 - `pauseatzero.ts`: pause at volume 0 for the players (music, podcasts, audiobooks) (their own volume, and the computer's from `system-volume` events; wired in `main.ts`).
@@ -107,7 +113,7 @@ The biggest files are marked ⚠. Search them with Grep and read line ranges rat
 
 - **Keep output small.** For example, `npm test 2>&1 | grep -E "^ℹ (tests|pass|fail)|^not ok|✖"`. UI suites print one line per step: grep for `FAILED|All .* passed`. Run long suites in the background and write the log to a file.
 - **Fakes, nothing online:**
-  - `tests/fakejama.mjs`
+  - `tests/fakejama.mjs`, `tests/fakeconfluence.mjs` (Cloud and Data Center page API), `tests/fakewhisper.mjs` (stands in for whisper-cli)
   - `tests/fakepodcasts.mjs`: feeds, audio, the directory. `NOTES_PODCAST_DIRECTORY` points the app at it.
   - `tests/musicfiles.ts`, `tests/audiobookfiles.ts` (M4B with either kind of chapters, MP3 with CHAP frames)
   - `tests/helpers.ts`: `makeWorld()` gives a bare remote plus clones A and B.

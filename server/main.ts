@@ -9,7 +9,7 @@ import os from "node:os";
 import path from "node:path";
 import readline from "node:readline";
 import { fileURLToPath } from "node:url";
-import type { AppInfo, SettingsDto, SettingsPatch, SettingsResult } from "../shared/types.ts";
+import type { AppInfo, ConfluenceAccountDto, DictationConfigDto, SettingsDto, SettingsPatch, SettingsResult } from "../shared/types.ts";
 import { BUILD, VERSION } from "../shared/version.ts";
 import {
   configFile,
@@ -36,6 +36,8 @@ import { Audiobooks } from "./audiobooks.ts";
 import { GlobalKeys } from "./hotkeys.ts";
 import { SystemVolume } from "./sysvolume.ts";
 import { JAMA_SECRET_KEY, JamaClient } from "./jama.ts";
+import { Dictation, DictationError, findOnPath } from "./dictation.ts";
+import { CONFLUENCE_TOKEN_KEY, ConfluenceClient, ConfluenceError, ConfluenceSync, normalizeSiteUrl, type ConfluenceCreds } from "./confluence.ts";
 import { MemorySecrets, systemSecrets } from "./secrets.ts";
 import { isSea, seaAsset } from "./sea.ts";
 import {
@@ -204,6 +206,9 @@ async function serve(cli: Cli, initialFileCfg: Partial<Config>): Promise<void> {
       jamaUrl: cfg.jamaUrl ?? "",
       // Still being read from the credential store (undefined) counts as set: a missing one shows in the card.
       jamaPreview: Boolean(cfg.jamaUrl && cfg.jamaClientId && cfg.jamaSecretUrl === cfg.jamaUrl && jamaSecret !== null),
+      confluence: Boolean(cfg.confluenceUrl && cfg.confluenceTokenUrl === cfg.confluenceUrl && confluenceToken !== null),
+      dictation: !exposed(),
+      whisperReady: !exposed() && dictation.problem() === null,
     };
   }
 
@@ -402,6 +407,93 @@ async function serve(cli: Cli, initialFileCfg: Partial<Config>): Promise<void> {
   // Read it in the background, so /api/info knows whether previews are set up.
   if (cfg.jamaClientId) void getJamaSecret();
 
+  // Notes linked to Confluence pages. Like Jama's secret, the API token is only
+  // in the OS credential store and only ever sent to the site it was saved for.
+  let confluenceToken: string | null | undefined;
+  let confluenceTokenLoading: Promise<string | null> | null = null;
+  function getConfluenceToken(): Promise<string | null> {
+    if (confluenceToken !== undefined) return Promise.resolve(confluenceToken);
+    confluenceTokenLoading ??= secrets
+      .get(CONFLUENCE_TOKEN_KEY)
+      .catch((err) => {
+        console.error(`Confluence token: ${(err as Error).message}`);
+        return null;
+      })
+      .then((v) => (confluenceToken ??= v));
+    return confluenceTokenLoading;
+  }
+  async function confluenceCreds(): Promise<ConfluenceCreds> {
+    const t = await getConfluenceToken();
+    return { url: cfg.confluenceUrl ?? "", email: cfg.confluenceEmail ?? "", token: t && cfg.confluenceTokenUrl && cfg.confluenceTokenUrl === cfg.confluenceUrl ? t : null };
+  }
+  const confluenceClient = new ConfluenceClient({ creds: confluenceCreds });
+  const confluence = new ConfluenceSync({
+    client: confluenceClient,
+    store: () => runtime?.store ?? null,
+    stateFile: path.join(dataDir(), "confluence.json"),
+    written: (p, hash) => {
+      runtime?.saved([p]);
+      app.broadcast({ type: "note-changed", path: p, hash });
+      app.broadcast({ type: "notes-changed" });
+    },
+    changed: (status) => app.broadcast({ type: "confluence", status }),
+  });
+  if (cfg.confluenceUrl) void getConfluenceToken();
+  // Dictation through a local Whisper (desktop only, like the players).
+  const dictationConfig = (): DictationConfigDto => ({ whisperPath: cfg.whisperPath || findOnPath(), whisperModel: cfg.whisperModel ?? "", language: cfg.dictationLanguage || "auto" });
+  const dictation = new Dictation({ config: dictationConfig });
+  const dictationSettings = {
+    get: dictationConfig,
+    set(patch: Partial<DictationConfigDto>): DictationConfigDto {
+      const file = (v: unknown, what: string) => {
+        const s = String(v ?? "").trim().replace(/^"(.*)"$/, "$1");
+        if (s && !path.isAbsolute(s)) throw new DictationError(`${what}: give the whole path (e.g. C:\\whisper\\${what === "Program" ? "whisper-cli.exe" : "ggml-base.en.bin"}).`, 400);
+        if (s && !fs.existsSync(s)) throw new DictationError(`${what}: there's no file at ${s}.`, 400);
+        return s;
+      };
+      const saved: Partial<Config> = {};
+      if (patch.whisperPath !== undefined) saved.whisperPath = file(patch.whisperPath, "Program");
+      if (patch.whisperModel !== undefined) saved.whisperModel = file(patch.whisperModel, "Model");
+      if (patch.language !== undefined) saved.dictationLanguage = String(patch.language).trim().toLowerCase().replace(/[^a-z-]/g, "").slice(0, 10);
+      cfg = { ...cfg, ...saved };
+      saveConfigFile({ ...loadConfigFile(), ...saved });
+      return dictationConfig();
+    },
+  };
+  const confluenceAccount = {
+    async get(): Promise<ConfluenceAccountDto> {
+      const c = await confluenceCreds();
+      return { url: c.url, email: c.email, tokenSet: Boolean(c.token), tokenStore: (await secrets.available().catch(() => false)) ? secrets.name : null };
+    },
+    /** Check the account against the site, then save it (token: undefined keeps the saved one, "" removes it). Returns the account's name. */
+    async set(patch: { url?: unknown; email?: unknown; token?: unknown }): Promise<string> {
+      const url = patch.url === undefined ? (cfg.confluenceUrl ?? "") : normalizeSiteUrl(patch.url);
+      const email = patch.email === undefined ? (cfg.confluenceEmail ?? "") : String(patch.email ?? "").trim().slice(0, 200);
+      if (email && !/^[^\s@]+@[^\s@]+$/.test(email)) throw new ConfluenceError("That email doesn't look right.", 400);
+      let token: string | null;
+      if (patch.token === undefined) token = (await confluenceCreds()).token && url === cfg.confluenceTokenUrl ? await getConfluenceToken() : null;
+      else token = String(patch.token ?? "").trim() || null;
+      if (token && token.length > 1000) throw new ConfluenceError("That token is too long.", 400);
+      let who = "";
+      if (url) {
+        if (!token) throw new ConfluenceError(patch.token === undefined && url !== cfg.confluenceTokenUrl ? "Enter the API token again for a different site." : "Enter an API token.", 400);
+        who = await new ConfluenceClient({ creds: async () => ({ url, email, token }) }).whoAmI();
+      }
+      try {
+        if (url && token) await secrets.set(CONFLUENCE_TOKEN_KEY, token);
+        else await secrets.delete(CONFLUENCE_TOKEN_KEY);
+      } catch (err) {
+        throw new ConfluenceError(`Couldn't save the token in ${secrets.name}: ${(err as Error).message}`, 500);
+      }
+      confluenceToken = url ? token : null;
+      const saved = { confluenceUrl: url, confluenceEmail: email, confluenceTokenUrl: url && token ? url : "" };
+      cfg = { ...cfg, ...saved };
+      saveConfigFile({ ...loadConfigFile(), ...saved });
+      log("confluence", url ? `account set for ${new URL(url).host}` : "account removed");
+      return who;
+    },
+  };
+
   // The music player's library (desktop only too). Tags are cached in the data folder.
   const music = new MusicLibrary({ cacheFile: path.join(dataDir(), "music-library.json"), onChange: (version) => app.broadcast({ type: "music-changed", version }) });
   // The podcast player (desktop only too): follows, positions and downloads in the data folder.
@@ -454,6 +546,10 @@ async function serve(cli: Cli, initialFileCfg: Partial<Config>): Promise<void> {
     systemVolume: () => (exposed() ? null : systemVolume),
     jama: () => jama,
     jamaUrl: () => cfg.jamaUrl ?? "",
+    confluence: () => confluence,
+    confluenceAccount,
+    dictation: () => (exposed() ? null : dictation),
+    dictationSettings,
     starting: () => starting,
     stopping: () => stopping,
     outside: () => (exposed() ? null : outside),
