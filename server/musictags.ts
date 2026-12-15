@@ -190,6 +190,32 @@ function terminator(b: Buffer, from: number, enc: number): [number, number] {
   return i < 0 ? [b.length, b.length] : [i, i + 1];
 }
 
+/**
+ * Do ID3v2.4 frames run cleanly from `pos` to the tag's end (or to zero
+ * padding) when their sizes are read this way? Only frame headers are read.
+ */
+async function framesRunToEnd(src: Source, pos: number, limit: number, plain: boolean): Promise<boolean> {
+  for (let n = 0; n < 4096; n++) {
+    if (pos === limit) return true;
+    if (pos + 10 > limit) return restIsZero(src, pos, limit);
+    const h = await src.read(pos, 10);
+    if (h.length < 10) return false;
+    if (h[0] === 0) return restIsZero(src, pos, limit);
+    if (!/^[A-Z0-9]{4}$/.test(h.subarray(0, 4).toString("latin1"))) return false;
+    if (!plain && (h[4] | h[5] | h[6] | h[7]) & 0x80) return false;
+    pos += 10 + (plain ? h.readUInt32BE(4) : syncsafe(h, 4));
+    if (pos > limit) return false;
+  }
+  return false;
+}
+/** Padding: zeros to the tag's end (the first 4 KB and the last bytes are looked at). */
+async function restIsZero(src: Source, pos: number, limit: number): Promise<boolean> {
+  const head = await src.read(pos, Math.min(4096, limit - pos));
+  if (!head.every((x) => x === 0)) return false;
+  if (limit - pos <= 4096) return true;
+  return (await src.read(limit - 64, 64)).every((x) => x === 0);
+}
+
 async function parseId3v2(src: Source, wantCover: boolean): Promise<{ parsed: Parsed; end: number }> {
   const h = await src.read(0, 10);
   const ver = h[3];
@@ -207,12 +233,20 @@ async function parseId3v2(src: Source, wantCover: boolean): Promise<{ parsed: Pa
   const limit = 10 + size;
   const headLen = ver === 2 ? 6 : 10;
   const text: Record<string, string> = {};
+  let plainSizes: boolean | null = null; // 2.4 only: decided at the first frame where it matters
   while (pos + headLen <= limit) {
     const fh = await src.read(pos, headLen);
     if (fh.length < headLen || fh[0] === 0) break; // end of a cut-short file, or padding
     const id = fh.subarray(0, ver === 2 ? 3 : 4).toString("latin1");
-    const len = ver === 2 ? fh.readUIntBE(3, 3) : ver === 4 ? syncsafe(fh, 4) : fh.readUInt32BE(4);
     const body = pos + headLen;
+    let len = ver === 2 ? fh.readUIntBE(3, 3) : ver === 4 ? syncsafe(fh, 4) : fh.readUInt32BE(4);
+    if (ver === 4 && plainSizes === null && fh.readUInt32BE(4) !== len) {
+      // 2.4 sizes are syncsafe (7 bits a byte), but old iTunes wrote plain ones. The two only differ
+      // from 128 bytes up (a picture, usually). At the first such frame, see which reading takes the
+      // frames cleanly to the tag's end: read the wrong way, everything after the picture was lost.
+      plainSizes = !(await framesRunToEnd(src, pos, limit, false)) && (await framesRunToEnd(src, pos, limit, true));
+    }
+    if (plainSizes) len = fh.readUInt32BE(4);
     pos = body + len;
     if (len <= 0 || pos > limit) break;
     const isPic = id === "APIC" || id === "PIC";

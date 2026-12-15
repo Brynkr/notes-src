@@ -3,7 +3,6 @@
 // edit is replayed into the other views of the same buffer. One document,
 // many views, so two panes can never overwrite each other.
 
-import { closeBrackets, closeBracketsKeymap } from "@codemirror/autocomplete";
 import { defaultKeymap, history, historyField, historyKeymap, undoDepth as undoDepthOf } from "@codemirror/commands";
 import { ownedRuns } from "./commands.ts";
 import { markdown, markdownLanguage } from "@codemirror/lang-markdown";
@@ -26,7 +25,7 @@ import { taskCheckboxes } from "./tasks.ts";
 import { markdownTables } from "./tables.ts";
 import { underscoreRules } from "./rules.ts";
 import { tabKey, tabOptions } from "./tabkey.ts";
-import { linkAtCursor, setHeadingCompleter, wikiLinks, type LinkHost } from "./wikilinks.ts";
+import { hurryOnKey, linkAtCursor, loadTypingAids, setHeadingCompleter, wikiLinks, type LinkHost } from "./wikilinks.ts";
 
 /** Marks transactions that replay another pane's edit, so they aren't echoed back. */
 const fromOtherPane = Annotation.define<boolean>();
@@ -261,12 +260,31 @@ function setMinimap(view: EditorView, on: boolean): void {
   );
 }
 
+/**
+ * Closing brackets and quotes: its code (./typingaids.ts) loads just after
+ * start-up, so the slot is empty for the first moments of the first editor.
+ */
+const bracketSlot = new Compartment();
+let typingAids: typeof import("./typingaids.ts") | null = null;
+const wantsBrackets = new WeakMap<EditorView, boolean>();
+const bracketsExtension = (on: boolean): Extension => (on && typingAids ? typingAids.brackets() : []);
+/** Turns bracket closing on in an editor made before its code had loaded. */
+function bracketsWhenLoaded(view: EditorView): void {
+  if (typingAids) return;
+  loadTypingAids().then(
+    (m) => {
+      typingAids = m;
+      if (wantsBrackets.get(view) && view.dom.isConnected) view.dispatch({ effects: bracketSlot.reconfigure(m.brackets()) });
+    },
+    () => undefined,
+  );
+}
+
 function prefsExtension(p: EditorPrefs, code: boolean): Extension {
   const spell = p.spellcheck && !code && !p.performance;
   return [
     p.lineNumbers || code ? [lineNumbers(), highlightActiveLineGutter()] : [],
     p.activeLine && !p.performance ? highlightActiveLine() : [],
-    p.closeBrackets ? [closeBrackets(), keymap.of(closeBracketsKeymap)] : [],
     p.underscoreRules && !code ? underscoreRules : [],
     // Low: a language's own unit (Python) and a code file's known indent come first.
     Prec.low(indentUnit.of(" ".repeat(p.tabSize))),
@@ -309,7 +327,8 @@ function setObsidian(view: EditorView, o: ObsidianEditorOpts | null): void {
 /** Apply new editor options to an open editor (and re-measure after font changes). */
 export function applyEditorPrefs(view: EditorView, p: EditorPrefs): void {
   const code = view.state.facet(isCodeEditor);
-  const effects = [prefsSlot.reconfigure(prefsExtension(p, code))];
+  wantsBrackets.set(view, p.closeBrackets);
+  const effects = [prefsSlot.reconfigure(prefsExtension(p, code)), bracketSlot.reconfigure(bracketsExtension(p.closeBrackets))];
   const perfChanged = perfApplied.get(view) !== p.performance;
   if (perfChanged) {
     perfApplied.set(view, p.performance);
@@ -371,6 +390,8 @@ export function createEditor(opts: {
         crosshairCursor(),
         dropCursor(),
         prefsSlot.of(prefsExtension(opts.prefs, code)),
+        bracketSlot.of(bracketsExtension(opts.prefs.closeBrackets)),
+        hurryOnKey,
         mapSlot.of([]),
         extrasSlot.of(extrasExtension(opts.prefs.performance, code ? null : buffer.path)),
         indentOnInput(),
@@ -441,6 +462,10 @@ export function createEditor(opts: {
       if (docListeners.size && trs.some((tr) => tr.docChanged)) for (const f of docListeners) f(v);
     },
   });
+
+  wantsBrackets.set(view, opts.prefs.closeBrackets);
+  if (!typingAids) bracketsWhenLoaded(view);
+  else if (state) view.dispatch({ effects: bracketSlot.reconfigure(bracketsExtension(opts.prefs.closeBrackets)) }); // a kept state may predate the load
 
   let reportTimer: ReturnType<typeof setTimeout> | null = null;
   let destroyed = false;

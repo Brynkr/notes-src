@@ -163,6 +163,8 @@ try {
   });
 
   await step("[[ completion inserts a link to an existing note", async () => {
+    // Its code (and bracket closing) isn't in the start-up JavaScript: it is fetched once the app is idle.
+    await waitFor(() => page.evaluate(() => performance.getEntriesByType("resource").some((r) => /\/chunks\/typingaids-/.test(r.name))), "typing aids loaded by themselves");
     await page.click(".pane.active .cm-content");
     await combo(["Control"], "End");
     await page.keyboard.type("\nAlso [[week");
