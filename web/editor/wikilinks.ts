@@ -2,9 +2,9 @@
 // different), Ctrl/Cmd+click or Alt+Enter to follow, and completion of note
 // titles after typing "[[".
 
-import { autocompletion, type CompletionContext, type CompletionResult } from "@codemirror/autocomplete";
+import type { CompletionContext, CompletionResult } from "@codemirror/autocomplete";
 import { syntaxTree } from "@codemirror/language";
-import { RangeSetBuilder, StateEffect, type Extension } from "@codemirror/state";
+import { Compartment, RangeSetBuilder, StateEffect, type Extension } from "@codemirror/state";
 import { Decoration, EditorView, ViewPlugin, type DecorationSet, type ViewUpdate } from "@codemirror/view";
 import { parseWikiLinks } from "../../shared/links.ts";
 import type { NoteMeta } from "../../shared/types.ts";
@@ -27,12 +27,50 @@ export function setHeadingCompleter(f: Completer | null): void {
 /** Dispatch to redraw link styling after the set of notes changes. */
 export const refreshLinks = StateEffect.define<null>();
 
+// Completion of titles after "[[" and bracket closing (./typingaids.ts) bring
+// in CodeMirror's completion code, 36 KB. It loads once the app is idle, or at
+// the first key pressed in an editor, and is then switched on in every editor:
+// not part of start-up.
+const completeSlot = new Compartment();
+let hurry: (() => void) | null = null;
+let aidsCode: Promise<typeof import("./typingaids.ts")> | null = null;
+export function loadTypingAids(): Promise<typeof import("./typingaids.ts")> {
+  return (aidsCode ??= new Promise<void>((go) => {
+    hurry = go;
+    if (typeof requestIdleCallback === "function") requestIdleCallback(() => go(), { timeout: 2000 });
+    else setTimeout(go, 600);
+  })
+    .then(() => import("./typingaids.ts"))
+    .catch((err) => {
+      aidsCode = null; // offline before it was ever loaded: the next editor tries again
+      throw err;
+    }));
+}
+/** A key was pressed in an editor: don't wait for an idle moment. */
+export const hurryOnKey = EditorView.domEventHandlers({
+  keydown() {
+    hurry?.();
+    hurry = null;
+    return false;
+  },
+});
+
 export function wikiLinks(host: LinkHost): Extension {
   const plugin = ViewPlugin.fromClass(
     class {
       decorations: DecorationSet;
+      private gone = false;
       constructor(view: EditorView) {
         this.decorations = build(view, host);
+        loadTypingAids().then(
+          (m) => {
+            if (!this.gone) view.dispatch({ effects: completeSlot.reconfigure(m.linkCompletion(host, () => headingCompleter)) });
+          },
+          () => undefined,
+        );
+      }
+      destroy() {
+        this.gone = true;
       }
       update(u: ViewUpdate) {
         // Only what's on screen is styled, so scrolling and a further-parsed tree (fences) count too.
@@ -57,7 +95,7 @@ export function wikiLinks(host: LinkHost): Extension {
     },
   });
 
-  return [plugin, clicks, autocompletion({ override: [completeTitles(host), (ctx) => (headingCompleter ? headingCompleter(ctx) : null)], activateOnTyping: true, icons: false })];
+  return [plugin, clicks, completeSlot.of([])];
 }
 
 /**
@@ -110,29 +148,4 @@ export function linkAtCursor(view: EditorView): { target: string; heading: strin
     if (pos >= line.from + link.from && pos <= line.from + link.to) return { target: link.target, heading: link.heading };
   }
   return null;
-}
-
-function completeTitles(host: LinkHost) {
-  return (ctx: CompletionContext): CompletionResult | null => {
-    const before = ctx.matchBefore(/\[\[[^\[\]\n|#]*$/);
-    if (!before) return null;
-    const from = before.from + 2;
-    const after = ctx.state.sliceDoc(ctx.pos, ctx.pos + 2);
-    const seen = new Set<string>();
-    const options = host
-      .notes()
-      .filter((n) => !n.conflict && !seen.has(n.title.toLowerCase()) && (seen.add(n.title.toLowerCase()), true))
-      .map((n) => ({
-        label: n.title,
-        detail: n.path.includes("/") ? n.path.slice(0, n.path.lastIndexOf("/")) : undefined,
-        apply: (view: EditorView, _c: unknown, f: number, t: number) => {
-          const insert = after === "]]" ? n.title : `${n.title}]]`;
-          view.dispatch({
-            changes: { from: f, to: t, insert },
-            selection: { anchor: f + n.title.length + 2 },
-          });
-        },
-      }));
-    return { from, options, validFor: /^[^\[\]\n|#]*$/ };
-  };
 }

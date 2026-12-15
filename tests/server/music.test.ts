@@ -5,7 +5,7 @@ import { describe, test } from "node:test";
 import { MusicLibrary, trackDto } from "../../server/music.ts";
 import { readCover, readTags } from "../../server/musictags.ts";
 import { tempDir } from "../helpers.ts";
-import { flac, id3v1, id3v23, m4a, mp3Frames, opus, PNG, wav } from "../musicfiles.ts";
+import { flac, id3Tag, id3Text, id3v1, id3v23, m4a, mp3Frames, opus, PNG, wav } from "../musicfiles.ts";
 
 async function withFiles(files: Record<string, Buffer>, fn: (dir: string) => Promise<void>): Promise<void> {
   const dir = await tempDir("notes-music-");
@@ -116,6 +116,21 @@ describe("music tags", () => {
       assert.equal((await readTags(path.join(dir, "k.mp3"))).title, "Cut s", "the title itself was cut");
     });
   });
+});
+
+describe("music tags: ID3v2.4 frame sizes", () => {
+  // A 300-byte picture frame: plain, its size is 00 00 01 2C; read as syncsafe that is 172.
+  const picture = Buffer.concat([Buffer.from([0]), Buffer.from("image/png\0", "latin1"), Buffer.from([3, 0]), PNG, Buffer.alloc(300 - 13 - PNG.length)]);
+  const frames: [string, Buffer][] = [["TIT2", id3Text("Song")], ["APIC", picture], ["TALB", id3Text("Album")], ["TPE1", id3Text("Artist")]];
+  for (const [what, opts] of [["plain sizes, as old iTunes wrote them", { plainSizes: true, padding: 64 }], ["plain sizes, no padding", { plainSizes: true }], ["proper (syncsafe) sizes", { padding: 600 }]] as const) {
+    test(`${what}: the frames after the picture are read`, async () => {
+      await withFiles({ "v.mp3": Buffer.concat([id3Tag(4, frames, opts), mp3Frames(10)]) }, async (dir) => {
+        const t = await readTags(path.join(dir, "v.mp3"));
+        assert.deepEqual([t.title, t.album, t.artist, t.cover], ["Song", "Album", "Artist", true]);
+        assert.equal((await readCover(path.join(dir, "v.mp3")))?.mime, "image/png");
+      });
+    });
+  }
 });
 
 describe("music library", () => {
