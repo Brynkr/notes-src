@@ -22,6 +22,7 @@ const BIG_LINES = 8000;
 const BUDGET = {
   startJsKB: 620,
   listShown: 2500,
+  listRows: 120, // note rows in the page at start-up (80 are made; it was every note)
   openBig: 1200,
   openSmall: 250,
   keyMainThread: 25, // main-thread time per typed character, small note (mostly the browser itself)
@@ -185,6 +186,33 @@ try {
   });
   record("start-up JavaScript", jsBytes / 1024, BUDGET.startJsKB, "KB");
   if (jsBytes / 1024 > BUDGET.startJsKB) console.log(await page.evaluate(() => performance.getEntriesByType("resource").filter((r) => r.name.endsWith(".js")).map((r) => `${r.name} ${r.initiatorType} ${r.decodedBodySize}`).join(" | ")));
+
+  // The list has rows only for the notes near the view; the rest are made as it is scrolled.
+  const listRows = () => page.$$eval(".note-list .note-item", (els) => els.length);
+  record("note rows made at start-up", await listRows(), BUDGET.listRows, "");
+  assert.equal(await page.$eval(".note-count", (e) => e.textContent), String(NOTES + 1), "the count is of every note");
+  const tall = await page.$eval(".note-list", (e) => e.scrollHeight / e.clientHeight);
+  assert.ok(tall > 20, `the scrollbar stands for the whole list (${tall.toFixed(1)} screens)`);
+  // Drag the scrollbar to the end: the last notes are there, and every row in between.
+  await page.$eval(".note-list", (e) => (e.scrollTop = e.scrollHeight));
+  await waitFor(async () => (await listRows()) === NOTES + 1, "every row made after scrolling to the end");
+  assert.equal(await page.$(".note-list-more"), null, "no spacer once every row is made");
+  // Back at the top, the next redraw lets the far rows go again.
+  await page.$eval(".note-list", (e) => (e.scrollTop = 0));
+  await page.reload({ waitUntil: "domcontentloaded" });
+  await page.waitForSelector(".note-item");
+  assert.equal(await listRows(), 80);
+  // Arrow keys from the search box walk past the last row made: the next ones are made as the cursor reaches them.
+  await page.focus(".search-input");
+  for (let i = 0; i < 85; i++) await page.keyboard.press("ArrowDown");
+  const cursorAt = await page.$$eval(".note-list .note-item", (els) => els.findIndex((e) => e.classList.contains("cursor")));
+  assert.equal(cursorAt, 84, "the cursor went on past the 80th row");
+  assert.ok((await listRows()) > 80);
+  // Up from the first row goes round to the very last note.
+  for (let i = 0; i < 85; i++) await page.keyboard.press("ArrowUp");
+  assert.equal(await page.$$eval(".note-list .note-item", (els) => [els.length, els.findIndex((e) => e.classList.contains("cursor"))].join()), `${NOTES + 1},${NOTES}`, "round to the last note");
+  await page.$eval(".note-list", (e) => (e.scrollTop = 0));
+  await page.$eval(".search-input", (e) => e.blur());
 
   // Opening notes. The first open also warms up the editor code paths.
   await page.waitForSelector(`.note-item[data-path="${BIG}"]`);

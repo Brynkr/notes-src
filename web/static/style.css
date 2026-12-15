@@ -198,6 +198,8 @@ button { font: inherit; color: inherit; }
   cursor: pointer;
 }
 .note-item:hover { background: var(--panel-2); }
+/* Stands for the notes below that have no rows yet (they are made as the list is scrolled). */
+.note-list-more { pointer-events: none; }
 .note-item.active { background: var(--bg); box-shadow: inset 2px 0 0 var(--accent); }
 .note-item.cursor { background: var(--accent-soft); }
 .note-title {

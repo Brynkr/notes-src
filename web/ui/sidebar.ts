@@ -8,6 +8,10 @@ import { applyOrder, EMPTY_ORDER, type NoteOrder } from "../../shared/order.ts";
 import { h, icons, modKey, placeChildren, relativeTime } from "./dom.ts";
 import { onKeysChanged, shortcutLabel } from "../keys/keys.ts";
 
+/** Note rows made at first, and at least how many more each time the list is scrolled near its last row. */
+const FIRST_ROWS = 80;
+const MORE_ROWS = 60;
+
 export interface SidebarDeps {
   showTrash: () => void;
   today: () => void;
@@ -63,6 +67,18 @@ export class Sidebar {
   private drawn = "";
   /** The plain list's rows by path, with what each shows: a redraw reuses the ones that haven't changed. */
   private rows = new Map<string, { shows: string; el: HTMLElement }>();
+  // The plain list makes rows only for the notes near the view: the first
+  // FIRST_ROWS, then more as the list is scrolled (2,000 rows cost about 1 ms
+  // on every key typed in a note, and 40 ms at start-up). A spacer below
+  // stands for the rest, so the scrollbar shows the whole list.
+  /** The notes in the order shown (pinned first), and how many of them are pinned. */
+  private listed: NoteMeta[] = [];
+  private pinnedCount = 0;
+  /** How many of `listed` have rows. */
+  private made = 0;
+  private readonly spacer = h("div", { class: "note-list-more", "aria-hidden": "true" });
+  private fillFrame = 0;
+  private labelMade = false;
   private readonly deps: SidebarDeps;
 
   constructor(deps: SidebarDeps) {
@@ -108,6 +124,7 @@ export class Sidebar {
       this.newInput,
     );
     this.list = h("div", { class: "note-list", role: "listbox", "aria-label": "Notes" });
+    this.list.addEventListener("scroll", () => this.fillSoon(), { passive: true });
     // One listener for every row: right-click (or the menu key) opens the note's menu.
     this.list.addEventListener("contextmenu", (e) => {
       const row = (e.target as Element).closest<HTMLElement>(".note-item");
@@ -385,10 +402,16 @@ export class Sidebar {
   }
 
   private onSearchKey(e: KeyboardEvent): void {
-    const items = [...this.list.querySelectorAll<HTMLElement>("[data-path]")];
+    let items = [...this.list.querySelectorAll<HTMLElement>("[data-path]")];
     if (e.key === "ArrowDown" || e.key === "ArrowUp") {
       e.preventDefault();
       if (!items.length) return;
+      // The plain list has rows only near the view: make the ones the cursor is about to reach
+      // (Down from the last one made; Up from the top goes round to the very last note).
+      if (this.hits === null && this.made < this.listed.length && (e.key === "ArrowDown" ? this.cursor >= items.length - 1 : this.cursor <= 0)) {
+        this.makeUpTo(e.key === "ArrowDown" ? this.made + MORE_ROWS : this.listed.length);
+        items = [...this.list.querySelectorAll<HTMLElement>("[data-path]")];
+      }
       this.cursor = (this.cursor + (e.key === "ArrowDown" ? 1 : -1) + items.length) % items.length;
       items.forEach((el, i) => el.classList.toggle("cursor", i === this.cursor));
       items[this.cursor].scrollIntoView({ block: "nearest" });
@@ -488,28 +511,91 @@ export class Sidebar {
       return;
     }
     if (!this.notes.length) {
+      this.listed = [];
+      this.made = 0;
       this.list.replaceChildren(h("p", { class: "list-empty" }, "No notes yet. Press + to write your first one."));
       return;
     }
     const { pinned, rest } = applyOrder(this.notes, this.order, (n) => pathInMode(n.path));
+    this.listed = pinned.length ? [...pinned, ...rest] : rest;
+    this.pinnedCount = pinned.length;
+    // As many rows as before (the list may be scrolled down), but back to the first few once it's at the top again.
+    const want = this.list.scrollTop > 0 ? Math.max(this.made, FIRST_ROWS) : FIRST_ROWS;
     const old = this.rows;
-    const rows = new Map<string, { shows: string; el: HTMLElement }>();
-    const row = (n: NoteMeta) => {
+    this.rows = new Map(); // rows no longer listed (or no longer near the view) are let go
+    this.made = 0;
+    this.labelMade = false;
+    const els = this.makeRows(Math.min(want, this.listed.length), old);
+    if (this.made < this.listed.length) els.push(this.spacer);
+    placeChildren(this.list, els);
+    this.sizeSpacer();
+    this.fillSoon(); // a tall window may show more than the first few
+  }
+
+  /** The rows (and the section labels among them) for `listed[made..upTo)`, reusing `old` rows that show the same. */
+  private makeRows(upTo: number, old?: Map<string, { shows: string; el: HTMLElement }>): HTMLElement[] {
+    const els: HTMLElement[] = [];
+    for (let i = this.made; i < upTo; i++) {
+      const n = this.listed[i];
+      if (i === 0 && this.pinnedCount) els.push(h("div", { class: "list-label" }, "Pinned"));
+      if (i === this.pinnedCount) this.notesLabel(els);
       const shown = pathInMode(n.path);
       const folder = shown.includes("/") ? shown.slice(0, shown.lastIndexOf("/")) + " · " : "";
       const sub = folder + relativeTime(n.modifiedMs);
-      const shows = `${n.title}\n${sub}\n${n.conflict}\n${this.isPinned(n.path)}`;
-      const had = old.get(n.path);
+      const shows = `${n.title}\n${sub}\n${n.conflict}\n${i < this.pinnedCount}`;
+      const had = old?.get(n.path);
       const r = had?.shows === shows ? had : { shows, el: this.item(n.path, n.title, sub, n.conflict, true) };
-      rows.set(n.path, r);
-      return r.el;
-    };
-    const els: HTMLElement[] = [];
-    if (pinned.length) els.push(h("div", { class: "list-label" }, "Pinned"), ...pinned.map(row));
-    if (pinned.length || this.order.order.length) els.push(h("div", { class: "list-label" }, "Notes", this.sortButton()));
-    for (const n of rest) els.push(row(n));
-    this.rows = rows; // rows no longer listed are let go
-    placeChildren(this.list, els);
+      this.rows.set(n.path, r);
+      els.push(r.el);
+    }
+    this.made = Math.max(this.made, upTo);
+    if (this.made === this.listed.length) this.notesLabel(els); // every note pinned: the label still closes the list
+    return els;
+  }
+
+  /** The "Notes" label (with "Newest first") under the pinned notes, or over a hand-ordered list: once per draw. */
+  private notesLabel(els: HTMLElement[]): void {
+    if (this.labelMade || !(this.pinnedCount || this.order.order.length)) return;
+    this.labelMade = true;
+    els.push(h("div", { class: "list-label" }, "Notes", this.sortButton()));
+  }
+
+  /** Rows up to `upTo` notes are made now (the rest stay a spacer). */
+  private makeUpTo(upTo: number): void {
+    upTo = Math.min(upTo, this.listed.length);
+    if (this.hits !== null || upTo <= this.made) return;
+    const els = this.makeRows(upTo);
+    if (this.spacer.parentNode === this.list) this.spacer.before(...els);
+    else this.list.append(...els);
+    if (this.made >= this.listed.length) this.spacer.remove();
+    this.sizeSpacer();
+    this.markActive();
+  }
+
+  /** The spacer is as tall as the rows not made yet would be, going by the ones that are. */
+  private sizeSpacer(): void {
+    if (this.spacer.parentNode !== this.list) return;
+    this.spacer.style.height = `${Math.round((this.listed.length - this.made) * this.rowHeight())}px`;
+  }
+
+  private rowHeight(): number {
+    const first = this.list.querySelector<HTMLElement>(".note-item");
+    const last = this.spacer.previousElementSibling as HTMLElement | null;
+    if (!first || !last || !this.made) return 48;
+    const h = (last.offsetTop + last.offsetHeight - first.offsetTop) / this.made;
+    return h > 8 ? h : 48; // not laid out (the sidebar is hidden): the usual height
+  }
+
+  /** After a scroll or a redraw: make the rows the view has reached, and a screenful beyond. */
+  private fillSoon(): void {
+    if (this.fillFrame || this.hits !== null || this.made >= this.listed.length) return;
+    this.fillFrame = requestAnimationFrame(() => {
+      this.fillFrame = 0;
+      if (this.hits !== null || this.spacer.parentNode !== this.list) return;
+      const reach = this.list.scrollTop + this.list.clientHeight * 2;
+      const short = reach - this.spacer.offsetTop;
+      if (short > 0) this.makeUpTo(this.made + Math.max(MORE_ROWS, Math.ceil(short / this.rowHeight())));
+    });
   }
 
 }
