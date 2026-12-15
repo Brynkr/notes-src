@@ -555,6 +555,9 @@ export class SyncScheduler {
 
   /** A note was saved: sync once the editor has been idle for a while. */
   noteSaved(): void {
+    // Stopped (Settings swapped the notes folder, or the app is closing): a request that was
+    // still on its way must not start a sync on the folder that was left.
+    if (this.stopped) return;
     if (this.idleTimer) clearTimeout(this.idleTimer);
     this.idleTimer = setTimeout(() => {
       this.idleTimer = null;
@@ -564,6 +567,7 @@ export class SyncScheduler {
   }
 
   focus(): void {
+    if (this.stopped) return;
     const now = Date.now();
     if (now - this.lastFocusSync < this.focusMinGapMs) return;
     this.lastFocusSync = now;

@@ -93,6 +93,34 @@ describe("podcast feeds: reading XML by hand", () => {
     assert.deepEqual(x.attrs, { b: "1>2", c: "3", d: "x & y" });
   });
 
+  test('a "<" that never closes is text, and a feed full of them is read in a moment (it took 10 s for 156 KB)', () => {
+    // Lone "<" in text, and a tag cut off at the end of the file.
+    const x = parseXml(`<a><t>1 < 2 &amp; 3 <</t><u>x <b y="1`);
+    assert.equal(x.children[0].text, "1 < 2 & 3 <");
+    assert.equal(x.children[1].text, 'x <b y="1', "a cut-off tag is kept as the text it was");
+    assert.equal(x.children[1].children.length, 0);
+    assert.equal(parseXml("<a>x <").text, "x <");
+    assert.equal(parseXml("<a><>y</a>").text, "<>y");
+
+    // Each of these made the reader look from every "<" to the end of the file (or down the whole stack).
+    const timed = (what: string, src: string, check: (root: ReturnType<typeof parseXml>) => void) => {
+      const t = performance.now();
+      const root = parseXml(src);
+      const ms = performance.now() - t;
+      check(root);
+      // A linear read is a few ms; the bound is loose for a busy or slow machine (a Pi), and far under the old seconds.
+      assert.ok(ms < 1500, `${what} (${Math.round(src.length / 1024)} KB): ${Math.round(ms)} ms`);
+    };
+    timed('lone "<"', "<rss><channel><title>" + "< ".repeat(80_000), (r) => assert.equal(r.children[0].children[0].text.length, 160_000));
+    timed('"<" with a quote after it', "<rss><channel><title>" + '< " '.repeat(40_000) + ">", (r) => assert.equal(r.name, "rss"));
+    timed("tags that never close", "<rss><channel>" + "<a ".repeat(60_000), (r) => assert.equal(r.children[0].text.length, 180_000));
+    timed("end tags with nothing to close, deep inside", "<rss>" + "<a>".repeat(30_000) + "</b>".repeat(30_000), (r) => assert.equal(r.name, "rss"));
+    timed("end tags closing from deep inside", "<rss>" + "<a><b>".repeat(20_000) + "</a>".repeat(20_000), (r) => assert.equal(r.children.length, 1));
+    const f = parseFeed("<rss><channel><title>Still read</title><item><title>One</title><enclosure url='https://x/1.mp3'/></item>" + "< ".repeat(80_000));
+    assert.equal(f?.title, "Still read");
+    assert.equal(f?.episodes.length, 1);
+  });
+
   test("durations and encodings", () => {
     assert.equal(parseDuration("3723"), 3723);
     assert.equal(parseDuration("62:03"), 3723);

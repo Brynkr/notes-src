@@ -424,10 +424,21 @@ export function createApp(ctx: AppContext) {
     return m;
   }
 
+  /**
+   * The app's own header (the CSRF check): every change needs it, and so do the GETs that make
+   * this computer fetch something from the internet, which another site could otherwise start
+   * with an <img> or a link. Never on a GET an <audio>, <img> or download link asks for.
+   */
+  function needAppHeader(req: http.IncomingMessage): void {
+    if (req.headers["x-notes-app"] !== "1") throw new HttpError(403, "Missing X-Notes-App header");
+  }
+
   async function api(req: http.IncomingMessage, res: http.ServerResponse, url: URL): Promise<void> {
     const method = req.method ?? "GET";
     const route = `${method} ${url.pathname}`;
-    if (method !== "GET" && req.headers["x-notes-app"] !== "1") throw new HttpError(403, "Missing X-Notes-App header");
+    // HEAD is a read, like GET: its only routes are the three audio files' (a media element asks, and
+    // can't add a header), and they go through sendFile, which changes nothing. Keep it that way.
+    if (method !== "GET" && method !== "HEAD") needAppHeader(req);
 
     switch (route) {
       case "GET /api/info":
@@ -622,8 +633,12 @@ export function createApp(ctx: AppContext) {
         res.end(body);
         return;
       }
-      case "GET /api/podcasts/feed":
-        return send(res, 200, await podcasts().feed(url.searchParams.get("url") ?? ""));
+      case "GET /api/podcasts/feed": {
+        // Reads any feed address given: only for the app's own pages (see needAppHeader).
+        const p = podcasts();
+        needAppHeader(req);
+        return send(res, 200, await p.feed(url.searchParams.get("url") ?? ""));
+      }
       case "GET /api/podcasts/notes":
         return send(res, 200, await podcasts().notes(url.searchParams.get("id") ?? ""));
       case "POST /api/podcasts/subscribe": {
@@ -691,11 +706,17 @@ export function createApp(ctx: AppContext) {
         if (!d) throw new HttpError(404, "That episode isn't downloaded.");
         return await sendFile(req, res, d.file, d.type, "That download is gone. Download the episode again.");
       }
-      case "GET /api/podcasts/search":
-        return send(res, 200, await podcasts().search(url.searchParams.get("q") ?? "", url.searchParams.get("country") ?? ""));
+      // The directory: these ask Apple's servers, so they too are only for the app's own pages.
+      case "GET /api/podcasts/search": {
+        const p = podcasts();
+        needAppHeader(req);
+        return send(res, 200, await p.search(url.searchParams.get("q") ?? "", url.searchParams.get("country") ?? ""));
+      }
       case "GET /api/podcasts/top": {
+        const p = podcasts();
+        needAppHeader(req);
         const g = Number(url.searchParams.get("genre") ?? 0);
-        return send(res, 200, await podcasts().top(Number.isInteger(g) && g > 0 ? g : null, url.searchParams.get("country") ?? ""));
+        return send(res, 200, await p.top(Number.isInteger(g) && g > 0 ? g : null, url.searchParams.get("country") ?? ""));
       }
       case "GET /api/podcasts/art": {
         const s = Number(url.searchParams.get("s") ?? 0);

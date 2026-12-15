@@ -13,6 +13,7 @@
 
 import { execFile, spawn, type ChildProcess } from "node:child_process";
 import readline from "node:readline";
+import { log } from "./log.ts";
 
 export interface VolumeReading {
   /** 0 to 1. */
@@ -96,7 +97,12 @@ export interface SystemVolumeOptions {
   interval?: number;
   /** Tests: start something else in place of the helper. */
   spawnHelper?: (file: string) => ChildProcess;
+  /** A helper that dies while a window watches is started again after this long (ms), doubling each time it dies without a reading. */
+  restartMs?: number;
 }
+
+/** How many times in a row a dying helper is started again before it's left until the next play. */
+const HELPER_RETRIES = 5;
 
 export class SystemVolume {
   private readonly opts: SystemVolumeOptions;
@@ -108,6 +114,10 @@ export class SystemVolume {
   private readonly watchers = new Set<string>();
   private timer: ReturnType<typeof setTimeout> | null = null;
   private proc: ChildProcess | null = null;
+  /** Set while a helper that died waits to be started again. */
+  private restartTimer: ReturnType<typeof setTimeout> | null = null;
+  /** Times the helper has died in a row without giving a reading. */
+  private helperDeaths = 0;
   private polling = false;
   /** Raised on each start and stop, so a poll left over from before a stop ends quietly. */
   private gen = 0;
@@ -144,6 +154,9 @@ export class SystemVolume {
     this.timer = null;
     this.polling = false;
     this.gen++;
+    if (this.restartTimer) clearTimeout(this.restartTimer);
+    this.restartTimer = null;
+    this.helperDeaths = 0;
     const p = this.proc;
     this.proc = null;
     if (p) {
@@ -167,23 +180,49 @@ export class SystemVolume {
 
   private start(): void {
     if (this.opts.helper) {
-      if (this.proc) return;
-      const file = this.opts.helper;
-      const p = this.opts.spawnHelper ? this.opts.spawnHelper(file) : spawn(file, [], { stdio: ["pipe", "pipe", "ignore"], windowsHide: true });
-      this.proc = p;
-      p.on("error", () => undefined); // a missing or blocked helper: no readings
-      p.stdin?.on("error", () => undefined); // it died: EPIPE when stdin is closed
-      p.on("exit", () => {
-        if (this.proc === p) this.proc = null;
-      });
-      readline.createInterface({ input: p.stdout! }).on("line", (line) => {
-        if (this.proc === p) this.reading(parseHelperLine(line));
-      });
+      // One running, or one that died and is waiting its turn to be started again.
+      if (!this.proc && !this.restartTimer) this.startHelper(this.opts.helper);
       return;
     }
     if (this.polling || this.dead) return;
     this.polling = true;
     void this.poll(++this.gen);
+  }
+
+  private startHelper(file: string): void {
+    const p = this.opts.spawnHelper ? this.opts.spawnHelper(file) : spawn(file, [], { stdio: ["pipe", "pipe", "ignore"], windowsHide: true });
+    this.proc = p;
+    let gone = false;
+    // It ended (or couldn't be started: missing, blocked). If that wasn't stop()'s doing and a window
+    // is still playing, start it again: left alone, pause at 0 was off until the next pause or play.
+    // Each death without a reading in between doubles the wait, and after a few it is left alone.
+    const died = (why: string) => {
+      if (gone) return;
+      gone = true;
+      if (this.proc !== p) return; // stop() took it
+      this.proc = null;
+      if (!this.watchers.size) return;
+      if (this.helperDeaths >= HELPER_RETRIES) {
+        log("volume", `the volume helper keeps stopping (${why}): left until something plays again`);
+        return;
+      }
+      const delay = (this.opts.restartMs ?? 1000) * 2 ** this.helperDeaths++;
+      log("volume", `the volume helper stopped (${why}): starting it again in ${delay} ms`);
+      this.restartTimer = setTimeout(() => {
+        this.restartTimer = null;
+        if (this.watchers.size && !this.proc) this.startHelper(file);
+      }, delay);
+      this.restartTimer.unref();
+    };
+    p.on("error", (err) => died(err.message));
+    p.stdin?.on("error", () => undefined); // it died: EPIPE when stdin is closed
+    p.on("exit", (code, signal) => died(signal ?? `code ${code}`));
+    readline.createInterface({ input: p.stdout! }).on("line", (line) => {
+      if (this.proc !== p) return;
+      const r = parseHelperLine(line);
+      if (r) this.helperDeaths = 0; // it works
+      this.reading(r);
+    });
   }
 
   private async poll(gen: number): Promise<void> {

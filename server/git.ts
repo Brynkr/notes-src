@@ -4,8 +4,9 @@
 // single queue, so two git processes never touch the same repo at once (no
 // index.lock errors). Nothing else in the codebase may spawn git.
 
-import { spawn } from "node:child_process";
+import { spawn, type ChildProcess, type ChildProcessByStdio } from "node:child_process";
 import os from "node:os";
+import type { Readable } from "node:stream";
 
 export interface GitResult {
   code: number;
@@ -92,6 +93,40 @@ export function classifyGitError(stderr: string): GitErrorKind {
   return "other";
 }
 
+const WINDOWS = process.platform === "win32";
+/** After a timeout's kill, how long to wait for git to be seen gone before the queue moves on anyway. */
+const KILL_GRACE_MS = 2000;
+
+/**
+ * End a timed-out git and everything it started. Killing git alone leaves its
+ * transport (ssh, git-remote-https, a credential helper) running, and holding
+ * the pipes this process reads.
+ */
+function killTree(child: ChildProcess): void {
+  const pid = child.pid;
+  if (pid === undefined) return;
+  if (WINDOWS) {
+    // /T: the whole tree under git; /F: no asking. Not git, so not through the queue.
+    const fallback = () => void child.kill("SIGKILL");
+    try {
+      const tk = spawn("taskkill", ["/T", "/F", "/PID", String(pid)], { stdio: "ignore", windowsHide: true });
+      tk.on("error", fallback);
+      tk.on("exit", (code) => {
+        if (code !== 0) fallback();
+      });
+    } catch {
+      fallback();
+    }
+    return;
+  }
+  try {
+    // git was started as the leader of its own process group (see exec): the group is git and its children.
+    process.kill(-pid, "SIGKILL");
+  } catch {
+    child.kill("SIGKILL");
+  }
+}
+
 export interface RunOptions {
   /** Kill the process after this many milliseconds. */
   timeoutMs?: number;
@@ -154,10 +189,12 @@ export class Git {
     this.opts.onSpawn?.(args);
     try {
       return await new Promise<GitResult>((resolve, reject) => {
-        let child;
+        let child: ChildProcessByStdio<null, Readable, Readable>;
         try {
           // Never allow helper-program transports such as ext::, whatever the repo config says.
-          child = spawn("git", ["-c", "protocol.ext.allow=never", ...args], { cwd: this.cwd, env, stdio: ["ignore", "pipe", "pipe"], windowsHide: true });
+          // POSIX: git leads a process group of its own (`detached`), so a timeout can end its ssh /
+          // git-remote-https children with it. Windows has no groups: `taskkill /T` walks the tree.
+          child = spawn("git", ["-c", "protocol.ext.allow=never", ...args], { cwd: this.cwd, env, stdio: ["ignore", "pipe", "pipe"], windowsHide: true, detached: !WINDOWS });
         } catch (err) {
           reject(new GitError("missing-git", args, `Could not start git: ${(err as Error).message}`));
           return;
@@ -165,37 +202,63 @@ export class Git {
         const out: Buffer[] = [];
         const errChunks: Buffer[] = [];
         let timedOut = false;
+        let settled = false;
+        let giveUp: NodeJS.Timeout | null = null;
+        const result = (code: number | null): GitResult => {
+          const stdoutBuf = Buffer.concat(out);
+          return {
+            code: code ?? -1,
+            stdout: options.binary ? stdoutBuf.toString("latin1") : stdoutBuf.toString("utf8"),
+            stderr: Buffer.concat(errChunks).toString("utf8"),
+          };
+        };
+        /** The timeout's ending. Not on "close": that waits for whoever still holds the pipes. */
+        const timeoutEnd = (code: number | null) => {
+          if (settled) return;
+          settled = true;
+          if (giveUp) clearTimeout(giveUp);
+          // Let go of the pipes, so a transport that outlives git can't keep them (and this process) open.
+          child.stdout.destroy();
+          child.stderr.destroy();
+          const r = result(code);
+          r.stderr += `\ngit ${args[0]} timed out after ${timeoutMs} ms`;
+          reject(new GitError("network", args, `git ${args[0]} timed out after ${timeoutMs} ms`, r));
+        };
         const timer = setTimeout(() => {
           timedOut = true;
-          child.kill("SIGKILL");
+          // Already gone, only its pipes held open by something it started: nothing of ours left to kill.
+          if (child.exitCode !== null || child.signalCode !== null) return timeoutEnd(child.exitCode);
+          killTree(child);
+          // "exit" follows the kill at once. If it somehow doesn't (the kill refused), don't hold the queue for it.
+          giveUp = setTimeout(() => timeoutEnd(null), KILL_GRACE_MS);
         }, timeoutMs);
         child.stdout.on("data", (d: Buffer) => out.push(d));
         child.stderr.on("data", (d: Buffer) => errChunks.push(d));
         child.on("error", (err: NodeJS.ErrnoException) => {
           clearTimeout(timer);
+          if (settled) return;
+          settled = true;
+          if (giveUp) clearTimeout(giveUp);
           const kind: GitErrorKind = err.code === "ENOENT" ? "missing-git" : "other";
           const msg = kind === "missing-git" ? "git is not installed or not on PATH" : err.message;
           reject(new GitError(kind, args, msg));
         });
+        child.on("exit", (code) => {
+          if (timedOut) timeoutEnd(code);
+        });
+        // The usual ending: git has gone and all of its output has been read.
         child.on("close", (code) => {
           clearTimeout(timer);
-          const stdoutBuf = Buffer.concat(out);
-          const result: GitResult = {
-            code: code ?? -1,
-            stdout: options.binary ? stdoutBuf.toString("latin1") : stdoutBuf.toString("utf8"),
-            stderr: Buffer.concat(errChunks).toString("utf8"),
-          };
-          if (timedOut) {
-            result.stderr += `\ngit ${args[0]} timed out after ${timeoutMs} ms`;
-            reject(new GitError("network", args, `git ${args[0]} timed out after ${timeoutMs} ms`, result));
+          if (timedOut) return timeoutEnd(code);
+          if (settled) return;
+          settled = true;
+          const r = result(code);
+          if (r.code !== 0 && !options.allowFail) {
+            const msg = (r.stderr || r.stdout).trim() || `git ${args.join(" ")} exited with ${r.code}`;
+            reject(new GitError(classifyGitError(r.stderr), args, msg, r));
             return;
           }
-          if (result.code !== 0 && !options.allowFail) {
-            const msg = (result.stderr || result.stdout).trim() || `git ${args.join(" ")} exited with ${result.code}`;
-            reject(new GitError(classifyGitError(result.stderr), args, msg, result));
-            return;
-          }
-          resolve(result);
+          resolve(r);
         });
       });
     } finally {

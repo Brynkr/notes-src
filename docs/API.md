@@ -16,7 +16,7 @@ Raspberry Pi (web UI + API) ──────git───┘
 
 - Base URL: `http://<pi-address>:4747` (port configurable).
 - **Auth:** when a password is set (required when listening on the network), send HTTP Basic auth on every request. The username is ignored.
-- **Mutating requests** (`POST`, `PUT`, `DELETE`) must send the header `X-Notes-App: 1`. Bodies are JSON (`Content-Type: application/json`).
+- **Mutating requests** (`POST`, `PUT`, `DELETE`) must send the header `X-Notes-App: 1`. Bodies are JSON (`Content-Type: application/json`). So must the few `GET`s that make the server fetch something from the internet (`/api/podcasts/feed`, `/search` and `/top`, marked below): without it, `403`. Every other `GET`, and `HEAD` (only the audio file routes have one), needs no header. Sending it on every request is fine, and is what the web UI does.
 - **Paths** are relative to the notes folder, use `/`, and can't contain `..` or hidden segments (except the dot files below). URL-encode them in query strings. Notes end in `.md`. The note endpoints (`GET`/`PUT`/`DELETE /api/note`, history) also accept the text and code files that IDE mode opens, chosen by extension: `.py`, `.c`, `.cpp`, `.h`, `.js`, `.ts`, `.json`, `.rs`, `.go`, `.java`, `.sql`, `.yaml`, `.html`, `.css`, `.sh`, `.ps1`, `.toml`, `.lua`, `.txt` and a few more (the full list is `CODE_LANGUAGES` in `shared/files.ts`), plus files known by name: `Makefile`, `Dockerfile` (and `Dockerfile.*`), `CMakeLists.txt`, `LICENSE` and the like, and the dot files `.gitignore`, `.gitattributes`, `.editorconfig`, `.dockerignore`, `.npmrc` and a few more (`NAMED_FILES`). Other hidden files and anything in a hidden folder stay out. Anything else is refused with `400`. `GET /api/notes` and search only ever return notes.
 - **Hashes** are lowercase hex SHA-256 of the file's exact bytes. They identify a version of a note.
 - Errors: JSON `{ "error": "message" }` with status `400` (bad input), `401` (password), `403` (missing header), `404` (no such note), `409` (changed since you saw it), `413` (note over 2 MB), `429` (too many wrong passwords; see `Retry-After`), `5xx`.
@@ -97,7 +97,7 @@ Raspberry Pi (web UI + API) ──────git───┘
 | `GET`/`HEAD /api/music/file?id=X` | | the audio file, with `Range` support (`206`/`416`) so players can seek |
 | `GET /api/music/cover?id=X` | | the track's picture: embedded, else `cover`/`folder`/`front` `.jpg`/`.png`/`.webp` beside it; `404` if none |
 | `GET /api/podcasts` | | `{ version, refreshing, podcasts: [PodcastDto], episodes: [EpisodeDto], state: { [episodeId]: { pos, dur, played, at } }, downloads: { [episodeId]: { done, got, size, error } }, queue: [episodeId], synced }`: the podcast player's library (desktop only, see below). `ETag` is `"podcasts-<version>"`; `If-None-Match` with it gets `304` |
-| `GET /api/podcasts/feed?url=U` | | `{ podcast, subscribed, episodes }`: a podcast's page, followed or not (a feed not followed is read and kept 30 minutes) |
+| `GET /api/podcasts/feed?url=U` | | `{ podcast, subscribed, episodes }`: a podcast's page, followed or not (a feed not followed is read and kept 30 minutes). Needs `X-Notes-App: 1` (it reads whatever address it is given) |
 | `GET /api/podcasts/notes?id=E` | | `{ notes, link }`: an episode's show notes as the feed had them (HTML, not cleaned: the page cleans it) |
 | `POST /api/podcasts/subscribe` | `{ url, image? }` | `{ podcast, subscribed: true, episodes }`: follow a feed. `url` may be a feed address (`feed:`, `pcast:`, `itpc:` and no scheme are accepted) or an Apple Podcasts page address |
 | `POST /api/podcasts/unsubscribe` | `{ url }` | `{ ok }`: stop following (its downloads stay, under Downloads, until deleted) |
@@ -109,8 +109,8 @@ Raspberry Pi (web UI + API) ──────git───┘
 | `POST /api/podcasts/download` | `{ id }` | `{ ok }`: download an episode to this computer (2 at a time; `podcast-download` events report progress) |
 | `DELETE /api/podcasts/download?id=E` | | `{ ok }`: delete a download |
 | `GET`/`HEAD /api/podcasts/file?id=E` | | a downloaded episode, with `Range` support; `404` if not downloaded |
-| `GET /api/podcasts/search?q=Q&country=CC` | | `[{ id, title, author, image, feedUrl, genre, episodes }]`: Apple's podcast directory |
-| `GET /api/podcasts/top?genre=N&country=CC` | | the same shape: the directory's top podcasts, all or one genre (kept 6 hours) |
+| `GET /api/podcasts/search?q=Q&country=CC` | | `[{ id, title, author, image, feedUrl, genre, episodes }]`: Apple's podcast directory. Needs `X-Notes-App: 1` |
+| `GET /api/podcasts/top?genre=N&country=CC` | | the same shape: the directory's top podcasts, all or one genre (kept 6 hours). Needs `X-Notes-App: 1` |
 | `GET /api/podcasts/art?u=URL&s=100\|200\|300\|600` | | a podcast's picture, fetched and cached by the server; only pictures the server has handed out (`404` otherwise) |
 | `POST /api/podcasts/import` | `{ opml }` | `{ added, already }`: follow every feed in an OPML file (what other podcast apps export) |
 | `GET /api/podcasts/export` | | the followed podcasts as OPML (`Content-Disposition: attachment`) |

@@ -1293,7 +1293,7 @@ try {
     const where = (guid) =>
       page.evaluate(
         async (feed, guid) => {
-          const { episodes } = await fetch(`/api/podcasts/feed?url=${encodeURIComponent(feed)}`).then((r) => r.json());
+          const { episodes } = await fetch(`/api/podcasts/feed?url=${encodeURIComponent(feed)}`, { headers: { "X-Notes-App": "1" } }).then((r) => r.json());
           const id = episodes.find((e) => e.url.includes(`/${guid}.wav`)).id;
           return (await fetch("/api/podcasts").then((r) => r.json())).state[id]?.pos ?? null;
         },

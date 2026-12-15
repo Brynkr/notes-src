@@ -34,15 +34,31 @@ export function decodeEntities(s: string): string {
 
 const ATTR = /([^\s=/>]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+)))?/g;
 
+/** True if the character at `at` (just after a "<") can't start a tag: the "<" is then just text. */
+function notAName(src: string, at: number): boolean {
+  const c = src.charCodeAt(at); // NaN past the end
+  // Controls and spaces, "<", ">"; "!", "?" and "/" start the other kinds of tag.
+  return !(c > 32) || c === 60 || c === 62 || (c > 127 && /\s/.test(src[at]));
+}
+
 /** The document's root element (an empty "#document" node when there isn't one). */
 export function parseXml(src: string): XmlNode {
   const doc: XmlNode = { name: "#document", attrs: {}, children: [], text: "" };
   const stack: XmlNode[] = [doc];
+  /** How many of each element name are open (on the stack). */
+  const open = new Map<string, number>();
   const top = () => stack[stack.length - 1];
+  /** Where the text not yet added starts. */
   let i = 0;
+  /** Where to look for the next "<" (past any lone "<", which stay in the text). */
+  let from = 0;
   const n = src.length;
-  while (i < n) {
-    const lt = src.indexOf("<", i);
+  for (; i < n; from = i) {
+    let lt = src.indexOf("<", from);
+    // A lone "<" in text ("1 < 2", "<<", "<>", or the file's last character) is not a tag. Decided here,
+    // before looking for a tag's end: looking first made a feed of lone "<" a walk to the end of the
+    // file from each one (10 s for 156 KB).
+    while (lt >= 0 && notAName(src, lt + 1)) lt = src.indexOf("<", lt + 1);
     if (lt < 0) {
       top().text += decodeEntities(src.slice(i));
       break;
@@ -72,11 +88,13 @@ export function parseXml(src: string): XmlNode {
     } else if (src[lt + 1] === "/") {
       const end = src.indexOf(">", lt + 2);
       const name = src.slice(lt + 2, end < 0 ? n : end).trim().toLowerCase();
-      // Close up to the matching element; a stray end tag is ignored.
-      for (let k = stack.length - 1; k > 0; k--) {
-        if (stack[k].name === name) {
-          stack.length = k;
-          break;
+      // Close up to the matching element; a stray end tag is ignored (known from the count, without
+      // walking the stack: thousands of stray end tags deep inside a feed would each walk all of it).
+      if (open.get(name)) {
+        while (stack.length > 1) {
+          const closed = stack.pop()!;
+          open.set(closed.name, open.get(closed.name)! - 1);
+          if (closed.name === name) break;
         }
       }
       i = end < 0 ? n : end + 1;
@@ -91,21 +109,24 @@ export function parseXml(src: string): XmlNode {
         } else if (c === '"' || c === "'") quote = c;
         else if (c === ">") break;
       }
+      if (j >= n) {
+        // It never closes (the file was cut off, or it wasn't a tag): the rest is text, and that's the end.
+        top().text += decodeEntities(src.slice(lt));
+        break;
+      }
       const raw = src.slice(lt + 1, j);
       i = j + 1;
       const selfClosing = raw.endsWith("/");
       const body = selfClosing ? raw.slice(0, -1) : raw;
-      const m = /^[^\s/>]+/.exec(body);
-      if (!m) {
-        top().text += "<"; // a lone "<" in text
-        i = lt + 1;
-        continue;
-      }
+      const m = /^[^\s/>]+/.exec(body)!; // its first character is part of a name (checked above)
       const node: XmlNode = { name: m[0].toLowerCase(), attrs: {}, children: [], text: "" };
       ATTR.lastIndex = m[0].length;
       for (let a = ATTR.exec(body); a; a = ATTR.exec(body)) node.attrs[a[1].toLowerCase()] = decodeEntities(a[2] ?? a[3] ?? a[4] ?? "");
       top().children.push(node);
-      if (!selfClosing) stack.push(node);
+      if (!selfClosing) {
+        stack.push(node);
+        open.set(node.name, (open.get(node.name) ?? 0) + 1);
+      }
     }
   }
   return doc.children.find((c) => c.name) ?? doc;

@@ -224,6 +224,47 @@ describe("music library", () => {
     );
   });
 
+  test("changing the folders: the song that's playing is still served (file and cover) until the new scan is in", async () => {
+    await withFiles(
+      {
+        "A/Lab/01 - Beep.wav": wav(1, { title: "Beep" }),
+        "A/Lab/cover.png": PNG,
+        "B/Owls/01 - Hoot.wav": wav(1, { title: "Hoot" }),
+      },
+      async (dir) => {
+        const [a, b] = [path.join(dir, "A"), path.join(dir, "B")];
+        const lib = new MusicLibrary({ cacheFile: path.join(dir, "cache.json") });
+        lib.setFolders([a]);
+        await lib.idle();
+        const beep = lib.list().tracks[0];
+        const file = path.join(path.resolve(a), "Lab", "01 - Beep.wav");
+        assert.equal(lib.file(beep.id), file);
+
+        // A folder added in front (the song's folder is now the second): no gap while it's scanned.
+        lib.setFolders([b, a]);
+        assert.equal(lib.list().tracks.length, 0, "the list starts again");
+        assert.equal(lib.file(beep.id), file, "still served straight after the change (the player's next Range request)");
+        assert.deepEqual((await lib.cover(beep.id))?.data, PNG);
+        await lib.idle();
+        assert.equal(lib.file(beep.id), file, "and once the scan is in");
+        assert.equal(lib.list().tracks.length, 2);
+
+        // Its folder taken away: served from where it was until the scan is in, then gone.
+        lib.setFolders([b]);
+        assert.equal(lib.file(beep.id), file);
+        await lib.idle();
+        assert.equal(lib.file(beep.id), null, "not in the library any more");
+        assert.equal(lib.list().tracks.length, 1);
+
+        // No folders at all: nothing to wait for.
+        const hoot = lib.list().tracks[0];
+        lib.setFolders([]);
+        await lib.idle();
+        assert.equal(lib.file(hoot.id), null);
+      },
+    );
+  });
+
   test("a folder that doesn't exist is listed as missing, with no tracks", async () => {
     const dir = await tempDir("notes-music-");
     fs.rmSync(dir, { recursive: true, force: true });

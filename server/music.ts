@@ -71,6 +71,8 @@ export class MusicLibrary {
   private hidden = new Map<string, string>();
   private readonly hiddenFile: string;
   private byId = new Map<string, MusicTrackDto>();
+  /** The songs (and their folders) from before setFolders(), until the scan it started is in. */
+  private before: { byId: Map<string, MusicTrackDto>; folders: string[] }[] = [];
   private scanning: Promise<void> | null = null;
   private generation = 0;
   /** Folders in the list that aren't there (moved, renamed, a drive unplugged). */
@@ -94,10 +96,13 @@ export class MusicLibrary {
   setFolders(folders: string[]): void {
     const next = [...new Set(folders.filter(Boolean).map((f) => path.resolve(f)))];
     if (next.join("\n") === this.folders.join("\n") && (this.tracks.length || this.scanning)) return;
+    // A song that's playing goes on being served from where it was until the new scan is in:
+    // emptying the ids here made its next Range request a 404 for as long as the scan took.
+    if (this.byId.size) this.before.push({ byId: this.byId, folders: this.folders });
     this.folders = next;
     this.tracks = [];
     this.all = [];
-    this.byId.clear();
+    this.byId = new Map();
     this.missing = [];
     this.version++;
     void this.rescan();
@@ -128,6 +133,7 @@ export class MusicLibrary {
     const run = this.scan(gen).finally(() => {
       if (this.generation === gen) {
         this.scanning = null;
+        this.before = []; // the new library is in: ids are answered from it alone
         this.version++;
         this.onChange(this.version);
       }
@@ -197,8 +203,13 @@ export class MusicLibrary {
 
   /** The file for a track id, or null. */
   file(id: string): string | null {
-    const t = this.byId.get(id);
-    const root = t && this.folders[t.root];
+    let t = this.byId.get(id);
+    let root = t && this.folders[t.root];
+    // Not in the list being scanned yet: where it was before the folders changed.
+    for (let i = this.before.length - 1; i >= 0 && !t; i--) {
+      t = this.before[i].byId.get(id);
+      root = t && this.before[i].folders[t.root];
+    }
     return t && root ? path.join(root, ...t.path.split("/")) : null;
   }
 

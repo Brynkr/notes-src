@@ -168,4 +168,87 @@ process.stdin.on("end", () => process.exit(0));`,
       fs.rmSync(dir, { recursive: true, force: true });
     }
   });
+
+  /** A stand-in helper that prints `line` then dies by itself after `liveMs` (0: lives until its stdin closes). */
+  function dyingHelper(dir: string, name: string, line: string, liveMs: number): string {
+    const script = path.join(dir, name);
+    fs.writeFileSync(
+      script,
+      `${line ? `console.log(${JSON.stringify(line)});` : ""}
+process.stdin.resume();
+process.stdin.on("end", () => process.exit(0));
+${liveMs ? `setTimeout(() => process.exit(3), ${liveMs});` : ""}`,
+    );
+    return script;
+  }
+
+  test("a helper that dies while something plays is started again (it used to wait for the next pause or play)", async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "notes-volume-"));
+    // The first one dies after a moment; the ones after it stay.
+    const first = dyingHelper(dir, "dies.mjs", "0.5 0", 60);
+    const later = dyingHelper(dir, "stays.mjs", "0 1", 0);
+    let spawned = 0;
+    const said: boolean[] = [];
+    const sv = new SystemVolume({
+      helper: first,
+      restartMs: 20,
+      onChange: (s) => said.push(s),
+      spawnHelper: () => spawn(process.execPath, [spawned++ === 0 ? first : later], { stdio: ["pipe", "pipe", "ignore"] }),
+    });
+    try {
+      sv.watch("window-aaaa", true);
+      for (let i = 0; i < 100 && said.length < 2; i++) await wait(30);
+      assert.equal(spawned, 2, "started again by itself");
+      assert.deepEqual(said, [false, true], "and its readings are told: the volume went to 0 while it was away");
+      // Nobody watching when it dies: left alone.
+      sv.release("window-aaaa");
+      await wait(150);
+      assert.equal(spawned, 2);
+    } finally {
+      sv.stop();
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("a helper that keeps dying is tried a few times, further apart, then left until the next play", async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "notes-volume-"));
+    const broken = dyingHelper(dir, "broken.mjs", "", 1); // never a reading
+    const times: number[] = [];
+    const sv = new SystemVolume({
+      helper: broken,
+      restartMs: 20,
+      onChange: () => assert.fail("no readings"),
+      spawnHelper: (file) => (times.push(Date.now()), spawn(process.execPath, [file], { stdio: ["pipe", "pipe", "ignore"] })),
+    });
+    try {
+      sv.watch("window-aaaa", true);
+      // 20 + 40 + 80 + 160 + 320 ms of waiting between six tries, plus each try's start-up.
+      for (let i = 0; i < 200 && times.length < 6; i++) await wait(30);
+      assert.equal(times.length, 6, "the first start and five more tries");
+      const settled = times.length;
+      await wait(900);
+      assert.equal(times.length, settled, "then it stops trying: a broken helper can't spin");
+      assert.ok(times[5] - times[4] > times[1] - times[0], `tries get further apart (${times.map((t, i) => (i ? t - times[i - 1] : 0)).join(", ")} ms)`);
+      // A missing helper (spawn fails) is the same: no crash, no spinning.
+      sv.watch("window-aaaa", false);
+      sv.watch("window-aaaa", true);
+      await wait(100);
+      assert.ok(times.length > settled, "the next play tries again");
+    } finally {
+      sv.stop();
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+
+    let tries = 0;
+    const missing = new SystemVolume({
+      helper: path.join(dir, "not-there.exe"),
+      restartMs: 5,
+      onChange: () => assert.fail("no readings"),
+      spawnHelper: (file) => (tries++, spawn(file, [], { stdio: ["pipe", "pipe", "ignore"] })),
+    });
+    missing.watch("window-aaaa", true);
+    await wait(600);
+    assert.equal(tries, 6, "a helper that can't be started: the same few tries");
+    missing.stop();
+  });
 });
