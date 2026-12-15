@@ -9,6 +9,7 @@ import { ownedRuns } from "./commands.ts";
 import { markdown, markdownLanguage } from "@codemirror/lang-markdown";
 import { HighlightStyle, syntaxHighlighting, indentOnInput, indentUnit, bracketMatching } from "@codemirror/language";
 import { highlightSelectionMatches, search, searchKeymap } from "@codemirror/search";
+import { urlClicks } from "./urlclick.ts";
 import { Annotation, Compartment, EditorSelection, EditorState, Facet, Prec, Transaction, type Extension, type Text } from "@codemirror/state";
 import { crosshairCursor, drawSelection, EditorView, highlightActiveLine, highlightActiveLineGutter, keymap, lineNumbers, placeholder, dropCursor, rectangularSelection } from "@codemirror/view";
 import { tags as t } from "@lezer/highlight";
@@ -375,6 +376,7 @@ export function createEditor(opts: {
         indentOnInput(),
         bracketMatching(),
         search({ top: true }),
+        urlClicks,
         kind,
         keymap.of([
           ...(opts.extraKeys ?? []),
