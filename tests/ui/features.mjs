@@ -306,6 +306,21 @@ try {
     await page.keyboard.press("Escape");
   });
 
+  await step("wiki links are styled on the lines in view, not inside `code` or a fence", async () => {
+    fs.writeFileSync(path.join(notesDir, "Home", "20261201-000000-link-styles.md"), "# Link styles\n\n[[Garden plans]] and `[[In code]]`\n\n```\n[[In fence]]\n```\n\n~~~\n[[In tildes]]\n~~~\n[[No such note]]\n" + "\nfiller\n".repeat(400) + "[[Far below]]\n");
+    await waitFor(() => page.$('.note-item[data-path="Home/20261201-000000-link-styles.md"]'), "listed");
+    await page.click('.note-item[data-path="Home/20261201-000000-link-styles.md"]');
+    await waitFor(async () => (await activeTitle()) === "Link styles", "opened");
+    const styled = () => page.$$eval(".pane.active .cm-wikilink", (els) => els.map((e) => `${e.dataset.target}${e.classList.contains("cm-wikilink-missing") ? " (missing)" : ""}`));
+    await waitFor(async () => (await styled()).length === 2, "two links styled");
+    assert.deepEqual(await styled(), ["Garden plans", "No such note (missing)"]);
+    // The link 800 lines down is styled once it scrolls into view.
+    await page.click(".pane.active .cm-content");
+    await combo(["Control"], "End");
+    await waitFor(async () => (await styled()).includes("Far below (missing)"), "styled after scrolling to it");
+    await combo(["Control"], "Home");
+  });
+
   await step("Tab: four spaces at the cursor, a bullet line indents whole; Settings (top bar) changes both", async () => {
     await combo(["Control"], "KeyP");
     await page.type(".switcher-input", "Indent drill");
