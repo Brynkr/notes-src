@@ -1680,6 +1680,12 @@ async function boot(): Promise<void> {
   applyChrome();
   const recovered = await buffers.recoverStash();
   if (recovered) toast(`Recovered ${recovered} unsaved note${recovered === 1 ? "" : "s"} from the last session.`, "info");
+  // The notes that were open last time first: they're asked for along with the list (2,000 notes are
+  // about 400 KB), not after it has arrived and been drawn. Not when a pane's note predates the
+  // Home/Work folders: followMovedNotes() needs the list to find where it went.
+  if (workspace.state.panes.some((p) => p.notePath) && workspace.state.panes.every((p) => !p.notePath || p.notePath.startsWith("@") || modeFolderOf(p.notePath))) {
+    grid.render();
+  }
   await refreshNotes();
   followMovedNotes();
   // First run, or nothing was open: show the most recent note.
