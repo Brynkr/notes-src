@@ -56,6 +56,11 @@ const markdownHtmlLite = {
     b.onResolve({ filter: /^@codemirror\/lang-html$/ }, (args) =>
       /[\\/]@codemirror[\\/]lang-markdown[\\/]/.test(args.importer) ? { path: path.resolve("web/editor/htmllite.ts") } : undefined,
     );
+    // The same for the completion package: lang-markdown wants one class from it, for HTML tag
+    // completion that notes don't use. The real one (36 KB) loads with web/editor/typingaids.ts.
+    b.onResolve({ filter: /^@codemirror\/autocomplete$/ }, (args) =>
+      /[\\/]@codemirror[\\/]lang-markdown[\\/]/.test(args.importer) ? { path: path.resolve("web/editor/completelite.ts") } : undefined,
+    );
   },
 };
 
