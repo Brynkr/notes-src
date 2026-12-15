@@ -62,16 +62,43 @@ export function extractTitle(text: string, filename: string): string {
 
 // --- Obsidian extras (tags, headings, templates, word count) ---------------------
 
-/** Fenced code blocks and `inline code`, as [from, to) offsets: no tags or mentions in there. */
+/** Fenced code blocks and `inline code`, as [from, to) offsets in rising order: no tags, links or mentions in there. */
 export function codeSpans(text: string): [number, number][] {
-  const ranges: [number, number][] = [];
+  if (!text.includes("`") && !text.includes("~~~")) return [];
+  const fences: [number, number][] = [];
   const fence = /^[ \t]{0,3}(```|~~~)[^\n]*\n[\s\S]*?(?:^[ \t]{0,3}\1[^\n]*$|(?![\s\S]))/gm;
-  for (let m = fence.exec(text); m; m = fence.exec(text)) ranges.push([m.index, m.index + m[0].length]);
+  for (let m = fence.exec(text); m; m = fence.exec(text)) fences.push([m.index, m.index + m[0].length]);
+  // Both lists rise, so one walk merges them (inline code inside a fence is the fence's).
+  const ranges: [number, number][] = [];
+  let f = 0;
   const inline = /`[^`\n]+`/g;
   for (let m = inline.exec(text); m; m = inline.exec(text)) {
-    if (!ranges.some(([a, b]) => m!.index >= a && m!.index < b)) ranges.push([m.index, m.index + m[0].length]);
+    while (f < fences.length && fences[f][1] <= m.index) ranges.push(fences[f++]);
+    if (f < fences.length && fences[f][0] <= m.index) continue;
+    ranges.push([m.index, m.index + m[0].length]);
   }
-  return ranges;
+  while (f < fences.length) ranges.push(fences[f++]);
+  return ranges.sort((x, y) => x[0] - y[0]);
+}
+
+/**
+ * Answers "does [from, to) touch any of these ranges?" for questions asked in
+ * rising order of `from` (as regex matches come): one walk over the ranges in
+ * all, where asking each match against every range was quadratic in a long note.
+ */
+export function spanChecker(ranges: readonly (readonly [number, number])[]): (from: number, to?: number) => boolean {
+  const sorted = ranges.map(([a, b]): [number, number] => [a, b]).sort((x, y) => x[0] - y[0]);
+  const merged: [number, number][] = [];
+  for (const r of sorted) {
+    const last = merged[merged.length - 1];
+    if (last && r[0] <= last[1]) last[1] = Math.max(last[1], r[1]);
+    else merged.push(r);
+  }
+  let i = 0;
+  return (from, to = from + 1) => {
+    while (i < merged.length && merged[i][1] <= from) i++;
+    return i < merged.length && merged[i][0] < to;
+  };
 }
 
 /**
@@ -84,13 +111,13 @@ export const INLINE_TAG = /(?<=^|[\s(])#([\p{L}\p{N}_/-]*[\p{L}_/-][\p{L}\p{N}_/
 export function inlineTags(body: string): string[] {
   if (!body.includes("#")) return [];
   // Code spans are only looked for once there's a candidate (most "#"s are headings).
-  let skip: [number, number][] | null = null;
+  let skip: ((from: number) => boolean) | null = null;
   const out = new Map<string, string>();
   INLINE_TAG.lastIndex = 0;
   for (let m = INLINE_TAG.exec(body); m; m = INLINE_TAG.exec(body)) {
     const at = m.index;
-    skip ??= codeSpans(body);
-    if (skip.some(([a, b]) => at >= a && at < b)) continue;
+    skip ??= spanChecker(codeSpans(body));
+    if (skip(at)) continue;
     const tag = m[1].replace(/[/-]+$/, "");
     if (tag && !out.has(tag.toLowerCase())) out.set(tag.toLowerCase(), tag);
   }

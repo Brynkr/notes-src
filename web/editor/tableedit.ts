@@ -6,7 +6,7 @@ import { ensureSyntaxTree, syntaxTree } from "@codemirror/language";
 import { EditorSelection, type EditorState } from "@codemirror/state";
 import type { EditorView } from "@codemirror/view";
 import { cellIndexAt, cellRange, emptyRow, formatTable, newTable, splitRow } from "../../shared/tables.ts";
-import { inTable, noteTables } from "./tables.ts";
+import { inTable, noteTables, tableProbe } from "./tables.ts";
 
 interface Found {
   /** Start of the table's first line, end of its last. */
@@ -16,6 +16,12 @@ interface Found {
   /** The cursor's row (0 header, 1 delimiter, 2… data) and cell. */
   row: number;
   cell: number;
+  /**
+   * What sits before the table on its first line when that's more than indent
+   * or "> ": a list marker ("- | a | b |"). `lines[0]` has spaces in its place
+   * (the indent the rows below have), and it is put back when the table is written.
+   */
+  lead: string;
 }
 
 function findTable(state: EditorState): Found | null {
@@ -23,21 +29,25 @@ function findTable(state: EditorState): Found | null {
   const head = state.selection.main.head;
   const line = state.doc.lineAt(head);
   const tree = ensureSyntaxTree(state, line.to, 50) ?? syntaxTree(state);
-  for (let n: { name: string; from: number; to: number; parent: unknown } | null = tree.resolveInner(line.from + (line.length ? 1 : 0), -1); n; n = n.parent as typeof n) {
+  for (let n: { name: string; from: number; to: number; parent: unknown } | null = tree.resolveInner(tableProbe(line.from, line.text.indexOf("|")), -1); n; n = n.parent as typeof n) {
     if (n.name !== "Table") continue;
     const first = state.doc.lineAt(n.from);
     const last = state.doc.lineAt(n.to);
     const lines: string[] = [];
     for (let i = first.number; i <= last.number; i++) lines.push(state.doc.line(i).text);
     if (lines.length < 2) return null;
-    return { from: first.from, to: last.to, lines, row: line.number - first.number, cell: cellIndexAt(line.text, head - line.from) };
+    let lead = state.sliceDoc(first.from, n.from);
+    if (/[^ \t>]/.test(lead)) lines[0] = lead.replace(/[^ \t>]/g, " ") + lines[0].slice(lead.length);
+    else lead = "";
+    const row = line.number - first.number;
+    return { from: first.from, to: last.to, lines, row, cell: cellIndexAt(lines[row], head - line.from), lead };
   }
   return null;
 }
 
 /** Replaces the table with `lines`, the cursor at the end of the text in cell (row, cell). */
 function apply(view: EditorView, t: Found, lines: string[], row: number, cell: number): boolean {
-  const text = lines.join(view.state.lineBreak);
+  const text = t.lead + lines.join(view.state.lineBreak).slice(t.lead.length);
   let at = t.from;
   for (let i = 0; i < row; i++) at += lines[i].length + view.state.lineBreak.length;
   const r = cellRange(lines[row], cell);

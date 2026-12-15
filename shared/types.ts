@@ -165,6 +165,11 @@ export interface AppInfo {
   jamaUrl: string;
   /** Hover previews can be shown: the address, an API client ID and its secret are all set. */
   jamaPreview: boolean;
+  /** A Confluence account is set up here, so notes can be linked to pages. */
+  confluence: boolean;
+  /** Dictation can use a local Whisper here (desktop only); whisperReady when it's set up. */
+  dictation?: boolean;
+  whisperReady?: boolean;
 }
 
 export interface SettingsDto {
@@ -259,7 +264,49 @@ export type ServerEvent =
   /** The audiobook library changed (a scan, another folder): GET /api/audiobooks again unless you have this version. */
   | { type: "audiobooks-changed"; version: number }
   /** Where a window got to in a book, or that it was marked finished (or not). */
-  | { type: "audiobook-progress"; id: string; state: AudiobookStateDto };
+  | { type: "audiobook-progress"; id: string; state: AudiobookStateDto }
+  /** A note linked to a Confluence page synced, failed, or needs a choice (see ConfluenceStatusDto). */
+  | { type: "confluence"; status: ConfluenceStatusDto };
+
+/** A note linked to a Confluence page: how its syncing stands on this computer. */
+export interface ConfluenceStatusDto {
+  path: string;
+  /** idle: linked, not synced since the server started; unlinked: not (any more). */
+  state: "idle" | "syncing" | "synced" | "conflict" | "error" | "unlinked";
+  /** What happened (an error, or what the last sync did). */
+  message: string;
+  /** The page in the browser. */
+  webUrl: string;
+  /** When (ms). */
+  at: number;
+}
+
+/** Local Whisper (whisper.cpp) for dictation, on this computer. */
+export interface DictationConfigDto {
+  /** whisper.cpp's program (whisper-cli). "" = not set up. */
+  whisperPath: string;
+  /** A ggml model file, e.g. ggml-base.en.bin. */
+  whisperModel: string;
+  /** Spoken language ("en", "de", … or "auto"). */
+  language: string;
+}
+
+/** Words from a piece of audio; segment times in seconds from its start. */
+export interface TranscriptDto {
+  text: string;
+  segments: { start: number; end: number; text: string }[];
+}
+
+/** The Confluence account on this computer (the token itself is never sent back). */
+export interface ConfluenceAccountDto {
+  /** Site address, e.g. https://acme.atlassian.net/wiki ("" = not set up). */
+  url: string;
+  /** Atlassian account email; "" for a Data Center personal access token. */
+  email: string;
+  tokenSet: boolean;
+  /** Where the token is kept (the OS credential store's name), or null if there's none usable. */
+  tokenStore: string | null;
+}
 
 export const MARK_START = "\u0001";
 export const MARK_END = "\u0002";
