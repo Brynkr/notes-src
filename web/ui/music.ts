@@ -12,11 +12,11 @@ import type { Appearance } from "../appearance/prefs.ts";
 import { api } from "../api.ts";
 import { hasNativeFolderPicker, pickFolderNatively, pickFoldersNatively } from "../native.ts";
 import { h, icons, toast } from "./dom.ts";
+import type { Repeat } from "./musicstore.ts";
+import { indexAfterMove, QUEUE_KEY, queueText, readSaved, STATE_KEY, stateText } from "./musicstore.ts";
 
-const STORE = "notes-app:music:v1";
 /** A song being dragged within the queue (our own type: panes and editors ignore it). Data: its place in the queue. */
 const QUEUE_DRAG = "application/x-notes-queue";
-type Repeat = "off" | "all" | "one";
 
 const icon = (d: string) =>
   `<svg width="16" height="16" viewBox="0 0 16 16" fill="currentColor" stroke="none" aria-hidden="true">${d}</svg>`;
@@ -118,21 +118,6 @@ const samePath = (a: string, b: string) => {
 
 // --- the player ------------------------------------------------------------------------------
 
-interface Saved {
-  queue: string[];
-  order: string[] | null;
-  index: number;
-  position: number;
-  volume: number;
-  muted: boolean;
-  shuffle: boolean;
-  repeat: Repeat;
-  /** The playing bar was closed (comes back when something is played). */
-  hidden: boolean;
-  /** The queue played to its end. */
-  finished: boolean;
-}
-
 /** "time": only the position moved (four times a second while playing); "state": anything else. */
 export type Change = "time" | "state";
 
@@ -146,9 +131,13 @@ export class Player {
   private unshuffled: string[] | null = null;
   /**
    * Goes up whenever the queue's songs or their order change (play, shuffle, add, play next, remove, move),
-   * not when only the place in it does. The queue view makes its rows again when this has changed.
+   * not when only the place in it does. The queue view makes its rows again when this has changed,
+   * and the queue is saved again (the place in it is saved on its own: see musicstore.ts).
    */
   queueVersion = 0;
+  /** The queue version that is in localStorage (-1: none of this shape yet), and the small value last written. */
+  private savedQueue = -1;
+  private savedState = "";
   index = -1;
   shuffle = false;
   repeat: Repeat = "off";
@@ -165,7 +154,14 @@ export class Player {
 
   constructor() {
     this.audio.preload = "metadata";
-    const s = this.restore();
+    const s = readSaved((key) => {
+      try {
+        return localStorage.getItem(key);
+      } catch {
+        return null; // no storage: defaults
+      }
+    });
+    if (s.queueStored) this.savedQueue = this.queueVersion;
     this.queue = s.queue;
     this.unshuffled = s.order;
     this.index = s.index;
@@ -314,18 +310,17 @@ export class Player {
   /**
    * Move the queued song at `from` to position `to` (dragged in the queue). The playing song keeps playing
    * and stays the current one wherever it ends up. With shuffle on this changes the shuffled order only:
-   * turning shuffle off goes back to the order before shuffling, as it always has.
+   * turning shuffle off goes back to the order before shuffling, as it always has. False: nothing moved.
    */
-  move(from: number, to: number): void {
+  move(from: number, to: number): boolean {
     const n = this.queue.length;
-    if (from === to || from < 0 || from >= n || to < 0 || to >= n) return;
+    if (from === to || from < 0 || from >= n || to < 0 || to >= n) return false;
     const [id] = this.queue.splice(from, 1);
     this.queue.splice(to, 0, id);
-    if (this.index === from) this.index = to;
-    else if (from < this.index && to >= this.index) this.index--;
-    else if (from > this.index && to <= this.index) this.index++;
+    this.index = indexAfterMove(this.index, from, to);
     this.queueVersion++;
     this.changed();
+    return true;
   }
 
   jump(i: number): void {
@@ -513,28 +508,6 @@ export class Player {
     ms.playbackState = this.playing ? "playing" : "paused";
   }
 
-  private restore(): Saved {
-    let raw: Partial<Saved> = {};
-    try {
-      raw = JSON.parse(localStorage.getItem(STORE) ?? "{}") as Partial<Saved>;
-    } catch {
-      /* defaults */
-    }
-    const ids = (v: unknown) => (Array.isArray(v) ? v.filter((x): x is string => typeof x === "string") : []);
-    return {
-      queue: ids(raw.queue),
-      order: Array.isArray(raw.order) ? ids(raw.order) : null,
-      index: typeof raw.index === "number" ? raw.index : -1,
-      position: typeof raw.position === "number" ? raw.position : 0,
-      volume: typeof raw.volume === "number" ? Math.max(0, Math.min(1, raw.volume)) : 0.8,
-      muted: raw.muted === true,
-      shuffle: raw.shuffle === true,
-      repeat: raw.repeat === "all" || raw.repeat === "one" ? raw.repeat : "off",
-      hidden: raw.hidden === true,
-      finished: raw.finished === true,
-    };
-  }
-
   private saveSoon(): void {
     if (this.saveTimer) return;
     this.saveTimer = setTimeout(() => {
@@ -543,21 +516,33 @@ export class Player {
     }, 2000);
   }
 
+  /**
+   * The small value (the place, volume and modes) whenever it differs from what was written last; the queue
+   * only when it has changed since it was written. Both in one go, so they agree with each other.
+   */
   private save(): void {
-    const s: Saved = {
-      queue: this.queue,
-      order: this.unshuffled,
-      index: this.index,
-      position: this.audio.currentTime || this.restorePosition,
-      volume: this.audio.volume,
-      muted: this.audio.muted,
-      shuffle: this.shuffle,
-      repeat: this.repeat,
-      hidden: this.hidden,
-      finished: this.finished,
-    };
+    const state = stateText(
+      {
+        index: this.index,
+        position: this.audio.currentTime || this.restorePosition,
+        volume: this.audio.volume,
+        muted: this.audio.muted,
+        shuffle: this.shuffle,
+        repeat: this.repeat,
+        hidden: this.hidden,
+        finished: this.finished,
+      },
+      this.queue[this.index] ?? null,
+    );
     try {
-      localStorage.setItem(STORE, JSON.stringify(s));
+      if (this.savedQueue !== this.queueVersion) {
+        localStorage.setItem(QUEUE_KEY, queueText({ queue: this.queue, order: this.unshuffled }));
+        this.savedQueue = this.queueVersion;
+      }
+      if (state !== this.savedState) {
+        localStorage.setItem(STATE_KEY, state);
+        this.savedState = state;
+      }
     } catch {
       /* storage full */
     }
@@ -789,6 +774,9 @@ export class NowPlaying {
 }
 
 // --- the library view --------------------------------------------------------------------------
+
+/** A song's row (not the marker at the end of a list that is still being filled). */
+const isTrackRow = (el: Element | null | undefined): el is HTMLElement => el instanceof HTMLElement && el.classList.contains("music-track");
 
 type View = Appearance["musicView"] | "queue";
 type Detail = { kind: "album"; key: string } | { kind: "artist"; name: string } | { kind: "folder"; root: number; path: string } | null;
@@ -1484,7 +1472,7 @@ export class LibraryView {
    * its rows (none when the queue is empty), the row marked as the playing one, and the "Show album" button.
    * The list follows the player: made again when the version changes, the mark moved when only the place does.
    */
-  private queue: { version: number; box: HTMLElement | null; current: HTMLElement | null; album: HTMLElement | null } | null = null;
+  private queue: { version: number; box: HTMLElement | null; current: HTMLElement | null; album: HTMLElement | null; moving?: boolean } | null = null;
 
   /** What's playing and what's next, in play order. Drag a song (or Alt+↑/↓) to change the order. */
   private queueList(): HTMLElement {
@@ -1558,7 +1546,7 @@ export class LibraryView {
 
   /** The player changed (not just its position): the open queue follows it, and the playing song is marked. */
   private playerChanged(): void {
-    if (!this.isOpen) return;
+    if (!this.isOpen || this.queue?.moving) return;
     if (!this.queue || this.queue.version === this.player.queueVersion) return this.markPlaying();
     // Other songs or another order (shuffled, added to, one taken out): the rows again. The focus stays
     // at the same place in the list (after ×, on the song that moved up).
@@ -1567,7 +1555,7 @@ export class LibraryView {
     this.render();
     if (!focused) return;
     const row = this.queue?.box?.children[Math.min(Number(focused.dataset.i), this.player.queue.length - 1)];
-    if (row instanceof HTMLElement && row.matches(".music-track")) row.focus({ preventScroll: true });
+    if (isTrackRow(row)) row.focus({ preventScroll: true });
     else this.body.focus({ preventScroll: true }); // not made yet, or the queue is empty now: the keys still work
   }
 
@@ -1590,11 +1578,34 @@ export class LibraryView {
     e.stopPropagation();
   }
 
-  /** Move a queued song and keep the focus on it in its new place. */
+  /**
+   * Move a queued song and keep the focus on it in its new place. Its row goes there and the rows in
+   * between are renumbered; the list isn't made again (that was every row down to the playing song).
+   */
   private moveInQueue(from: number, to: number): void {
-    if (from === to || to < 0 || to >= this.player.queue.length) return;
-    this.player.move(from, to); // the list is made again: the queue's version changed
-    this.body.querySelector<HTMLElement>(`.music-queue .music-track[data-i="${to}"]`)?.focus();
+    const p = this.player;
+    const q = this.queue;
+    const box = q?.box;
+    const row = box?.children[from];
+    const over = box?.children[to];
+    if (!q || !box || from === to || !isTrackRow(row) || !isTrackRow(over)) {
+      // A place whose row isn't made yet (rows are made as they scroll near): the list is made again.
+      if (p.move(from, to)) this.body.querySelector<HTMLElement>(`.music-queue .music-track[data-i="${to}"]`)?.focus();
+      return;
+    }
+    q.moving = true; // playerChanged() leaves this change to the lines below
+    const moved = p.move(from, to);
+    q.moving = false;
+    if (!moved) return;
+    q.version = p.queueVersion;
+    box.insertBefore(row, to > from ? over.nextSibling : over);
+    const last = Math.max(from, to);
+    let i = Math.min(from, to);
+    for (let r: Element | null = box.children[i]; r && i <= last; r = r.nextElementSibling, i++) {
+      (r as HTMLElement).dataset.i = String(i);
+      if (r.firstElementChild) r.firstElementChild.textContent = String(i + 1);
+    }
+    row.focus(); // moving a row takes the focus off it
   }
 
   /**
@@ -1641,6 +1652,7 @@ export class LibraryView {
       const after = below(row, e);
       const from = this.queuePlace(dragged);
       const over = from < 0 ? -1 : this.queuePlace(row);
+      dragged.classList.remove("dragging"); // the row stays (it is moved, not made again)
       dragged = null;
       mark(null);
       if (over < 0) return;
@@ -1723,7 +1735,7 @@ export class LibraryView {
       // The queue marks a place, not a song (the same song can be queued twice): the row at the player's
       // index, if it is made yet (rows are made as they scroll near; this runs again when more are).
       const at = q.box.children[this.player.index];
-      const row = at instanceof HTMLElement && at.matches(".music-track") ? at : null;
+      const row = isTrackRow(at) ? at : null;
       if (row !== q.current) {
         q.current?.classList.remove("current");
         row?.classList.add("current");
