@@ -323,6 +323,33 @@ try {
     await combo(["Control"], "Home");
   });
 
+  await step("front matter is drawn as quiet metadata, not a heading; --- and setext headings below still work", async () => {
+    const file = "Home/20261201-000001-front-matter.md";
+    fs.writeFileSync(path.join(notesDir, file), "---\nconfluence: https://example.atlassian.net/wiki/spaces/X/pages/1\nproject-log: true\ntags: [a]\n---\n# Project log\n\nAbove the rule.\n\n---\n\nSetext heading\n---\n");
+    await waitFor(() => page.$(`.note-item[data-path="${file}"]`), "listed");
+    await page.click(`.note-item[data-path="${file}"]`);
+    await waitFor(async () => (await activeTitle()) === "Project log", "opened");
+    // Font size and family of the text on the line that starts with `start`.
+    const look = (start) => page.$$eval(".pane.active .cm-line", (lines, start) => {
+      const line = lines.find((l) => l.textContent.startsWith(start));
+      if (!line) return null;
+      const walker = document.createTreeWalker(line, NodeFilter.SHOW_TEXT);
+      const text = walker.nextNode();
+      const s = getComputedStyle(text ? text.parentElement : line);
+      return { size: parseFloat(s.fontSize), family: s.fontFamily, body: parseFloat(getComputedStyle(line).fontSize) };
+    }, start);
+    await waitFor(async () => (await look("confluence:"))?.size < (await look("Above the rule."))?.size, "front matter drawn small");
+    const key = await look("confluence:");
+    const body = await look("Above the rule.");
+    assert.ok(key.family !== body.family, `front matter in another font (${key.family})`);
+    for (const l of ["project-log:", "tags:"]) assert.ok((await look(l)).size < body.size, `${l} small`);
+    assert.ok((await look("Setext heading")).size > body.size, "the setext heading below is still a heading");
+    assert.ok((await look("# Project log")).size > body.size, "the H1 after the front matter is a heading");
+    assert.equal(await page.$$eval(".pane.active .cm-line", (ls) => ls.filter((l) => l.textContent === "---").length), 4, "all four --- lines shown");
+    assert.equal(read(file).startsWith("---\nconfluence:"), true, "the file is untouched");
+    await shot("15c-front-matter");
+  });
+
   await step("Tab: four spaces at the cursor, a bullet line indents whole; Settings (top bar) changes both", async () => {
     await combo(["Control"], "KeyP");
     await page.type(".switcher-input", "Indent drill");

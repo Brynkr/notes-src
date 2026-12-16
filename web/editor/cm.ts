@@ -24,6 +24,7 @@ import { noteImages } from "./images.ts";
 import { taskCheckboxes } from "./tasks.ts";
 import { markdownTables } from "./tables.ts";
 import { underscoreRules } from "./rules.ts";
+import { frontMatter, frontMatterTags as fm } from "./frontmatter.ts";
 import { tabKey, tabOptions } from "./tabkey.ts";
 import { hurryOnKey, linkAtCursor, loadTypingAids, setHeadingCompleter, wikiLinks, type LinkHost } from "./wikilinks.ts";
 
@@ -48,6 +49,9 @@ const markdownHighlight = HighlightStyle.define([
   { tag: [t.keyword, t.atom, t.bool], color: syn("keyword", "var(--accent)") },
   { tag: [t.string, t.number], color: syn("string", "var(--string)") },
   { tag: t.comment, color: syn("comment", "var(--faint)"), fontStyle: "italic" },
+  // Front matter (web/editor/frontmatter.ts): quiet metadata, keys and fences fainter still.
+  { tag: fm.block, color: "var(--muted)", fontFamily: "var(--mono)", fontSize: "0.82em" },
+  { tag: [fm.mark, fm.key], color: syn("meta", "var(--faint)") },
 ]);
 
 const theme = EditorView.theme({
@@ -178,8 +182,9 @@ function extrasExtension(perf: boolean, notePath: string | null): Extension {
  * one Tab would otherwise be drawn as code. Fenced blocks (```) are the way.
  */
 const noIndentedCode = { remove: ["IndentedCode"] };
+const noteMarkdown = [noIndentedCode, frontMatter];
 function markdownLang(fences: boolean): Extension {
-  return markdown({ base: markdownLanguage, codeLanguages: fences ? fenceLanguage : undefined, extensions: noIndentedCode });
+  return markdown({ base: markdownLanguage, codeLanguages: fences ? fenceLanguage : undefined, extensions: noteMarkdown });
 }
 /** The buffer each editor shows. */
 const bufferOfView = new WeakMap<EditorView, NoteBuffer>();
