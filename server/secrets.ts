@@ -144,9 +144,11 @@ class MacStore implements SecretStore {
 
 class LinuxStore implements SecretStore {
   readonly name = "the system keyring (Secret Service)";
-  private ok: boolean | null = null;
+  private ok = false;
   async available(): Promise<boolean> {
-    if (this.ok === null) this.ok = (await run("secret-tool", ["--version"], "", 5000)).code !== 127;
+    // Only "found" is remembered: the server runs for days, and secret-tool may be
+    // installed while it runs (the error below says to), so a miss is checked again.
+    if (!this.ok) this.ok = (await run("secret-tool", ["--version"], "", 5000)).code !== 127;
     return this.ok;
   }
   private async need(): Promise<void> {
