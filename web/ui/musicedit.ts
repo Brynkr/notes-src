@@ -33,8 +33,8 @@ export function renameEdits(tracks: MusicTrackDto[], from: string, to: string): 
   return out;
 }
 
-/** Show the editor; resolves with what was written once saved, or null if closed without. */
-export function editSongs(tracks: MusicTrackDto[], renameArtist?: string): Promise<MusicTagResultDto | null> {
+/** Show the editor; resolves with what was written once saved (and, for Rename artist…, the name typed), or null if closed without. */
+export function editSongs(tracks: MusicTrackDto[], renameArtist?: string): Promise<(MusicTagResultDto & { renamedTo?: string }) | null> {
   const one = tracks.length === 1;
   const songs = `${tracks.length} song${one ? "" : "s"}`;
   const keys: Key[] = one ? ["title", "artist", "album", "albumArtist", "genre", "year", "track", "disc"] : ["artist", "album", "albumArtist", "genre", "year", "disc"];
@@ -101,7 +101,7 @@ export function editSongs(tracks: MusicTrackDto[], renameArtist?: string): Promi
     const error = h("p", { class: "music-edit-error", role: "alert", hidden: true });
     const save = h("button", { type: "submit", class: "btn btn-primary music-edit-save" }, "Save") as HTMLButtonElement;
     let busy = false;
-    let done: MusicTagResultDto | null = null;
+    let done: (MusicTagResultDto & { renamedTo?: string }) | null = null;
     const finish = () => {
       if (busy) return;
       el.remove();
@@ -124,7 +124,7 @@ export function editSongs(tracks: MusicTrackDto[], renameArtist?: string): Promi
       error.hidden = true;
       try {
         const result = await api.musicTags(edits);
-        done = result;
+        done = rename ? { ...result, renamedTo: rename.value.trim() } : result;
         busy = false;
         if (!result.failed.length) {
           toast(result.tracks.length === 1 ? "Saved to the file." : `Saved to ${result.tracks.length} files.`, "info", [], 2000);

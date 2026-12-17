@@ -99,3 +99,18 @@ test("music genres: two computers with the same name change their file at once: 
   assert.deepEqual((await a.list()).artists, { Lorde: ["Pop"], Radiohead: ["Rock"] });
   assert.deepEqual((await b.list()).artists, { Lorde: ["Pop"], Radiohead: ["Rock"] });
 });
+
+test("music genres: a .music folder that isn't at the top of the notes is an ordinary file in a conflict (a conflict copy, not merged as genres)", async () => {
+  const A = world.machine("A");
+  A.write("Home/a.md", "# A\n");
+  await A.sync();
+  const B = world.machine("B");
+  await B.sync();
+  A.write("Home/.music/laptop.json", '{"mine":"A"}\n');
+  B.write("Home/.music/laptop.json", '{"mine":"B"}\n');
+  assert.equal((await A.sync()).state, "synced");
+  assert.equal((await B.sync()).state, "conflict", "kept as a conflict copy, as any file would be");
+  const files = B.files().map((f) => f.split(path.sep).join("/"));
+  assert.ok(files.some((f) => f.startsWith("Home/.music/laptop (conflict")), `a conflict copy: ${files.join(", ")}`);
+  for (const f of files.filter((f) => f.startsWith("Home/.music/"))) assert.ok(!B.read(f).includes("music player"), `${f} wasn't rewritten as genres`);
+});

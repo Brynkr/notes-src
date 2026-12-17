@@ -4,6 +4,7 @@ import type { MusicTrackDto } from "../../shared/types.ts";
 import {
   genreIndex,
   genreTracks,
+  newArtistName,
   removeGenreChanges,
   renameArtistChanges,
   renameGenreChanges,
@@ -74,4 +75,13 @@ test("genre spelling and changes: add, take off, rename (merging), delete, follo
   assert.deepEqual(renameArtistChanges({ ...artists, Björk: ["Pop"] }, "Bjork", "Björk"), { Bjork: [], Björk: ["Pop", "Electronic"] });
   assert.deepEqual(renameArtistChanges(artists, "Nobody", "Someone"), {});
   assert.deepEqual(renameArtistChanges(artists, "Lorde", "Lorde"), {});
+});
+
+test("after Rename artist…: the new name comes from the field that held the old one, not the first song's album artist", () => {
+  // X sings on a compilation (listed under Various) and has an album of their own.
+  const before = [song("X", { albumArtist: "Various", album: "Comp" }), song("X", { albumArtist: "X", album: "Own" })];
+  const after = [{ ...before[0], artist: "Y" }, { ...before[1], artist: "Y", albumArtist: "Y" }];
+  assert.equal(newArtistName(before, after, "X"), "Y");
+  assert.equal(newArtistName(before, [{ ...before[0], artist: "Y" }], "X"), "Y", "only the compilation song: its artist field");
+  assert.equal(newArtistName(before, after, "Nobody"), null);
 });

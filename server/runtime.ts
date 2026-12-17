@@ -89,7 +89,8 @@ export class NotesRuntime extends EventEmitter<RuntimeEvents> {
     this.store = new NoteStore({ root: this.notesRoot, worktreeLock, machineName: cfg.machineName, cacheFile: path.join(dataDir(), "index", `${cacheKey}.notes.json`) });
     const indexFile = (this.indexFile = path.join(dataDir(), "index", `${cacheKey}.sqlite`));
     this.search = new SearchIndex(indexFile);
-    this.engine = new SyncEngine({ git: this.git, remote: cfg.remote, branch: cfg.branch, machineName: cfg.machineName, worktreeLock });
+    const notesPrefix = path.relative(repoRoot, this.notesRoot).split(path.sep).join("/");
+    this.engine = new SyncEngine({ git: this.git, remote: cfg.remote, branch: cfg.branch, machineName: cfg.machineName, worktreeLock, notesPrefix });
     this.scheduler = new SyncScheduler(this.engine, { idleMs: cfg.syncIdleSeconds * 1000, intervalMs: cfg.syncIntervalSeconds * 1000 });
     this.watcher = new NoteWatcher(this.store);
   }

@@ -56,6 +56,8 @@ export interface SyncOptions {
   hooks?: SyncHooks;
   /** Clock, injectable for tests. */
   now?: () => Date;
+  /** Where the notes folder is in the repo ("" = its root): the add-on files (`.podcasts/`, `.music/`) are merged only there. */
+  notesPrefix?: string;
 }
 
 type G = (args: string[], options?: RunOptions) => Promise<GitResult>;
@@ -63,8 +65,8 @@ type G = (args: string[], options?: RunOptions) => Promise<GitResult>;
 export { isConflictCopy } from "../shared/conflicts.ts";
 import { isConflictCopy } from "../shared/conflicts.ts";
 import { formatOrder, mergeOrder, ORDER_FILE, parseOrder } from "../shared/order.ts";
-import { formatSynced, isPodcastSyncPath, mergeSynced, parseSynced } from "../shared/podcastsync.ts";
-import { formatGenres, isMusicSyncPath, mergeGenres, parseGenres } from "../shared/musicgenres.ts";
+import { formatSynced, isPodcastSyncPath, mergeSynced, parseSynced, PODCAST_SYNC_DIR } from "../shared/podcastsync.ts";
+import { formatGenres, isMusicSyncPath, mergeGenres, MUSIC_SYNC_DIR, parseGenres } from "../shared/musicgenres.ts";
 
 function pad(n: number): string {
   return String(n).padStart(2, "0");
@@ -369,6 +371,8 @@ export class SyncEngine extends EventEmitter {
     }
     const repoRoot = this.opts.git.cwd;
     const taken = new Set(splitZ((await g(["ls-files", "-z"])).stdout));
+    // An add-on's folder of files at the notes folder's top (not a folder of that name elsewhere).
+    const addOnDir = (dir: string) => (this.opts.notesPrefix ? `${this.opts.notesPrefix}/${dir}` : dir);
     for (const [p, s] of stages) {
       await this.opts.hooks.duringResolve?.(p);
       const ours = s.has(2);
@@ -379,12 +383,12 @@ export class SyncEngine extends EventEmitter {
         const merged = mergeOrder(parseOrder(await show(1)), parseOrder(await show(2)), parseOrder(await show(3)));
         await fs.writeFile(path.join(repoRoot, p), formatOrder(merged));
         await g(["add", "--", p]);
-      } else if (ours && theirs && isPodcastSyncPath(p)) {
+      } else if (ours && theirs && isPodcastSyncPath(p) && path.posix.dirname(p) === addOnDir(PODCAST_SYNC_DIR)) {
         // The podcast player's file (two computers with one name): both sides' follows and positions, no conflict copy.
         const show = async (stage: number) => (await g(["show", `:${stage}:${p}`], { allowFail: true })).stdout;
         await fs.writeFile(path.join(repoRoot, p), formatSynced(mergeSynced(parseSynced(await show(2)), parseSynced(await show(3)))));
         await g(["add", "--", p]);
-      } else if (ours && theirs && isMusicSyncPath(p)) {
+      } else if (ours && theirs && isMusicSyncPath(p) && path.posix.dirname(p) === addOnDir(MUSIC_SYNC_DIR)) {
         // The music player's genres (two computers with one name): the later setting of each artist, no conflict copy.
         const show = async (stage: number) => (await g(["show", `:${stage}:${p}`], { allowFail: true })).stdout;
         await fs.writeFile(path.join(repoRoot, p), formatGenres(mergeGenres(parseGenres(await show(2)), parseGenres(await show(3)))));

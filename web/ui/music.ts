@@ -14,7 +14,7 @@ import { hasNativeFolderPicker, pickFolderNatively, pickFoldersNatively } from "
 import { h, icons, toast } from "./dom.ts";
 import type { Repeat } from "./musicstore.ts";
 import { indexAfterMove, QUEUE_KEY, queueText, readSaved, STATE_KEY, stateText } from "./musicstore.ts";
-import { artistOf, genreIndex, genreKey, genreTracks, removeGenreChanges, renameArtistChanges, renameGenreChanges, spellGenre, tagIndex, withGenre, withoutGenre, type Genre } from "./musicgenres.ts";
+import { artistOf, genreIndex, genreKey, genreTracks, newArtistName, removeGenreChanges, renameArtistChanges, renameGenreChanges, spellGenre, tagIndex, withGenre, withoutGenre, type Genre } from "./musicgenres.ts";
 import { cleanGenre } from "../../shared/musicgenres.ts";
 
 /** A song being dragged within the queue (our own type: panes and editors ignore it). Data: its place in the queue. */
@@ -820,6 +820,8 @@ export class LibraryView {
   /** Counts changes to `genres` (the server's and the ones shown before it answers), for genreIdx(). */
   private genresRev = 0;
   private genreMemo: { rev: number; tracks: MusicTrackDto[]; idx: Map<string, Genre> } | null = null;
+  /** Counts saves sent: only the latest one's answer replaces what's shown (an earlier one doesn't know the later change). */
+  private genreSaves = 0;
   /** Lists still being filled as they scroll: stopped on the next render. */
   private observers: IntersectionObserver[] = [];
   private fillers: ((bottom: number) => void)[] = [];
@@ -845,6 +847,14 @@ export class LibraryView {
     // Enter in the box goes back to the results of its search (after opening an artist or album from
     // them, or anything else); in an empty box, to the last search made.
     this.search.addEventListener("keydown", (e) => {
+      // Esc with a search typed clears it (and only that: not back a page or close too).
+      if (e.key === "Escape" && this.search.value) {
+        e.preventDefault();
+        e.stopPropagation();
+        this.search.value = "";
+        this.search.dispatchEvent(new Event("input"));
+        return;
+      }
       if (e.key !== "Enter" || e.isComposing) return;
       e.preventDefault();
       if (this.searchTimer) clearTimeout(this.searchTimer);
@@ -1062,8 +1072,10 @@ export class LibraryView {
     this.genres = { ...this.genres, artists };
     this.genresRev++;
     this.renderKeepingFocus(focus);
+    const save = ++this.genreSaves;
     try {
       const g = await api.setMusicGenres(changes);
+      if (save !== this.genreSaves) return; // a later save is on its way, and its answer has this one in it
       const same = JSON.stringify(g.artists) === JSON.stringify(this.genres.artists);
       this.genres = g;
       if (same) return;
@@ -1713,10 +1725,10 @@ export class LibraryView {
   private async editDetails(tracks: MusicTrackDto[], renameArtist?: string): Promise<void> {
     const { editSongs } = await import("./musicedit.ts");
     const result = await editSongs(tracks, renameArtist);
-    if (result?.tracks.length) await this.edited(result, renameArtist);
+    if (result?.tracks.length) await this.edited(result, renameArtist, result.renamedTo);
   }
 
-  private async edited(result: MusicTagResultDto, renamed?: string): Promise<void> {
+  private async edited(result: MusicTagResultDto, renamed?: string, renamedTo?: string): Promise<void> {
     const current = this.player.current?.id;
     // An album or artist page follows its songs to their new name.
     const d = this.detail;
@@ -1725,13 +1737,15 @@ export class LibraryView {
       const a = this.allAlbums().find((x) => x.key === d.key);
       const moved = result.tracks.find((t) => a?.tracks.some((o) => o.id === t.id));
       if (a && moved) this.detail = { kind: "album", key: albumKey(moved) };
-    } else if (d?.kind === "artist" && renamed === d.name) {
-      this.detail = { kind: "artist", name: first.albumArtist || first.artist || "Unknown artist" };
     }
+    // Renamed: the name typed (else what the field that held the old one says now; not the first
+    // song's album artist: that may be a compilation the artist only sings on).
+    const to = renamed ? renamedTo || newArtistName(this.lib.tracks, result.tracks, renamed) : null;
+    if (to && d?.kind === "artist" && renamed === d.name) this.detail = { kind: "artist", name: to };
     // An artist's genres follow them to their new name.
-    if (renamed && first) {
+    if (renamed && to && to !== renamed) {
       if (!this.genresLoaded) await this.refreshGenres();
-      void this.setGenres(renameArtistChanges(this.genres.artists, renamed, artistOf(first)));
+      void this.setGenres(renameArtistChanges(this.genres.artists, renamed, to));
     }
     await this.refresh();
     // That page may have emptied (the edited song moved to another album): back to where its songs went.

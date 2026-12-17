@@ -126,6 +126,20 @@ export function renameGenreChanges(artists: Record<string, string[]>, key: strin
   return out;
 }
 
+/**
+ * After Rename artist…: the artist's new name, read from a song that had the old one as its album
+ * artist (else as its artist), in the same field now. Null if no edited song had it.
+ */
+export function newArtistName(before: MusicTrackDto[], after: MusicTrackDto[], from: string): string | null {
+  const old = new Map(before.map((t) => [t.id, t]));
+  for (const field of ["albumArtist", "artist"] as const) {
+    for (const t of after) {
+      if (old.get(t.id)?.[field] === from && t[field]) return t[field];
+    }
+  }
+  return null;
+}
+
 /** The changes that move an artist's genres to their new name (after Rename artist…), joined with any the new name has. */
 export function renameArtistChanges(artists: Record<string, string[]>, from: string, to: string): Record<string, string[]> {
   const had = artists[from];

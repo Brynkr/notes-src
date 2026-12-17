@@ -141,10 +141,10 @@ export class MusicGenres {
     return this.list();
   }
 
-  private writeSoon(): void {
+  private writeSoon(delay = this.writeDelay): void {
     if (this.stopped || !this.repo) return;
     if (this.timer) clearTimeout(this.timer);
-    this.timer = setTimeout(() => void this.flush(), this.writeDelay);
+    this.timer = setTimeout(() => void this.flush(), delay);
     this.timer.unref?.();
   }
 
@@ -163,8 +163,12 @@ export class MusicGenres {
         await repo.write(text);
         if (repo === this.repo) this.repoText = text;
       } catch (err) {
-        if (repo === this.repo) this.dirty = true;
         log("music", `genres: couldn't write ${repo.name}: ${(err as Error).message}`);
+        // Tried again before long (and at stop), not only at the next change.
+        if (repo === this.repo) {
+          this.dirty = true;
+          this.writeSoon(Math.max(this.writeDelay, 15_000));
+        }
       }
     });
     return this.writing;
