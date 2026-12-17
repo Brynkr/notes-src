@@ -64,6 +64,7 @@ export { isConflictCopy } from "../shared/conflicts.ts";
 import { isConflictCopy } from "../shared/conflicts.ts";
 import { formatOrder, mergeOrder, ORDER_FILE, parseOrder } from "../shared/order.ts";
 import { formatSynced, isPodcastSyncPath, mergeSynced, parseSynced } from "../shared/podcastsync.ts";
+import { formatGenres, isMusicSyncPath, mergeGenres, parseGenres } from "../shared/musicgenres.ts";
 
 function pad(n: number): string {
   return String(n).padStart(2, "0");
@@ -382,6 +383,11 @@ export class SyncEngine extends EventEmitter {
         // The podcast player's file (two computers with one name): both sides' follows and positions, no conflict copy.
         const show = async (stage: number) => (await g(["show", `:${stage}:${p}`], { allowFail: true })).stdout;
         await fs.writeFile(path.join(repoRoot, p), formatSynced(mergeSynced(parseSynced(await show(2)), parseSynced(await show(3)))));
+        await g(["add", "--", p]);
+      } else if (ours && theirs && isMusicSyncPath(p)) {
+        // The music player's genres (two computers with one name): the later setting of each artist, no conflict copy.
+        const show = async (stage: number) => (await g(["show", `:${stage}:${p}`], { allowFail: true })).stdout;
+        await fs.writeFile(path.join(repoRoot, p), formatGenres(mergeGenres(parseGenres(await show(2)), parseGenres(await show(3)))));
         await g(["add", "--", p]);
       } else if (ours && theirs) {
         const host = await this.theirHost(g, p);

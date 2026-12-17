@@ -53,6 +53,7 @@ import { terminalCwd, type Terminals } from "./terminal.ts";
 import { audioType, type MusicLibrary } from "./music.ts";
 import { PodcastError, type Podcasts } from "./podcasts.ts";
 import { AudiobookError, type Audiobooks } from "./audiobooks.ts";
+import { GenreError, type MusicGenres } from "./musicgenres.ts";
 import { MUSIC_KEY_COMMANDS, type GlobalKeys } from "./hotkeys.ts";
 import type { SystemVolume } from "./sysvolume.ts";
 import { JamaError, type JamaClient } from "./jama.ts";
@@ -100,6 +101,8 @@ export interface AppContext {
   terminals?(): Terminals | null;
   /** The music library, or null when other machines can reach this server. */
   music?(): MusicLibrary | null;
+  /** The genres given to artists in the music player (playlists), or null when other machines can reach this server. */
+  musicGenres?(): MusicGenres | null;
   /** The podcast player, or null when other machines can reach this server. */
   podcasts?(): Podcasts | null;
   /** The audiobook player, or null when other machines can reach this server. */
@@ -306,6 +309,12 @@ export function createApp(ctx: AppContext) {
     const m = ctx.music?.();
     if (!m) throw new HttpError(403, "The music player is only available in Notes on your own computer, not over the network.");
     return m;
+  }
+
+  function musicGenres(): MusicGenres {
+    const g = ctx.musicGenres?.();
+    if (!g) throw new HttpError(403, "The music player is only available in Notes on your own computer, not over the network.");
+    return g;
   }
 
   function podcasts(): Podcasts {
@@ -620,6 +629,24 @@ export function createApp(ctx: AppContext) {
         const m = music();
         m.showHidden();
         return send(res, 200, { hidden: 0, version: m.list().version });
+      }
+      case "GET /api/music/genres": {
+        // Kept in the notes repo; read the first time a page asks. 304 when the page has this version.
+        const { version, body } = await musicGenres().listJson();
+        const etag = `"genres-${version}"`;
+        if (req.headers["if-none-match"] === etag) {
+          res.writeHead(304, { ETag: etag, "Cache-Control": "no-cache" });
+          res.end();
+          return;
+        }
+        res.writeHead(200, { "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-cache", ETag: etag });
+        res.end(body);
+        return;
+      }
+      case "PUT /api/music/genres": {
+        const g = musicGenres();
+        const { artists } = await readJson<{ artists?: unknown }>(req);
+        return send(res, 200, await g.set(artists));
       }
       case "GET /api/music/file":
       case "HEAD /api/music/file": {
@@ -1515,7 +1542,7 @@ export function createApp(ctx: AppContext) {
         res.end();
         return;
       }
-      if (err instanceof HttpError || err instanceof PodcastError || err instanceof AudiobookError) return send(res, err.status, { error: err.message });
+      if (err instanceof HttpError || err instanceof PodcastError || err instanceof AudiobookError || err instanceof GenreError) return send(res, err.status, { error: err.message });
       if (err instanceof BadPath || err instanceof SettingsError || err instanceof FolderError || err instanceof ProjectGitError) return send(res, 400, { error: err.message });
       if (err instanceof NotFound) return send(res, 404, { error: err.message });
       if (err instanceof Changed || err instanceof Exists) return send(res, 409, { error: err.message });

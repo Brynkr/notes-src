@@ -800,6 +800,50 @@ try {
     await waitFor(async () => (await page.$$eval(".music-status", (els) => els.length)) > 0 && (await page.evaluate(() => fetch("/api/music").then((r) => r.json()))).tracks.some((t) => t.album === "Tests"), "names back");
     await sleep(800);
 
+    // Genres: given to an artist on their page, kept in the notes folder; each genre is a playlist
+    // (Playlists tab) that plays its artists' songs; its page adds artists; Delete has Undo.
+    await page.click('.music-tabs [data-view="artists"]');
+    await page.click('.music-row[data-artist="The Owls"]');
+    await page.waitForSelector(".music-genres:not([hidden]) .music-genre-input");
+    await page.click(".music-genre-input");
+    await page.keyboard.type("Night music");
+    await page.keyboard.press("Enter");
+    const chips = (q) => page.$$eval(q, (els) => els.map((e) => e.dataset.name).join());
+    await waitFor(async () => (await chips(".music-genres .music-genre-chip")) === "Night music", "the genre's chip on the artist page");
+    assert.equal(await page.evaluate(() => document.activeElement?.classList.contains("music-genre-input")), true, "the cursor stays in the box for another");
+    const genreFile = () => (fs.existsSync(path.join(repo, ".music")) ? fs.readdirSync(path.join(repo, ".music")).map((f) => fs.readFileSync(path.join(repo, ".music", f), "utf8")).join() : "");
+    await waitFor(() => genreFile().includes("Night music"), "kept in the notes folder (.music/<computer>.json)", 8000);
+    await page.click('.music-tabs [data-view="playlists"]');
+    await page.waitForSelector('.music-row[data-genre="Night music"]');
+    assert.match(await page.$eval('.music-row[data-genre="Night music"] .music-card-sub', (e) => e.textContent), /^1 artist · 1 song · The Owls$/);
+    await page.click('.music-row[data-genre="Night music"]');
+    await page.waitForSelector(".music-artist-input");
+    await page.click(".music-artist-input");
+    await page.keyboard.type("lab");
+    await page.keyboard.press("Enter");
+    await waitFor(async () => (await chips(".music-genre-artists .music-genre-chip")) === "Lab,The Owls", "Lab added (whatever the case typed)");
+    await waitFor(async () => (await page.$$eval(".music-track .mt-title", (els) => els.map((e) => e.textContent))).join() === "Beep,Boop,Hoot", "the genre's songs, by artist");
+    await shot("41f-music-genre-page");
+    await page.keyboard.press("Escape"); // the box is empty: back to the playlists
+    await page.waitForSelector('.music-playlist-row .music-row[data-genre="Night music"]');
+    assert.match(await page.$eval('.music-row[data-genre="Night music"] .music-card-sub', (e) => e.textContent), /^2 artists · 3 songs/);
+    await shot("41g-music-playlists");
+    await page.click('.music-row[data-genre="Night music"] + .music-playlist-actions .music-playlist-play');
+    await page.click('.music-tabs [data-view="queue"]');
+    await waitFor(async () => (await page.$$eval(".music-queue .music-track .mt-title", (els) => els.map((e) => e.textContent))).join() === "Beep,Boop,Hoot", "Play queues the playlist in order");
+    // Delete, then Undo.
+    await page.click('.music-tabs [data-view="playlists"]');
+    await page.click('.music-row[data-genre="Night music"]');
+    await page.click(".music-genre-delete");
+    await waitFor(async () => (await page.$$('.music-row[data-genre="Night music"]')).length === 0 && (await page.$$(".music-playlists")).length === 1, "deleted: back on the playlists, without it");
+    await page.click("xpath/.//div[contains(@class,'toast')][contains(., 'Deleted the Night music playlist')]//button[contains(., 'Undo')]");
+    await page.waitForSelector('.music-row[data-genre="Night music"]');
+    await waitFor(() => /"Lab":\[\d+,\["Night music"\]\]/.test(genreFile()), "the Undo is kept too", 8000);
+    // Back to the album for the steps below (they expect it in the queue).
+    await page.click('.music-tabs [data-view="albums"]');
+    await page.click('.music-card-play[title="Play Tests"]');
+    await waitFor(() => page.$eval(".np-title", (e) => e.textContent === "Beep" || e.textContent === "Boop"), "the album again");
+
     // Songs view, sorted by title; search narrows it.
     await page.click('.music-tabs [data-view="songs"]');
     await page.select(".music-sort", "title");

@@ -14,9 +14,13 @@ import { extractTitle, noteTags, parseTags, splitFrontMatter } from "../shared/m
 import { conflictCopyName, isConflictCopy } from "./sync.ts";
 import { MODE_FOLDER, modeFolderOf, type Mode } from "../shared/modes.ts";
 import { formatOrder, normalizeOrder, ORDER_FILE, parseOrder, type NoteOrder } from "../shared/order.ts";
+import { MUSIC_SYNC_DIR } from "../shared/musicgenres.ts";
 import { PODCAST_SYNC_DIR } from "../shared/podcastsync.ts";
 import { BUILD } from "../shared/version.ts";
 import { baseName, IMAGE_TYPES, isHiddenPath, isImagePath, isNotePath, isTextFile, MAX_IMAGE_BYTES, SKIP_DIRS } from "../shared/files.ts";
+
+/** Folders of add-on files kept in the notes repo, one file per computer. */
+const SYNCED_DIRS: readonly string[] = [PODCAST_SYNC_DIR, MUSIC_SYNC_DIR];
 
 export { extractTitle, parseTags, splitFrontMatter };
 
@@ -472,21 +476,36 @@ export class NoteStore extends EventEmitter<NoteStoreEvents> {
   }
 
   /** The podcast player's files (shared/podcastsync.ts): every computer's, from `.podcasts/`. */
-  async readPodcastFiles(): Promise<{ name: string; text: string }[]> {
-    const dir = path.join(this.root, PODCAST_SYNC_DIR);
-    const names = await fs.readdir(dir).catch(() => [] as string[]);
+  readPodcastFiles(): Promise<{ name: string; text: string }[]> {
+    return this.readSyncedFiles(PODCAST_SYNC_DIR);
+  }
+
+  /** Write this computer's podcast file, under the worktree lock like every other write; the next sync commits it. */
+  writePodcastFile(name: string, text: string): Promise<void> {
+    return this.writeSyncedFile(PODCAST_SYNC_DIR, name, text);
+  }
+
+  /**
+   * An add-on's files kept in the notes repo, one per computer (`.podcasts/`, `.music/`): every
+   * computer's, by name. Hidden folders, so the note list, search and the watcher leave them alone.
+   */
+  async readSyncedFiles(dir: string): Promise<{ name: string; text: string }[]> {
+    if (!SYNCED_DIRS.includes(dir)) throw new BadPath("Invalid folder");
+    const abs = path.join(this.root, dir);
+    const names = await fs.readdir(abs).catch(() => [] as string[]);
     const out: { name: string; text: string }[] = [];
     for (const name of names.filter((n) => n.endsWith(".json") && !n.startsWith(".")).sort()) {
-      const text = await fs.readFile(path.join(dir, name), "utf8").catch(() => null);
+      const text = await fs.readFile(path.join(abs, name), "utf8").catch(() => null);
       if (text !== null) out.push({ name, text });
     }
     return out;
   }
 
-  /** Write this computer's podcast file, under the worktree lock like every other write; the next sync commits it. */
-  async writePodcastFile(name: string, text: string): Promise<void> {
-    if (!/^[\w.-]+\.json$/.test(name) || name.startsWith(".")) throw new BadPath("Invalid podcast file name");
-    const abs = path.join(this.root, PODCAST_SYNC_DIR, name);
+  /** Write this computer's file in one of those folders, under the worktree lock like every other write; the next sync commits it. */
+  async writeSyncedFile(dir: string, name: string, text: string): Promise<void> {
+    if (!SYNCED_DIRS.includes(dir)) throw new BadPath("Invalid folder");
+    if (!/^[\w.-]+\.json$/.test(name) || name.startsWith(".")) throw new BadPath("Invalid file name");
+    const abs = path.join(this.root, dir, name);
     await this.lock.run(async () => {
       await fs.mkdir(path.dirname(abs), { recursive: true });
       await atomicWrite(abs, Buffer.from(text, "utf8"));

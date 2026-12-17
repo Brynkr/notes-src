@@ -1412,6 +1412,29 @@ html[data-motion="off"] .np-play.np-loading::after { animation: none; border-rig
 .music-detail-text p { margin: 0 0 12px; color: var(--muted); font-size: 13px; }
 .music-detail-actions { display: flex; gap: 8px; flex-wrap: wrap; }
 
+/* Genres (each one a playlist): chips on artist and genre pages, the Playlists tab. */
+.music-genres { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin: 0 0 12px; font-size: 12px; }
+.music-genres-label { color: var(--muted); }
+.music-genres-from { margin-left: 6px; }
+.music-genres-note { color: var(--faint); font-size: 12px; }
+.music-genre-chip { display: inline-flex; align-items: center; gap: 2px; max-width: 260px; padding: 1px 2px 1px 8px; border: 1px solid var(--divider); border-radius: var(--r-sm); background: var(--panel); color: var(--ink); }
+.music-genre-chip-plain { padding-right: 8px; }
+.music-genre-name { border: 0; background: none; color: inherit; font: inherit; padding: 2px 0; cursor: pointer; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.music-genre-name:hover, .music-genre-name:focus-visible { text-decoration: underline; }
+.music-genre-chip .icon-btn { width: 20px; height: 20px; color: var(--faint); }
+.music-genre-chip .icon-btn svg { width: 11px; height: 11px; }
+.music-pick .text-input { width: 180px; height: 26px; padding: 2px 8px; font-size: 12px; }
+.music-genre-suggest { padding: 2px 8px; font-size: 12px; }
+.music-genre-add-all { padding: 2px 8px; font-size: 12px; }
+.music-genre-tagged { margin: -6px 0 16px; }
+.music-genre-rename-input { width: min(360px, 100%); height: 34px; margin: 0 0 4px; font-size: 18px; font-weight: 600; }
+.music-playlists-head { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; margin-bottom: 10px; }
+.music-playlists-head .text-input { width: 220px; height: 30px; font-size: 13px; }
+.music-playlist-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; border-radius: var(--r-sm); }
+.music-playlist-row:hover, .music-playlist-row:focus-within { background: var(--panel); }
+.music-playlist-row .music-row:hover, .music-playlist-row .music-row:focus-visible { background: none; }
+.music-playlist-actions { display: flex; gap: 2px; padding-right: 8px; }
+
 .music-table { display: grid; }
 .music-track { display: grid; grid-template-columns: 40px minmax(0, 2fr) 64px 28px 28px; align-items: center; gap: 8px; height: 34px; padding: 0 8px; border-radius: var(--r-sm); font-size: 13px; cursor: default; }
 .with-artist .music-track { grid-template-columns: 40px minmax(0, 2fr) minmax(0, 1.2fr) 64px 28px 28px; }

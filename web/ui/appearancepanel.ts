@@ -324,6 +324,7 @@ export class AppearancePanel {
                     { value: "artists", label: "Artists" },
                     { value: "songs", label: "Songs" },
                     { value: "folders", label: "Folders" },
+                    { value: "playlists", label: "Playlists" },
                   ], (v) => this.store.set({ musicView: v })),
                   this.segmented("Sort by", a.musicSort, [
                     { value: "artist", label: "Artist" },

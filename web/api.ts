@@ -9,6 +9,7 @@ import type {
   ChangeEntry,
   MusicLibraryDto,
   MusicTagEdit,
+  MusicGenresDto,
   MusicTagResultDto,
   DirectoryPodcastDto,
   EpisodeStateDto,
@@ -92,6 +93,9 @@ export const api = {
   /** Every hidden song back in the library. */
   musicUnhide: () => call<{ hidden: number; version: number }>("POST", "/api/music/unhide"),
   musicTags: (edits: { id: string; tags: MusicTagEdit }[]) => call<MusicTagResultDto>("POST", "/api/music/tags", { edits }),
+  /** The genres given to artists (each a playlist); see GET/PUT /api/music/genres. */
+  musicGenres: () => call<MusicGenresDto>("GET", "/api/music/genres"),
+  setMusicGenres: (artists: Record<string, string[]>) => call<MusicGenresDto>("PUT", "/api/music/genres", { artists }),
   podcasts: () => call<PodcastLibraryDto>("GET", "/api/podcasts"),
   podcastFeed: (url: string) => call<PodcastFeedDto>("GET", `/api/podcasts/feed?url=${q(url)}`),
   podcastNotes: (id: string) => call<{ id: string; notes: string; link: string }>("GET", `/api/podcasts/notes?id=${q(id)}`),

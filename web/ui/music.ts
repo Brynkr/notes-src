@@ -7,13 +7,15 @@
 //                albums, artists, songs, folders and the queue (drag to reorder); pick what to play
 // Files come from the server's music folder (server/music.ts).
 
-import type { MusicLibraryDto, MusicTagResultDto, MusicTrackDto } from "../../shared/types.ts";
+import type { MusicGenresDto, MusicLibraryDto, MusicTagResultDto, MusicTrackDto } from "../../shared/types.ts";
 import type { Appearance } from "../appearance/prefs.ts";
 import { api } from "../api.ts";
 import { hasNativeFolderPicker, pickFolderNatively, pickFoldersNatively } from "../native.ts";
 import { h, icons, toast } from "./dom.ts";
 import type { Repeat } from "./musicstore.ts";
 import { indexAfterMove, QUEUE_KEY, queueText, readSaved, STATE_KEY, stateText } from "./musicstore.ts";
+import { artistOf, genreIndex, genreKey, genreTracks, removeGenreChanges, renameArtistChanges, renameGenreChanges, spellGenre, tagIndex, withGenre, withoutGenre, type Genre } from "./musicgenres.ts";
+import { cleanGenre } from "../../shared/musicgenres.ts";
 
 /** A song being dragged within the queue (our own type: panes and editors ignore it). Data: its place in the queue. */
 const QUEUE_DRAG = "application/x-notes-queue";
@@ -32,6 +34,7 @@ const ICONS = {
   library: `<svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2.5 2.5v11M5.5 2.5v11M8.5 3l3.5 10.2"/></svg>`,
   close: `<svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" aria-hidden="true"><path d="M4.5 4.5l7 7M11.5 4.5l-7 7"/></svg>`,
   back: `<svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10 3.5L5.5 8l4.5 4.5"/></svg>`,
+  playlist: `<svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2.5 4h8M2.5 7.5h8M2.5 11h4.5M12 13.2V8.5l2.2-.7"/><circle cx="10.8" cy="13.2" r="1.2"/></svg>`,
 };
 
 export function formatTime(s: number | null | undefined): string {
@@ -781,7 +784,10 @@ export class NowPlaying {
 const isTrackRow = (el: Element | null | undefined): el is HTMLElement => el instanceof HTMLElement && el.classList.contains("music-track");
 
 type View = Appearance["musicView"] | "queue";
-type Detail = { kind: "album"; key: string } | { kind: "artist"; name: string } | { kind: "folder"; root: number; path: string } | null;
+type Detail = { kind: "album"; key: string } | { kind: "artist"; name: string } | { kind: "folder"; root: number; path: string } | { kind: "genre"; name: string } | null;
+
+/** Genres before the server has said (and on an older server): none, and they can be given. */
+const NO_GENRES: MusicGenresDto = { version: 0, available: true, synced: false, artists: {} };
 
 export class LibraryView {
   readonly el: HTMLElement;
@@ -807,6 +813,13 @@ export class LibraryView {
   private readonly onClosed: () => void;
   /** Grouping, sorting and search results for this library, made once (a big library has tens of thousands of songs). */
   private memo: { tracks: MusicTrackDto[]; hay: string[] | null; made: Map<string, unknown> } = { tracks: [], hay: null, made: new Map() };
+  /** The genres given to artists (each a playlist), read the first time the library opens. */
+  private genres: MusicGenresDto = NO_GENRES;
+  private genresLoaded = false;
+  private genresLoading: Promise<void> | null = null;
+  /** Counts changes to `genres` (the server's and the ones shown before it answers), for genreIdx(). */
+  private genresRev = 0;
+  private genreMemo: { rev: number; tracks: MusicTrackDto[]; idx: Map<string, Genre> } | null = null;
   /** Lists still being filled as they scroll: stopped on the next render. */
   private observers: IntersectionObserver[] = [];
   private fillers: ((bottom: number) => void)[] = [];
@@ -848,7 +861,7 @@ export class LibraryView {
       this.body.scrollTop = 0;
     });
     const tabs = h("div", { class: "segmented music-tabs", role: "tablist", "aria-label": "Library" });
-    for (const [v, label] of [["albums", "Albums"], ["artists", "Artists"], ["songs", "Songs"], ["folders", "Folders"], ["queue", "Queue"]] as [View, string][]) {
+    for (const [v, label] of [["albums", "Albums"], ["artists", "Artists"], ["songs", "Songs"], ["folders", "Folders"], ["playlists", "Playlists"], ["queue", "Queue"]] as [View, string][]) {
       const b = h("button", { role: "tab", "data-view": v, onclick: () => this.show(v) }, label) as HTMLButtonElement;
       this.tabs.set(v, b);
       tabs.append(b);
@@ -880,11 +893,11 @@ export class LibraryView {
       this.body,
     );
     this.el.classList.toggle("strong-playing", prefs.musicBoldPlaying);
+    // Esc: a text box with something in it clears first (its own handler), else back a page, else close.
     this.el.addEventListener("keydown", (e) => {
       if (e.key === "Escape") {
         e.stopPropagation();
-        if (this.detail) this.back();
-        else this.close();
+        this.escape();
       }
     });
     player.onChange((kind) => kind === "state" && this.playerChanged());
@@ -939,10 +952,17 @@ export class LibraryView {
     return !this.el.hidden;
   }
 
+  /** Esc: back a page (album, artist, folder, genre), else close. */
+  escape(): void {
+    if (this.detail) this.back();
+    else this.close();
+  }
+
   open(): void {
     this.el.hidden = false;
     if (!this.loaded) void this.refresh();
     else this.render();
+    if (!this.genresLoaded) void this.refreshGenres();
     this.search.focus();
   }
 
@@ -990,6 +1010,362 @@ export class LibraryView {
     return this.loading;
   }
   private again = false;
+
+  // --- genres (the Playlists tab) ----------------------------------------------------------------
+
+  /** Fetch the genres again (first open, or another window or computer changed them). */
+  refreshGenres(): Promise<void> {
+    this.genresLoading ??= (async () => {
+      try {
+        const g = await api.musicGenres();
+        const same = this.genresLoaded && JSON.stringify(g.artists) === JSON.stringify(this.genres.artists) && g.available === this.genres.available && g.synced === this.genres.synced;
+        this.genres = g;
+        this.genresLoaded = true;
+        if (same) return;
+        this.genresRev++;
+        if (this.isOpen && this.showsGenres()) this.render();
+      } catch {
+        // An older server, or none yet: none to show (they can still be given if it answers next time).
+      }
+    })().finally(() => (this.genresLoading = null));
+    return this.genresLoading;
+  }
+
+  /** The server says the genres changed (the music-genres event): fetched again unless that's what's here. */
+  genresChanged(version: number): void {
+    if (this.genresLoaded && version !== this.genres.version) void this.refreshGenres();
+  }
+
+  /** Does what shows now draw genres? */
+  private showsGenres(): boolean {
+    const d = this.detail;
+    return d ? d.kind === "artist" || d.kind === "genre" : this.view === "playlists";
+  }
+
+  /** Every genre with its artists and song count, made again when the genres or the library change. */
+  private genreIdx(): Map<string, Genre> {
+    const m = this.genreMemo;
+    if (m && m.rev === this.genresRev && m.tracks === this.lib.tracks) return m.idx;
+    const idx = genreIndex(this.genres.artists, this.lib.tracks);
+    this.genreMemo = { rev: this.genresRev, tracks: this.lib.tracks, idx };
+    return idx;
+  }
+
+  /** Set artists' genres: shown at once, then saved (the list is fetched again if that fails). `focus`: a field to put the cursor back in. */
+  private async setGenres(changes: Record<string, string[]>, focus?: string): Promise<void> {
+    if (!Object.keys(changes).length) return;
+    const artists = { ...this.genres.artists };
+    for (const [a, list] of Object.entries(changes)) {
+      if (list.length) artists[a] = list;
+      else delete artists[a];
+    }
+    this.genres = { ...this.genres, artists };
+    this.genresRev++;
+    this.renderKeepingFocus(focus);
+    try {
+      const g = await api.setMusicGenres(changes);
+      const same = JSON.stringify(g.artists) === JSON.stringify(this.genres.artists);
+      this.genres = g;
+      if (same) return;
+      this.genresRev++;
+      if (this.isOpen && this.showsGenres()) this.renderKeepingFocus(focus);
+    } catch (err) {
+      toast(`Couldn't save the genres: ${(err as Error).message}`, "error");
+      this.genresLoaded = false;
+      await this.refreshGenres();
+      this.genresRev++;
+      if (this.isOpen && this.showsGenres()) this.render();
+    }
+  }
+
+  /** Draw again, keeping the page where it was and the cursor in the field `focus` names. */
+  private renderKeepingFocus(focus?: string): void {
+    if (!this.isOpen) return;
+    const scroll = this.body.scrollTop;
+    this.render();
+    this.body.scrollTop = scroll;
+    if (focus) this.body.querySelector<HTMLElement>(focus)?.focus();
+  }
+
+  /** An artist's genres from the files' tags, and each genre's artists by tag (suggestions). */
+  private tags() {
+    return this.made("tagGenres", () => tagIndex(this.lib.tracks));
+  }
+
+  /** Every artist in the library, sorted (for "Add an artist…"). */
+  private artistNames(): string[] {
+    return this.made("artistNames", () => [...new Set(this.lib.tracks.map(artistOf))].sort(cmp));
+  }
+
+  /** A text box with suggestions to pick from (filled when first used: a big library has thousands of artists). */
+  private pickBox(cls: string, placeholder: string, options: () => string[], pick: (value: string) => void): HTMLElement {
+    const id = `${cls}-options`;
+    const list = h("datalist", { id });
+    const input = h("input", { type: "text", class: `text-input ${cls}`, placeholder, "aria-label": placeholder, list: id, spellcheck: "false", autocomplete: "off" }) as HTMLInputElement;
+    input.addEventListener("focus", () => {
+      if (list.childElementCount) return;
+      const frag = document.createDocumentFragment();
+      for (const o of options()) frag.append(h("option", { value: o }));
+      list.append(frag);
+    });
+    input.addEventListener("keydown", (e) => {
+      if (e.key === "Enter" && !e.isComposing) {
+        e.preventDefault();
+        const v = input.value.trim();
+        if (v) pick(v);
+      } else if (e.key === "Escape" && input.value) {
+        e.stopPropagation(); // clears the box rather than leaving the page
+        input.value = "";
+      }
+    });
+    return h("span", { class: "music-pick" }, input, list);
+  }
+
+  /** A genre or artist as a chip: its name opens it, × takes it off. */
+  private chip(cls: string, name: string, title: string, open: () => void, remove: (() => void) | null, removeLabel: string): HTMLElement {
+    return h(
+      "span",
+      { class: `music-genre-chip${remove ? "" : " music-genre-chip-plain"}${cls ? ` ${cls}` : ""}`, "data-name": name },
+      h("button", { class: "music-genre-name", title, onclick: open }, name),
+      remove ? h("button", { class: "icon-btn music-genre-remove", title: removeLabel, "aria-label": removeLabel, html: ICONS.close, onclick: remove }) : null,
+    );
+  }
+
+  /** The artist page's genres: chips, a box to add one, and the ones in the artist's files' tags to add with a click. */
+  private artistGenres(artist: string): HTMLElement {
+    const mine = this.genres.artists[artist] ?? [];
+    const row = h("div", { class: "music-genres", "aria-label": "Genres", hidden: !this.genresLoaded }, h("span", { class: "music-genres-label" }, "Genres"));
+    if (!this.genresLoaded) return row;
+    const openGenre = (name: string) => {
+      this.view = "playlists";
+      this.detail = { kind: "genre", name };
+      this.render();
+      this.body.scrollTop = 0;
+    };
+    for (const g of mine) {
+      row.append(this.chip("", g, `Open the ${g} playlist`, () => openGenre(g), this.genres.available ? () => void this.setGenres({ [artist]: withoutGenre(mine, genreKey(g)) }) : null, `Take ${g} off ${artist}`));
+    }
+    if (!this.genres.available) {
+      row.append(h("span", { class: "music-genres-note" }, mine.length ? "" : "Genres are kept in your notes folder: set one up in Settings to give artists genres."));
+      return row;
+    }
+    const add = (typed: string) => {
+      const name = spellGenre(this.genreIdx(), typed);
+      if (name) void this.setGenres({ [artist]: withGenre(mine, name) }, ".music-genre-input");
+    };
+    const fromTags = (this.tags().genresOf.get(artist) ?? []).filter((t) => !mine.some((g) => genreKey(g) === genreKey(t)));
+    row.append(
+      this.pickBox("music-genre-input", mine.length ? "Add another genre…" : "Add a genre…", () => {
+        const names = [...this.genreIdx().values()].map((g) => g.name);
+        for (const t of fromTags) if (!names.some((n) => genreKey(n) === genreKey(t))) names.push(t);
+        return names.sort(cmp);
+      }, add),
+    );
+    if (fromTags.length) {
+      row.append(
+        h("span", { class: "music-genres-label music-genres-from" }, "From its songs' tags:"),
+        ...fromTags.slice(0, 8).map((t) => h("button", { class: "btn btn-small music-genre-suggest", title: `Give ${artist} the genre ${t}`, onclick: () => add(t) }, `+ ${t}`)),
+      );
+    }
+    return row;
+  }
+
+  /** The Playlists tab: a playlist for each genre, with Play and Shuffle. */
+  private playlistList(): HTMLElement {
+    const box = h("div", { class: "music-playlists" });
+    if (!this.genresLoaded) {
+      box.append(h("div", { class: "music-empty" }, h("p", {}, "Reading your playlists…")));
+      return box;
+    }
+    if (!this.genres.available) {
+      box.append(h("div", { class: "music-empty" }, h("p", {}, "Playlists come from the genres you give artists, and those are kept in your notes folder so your other computers get them too. Set up a notes folder in Settings first.")));
+      return box;
+    }
+    const q = this.query;
+    const all = [...this.genreIdx().values()].sort((a, b) => cmp(a.name, b.name));
+    const shown = q ? all.filter((g) => g.name.toLowerCase().includes(q) || g.artists.some((a) => a.toLowerCase().includes(q))) : all;
+    const create = (typed: string) => {
+      const name = spellGenre(this.genreIdx(), typed);
+      if (!name) return;
+      this.detail = { kind: "genre", name };
+      this.render();
+      this.body.scrollTop = 0;
+      this.body.querySelector<HTMLElement>(".music-artist-input")?.focus();
+    };
+    box.append(
+      h(
+        "div",
+        { class: "music-playlists-head" },
+        this.pickBox("music-new-genre", "New genre playlist…", () => [], create),
+        h("span", { class: "music-genres-note" }, this.genres.synced ? "Kept with your notes, so your other computers have them too." : "Kept in your notes folder."),
+      ),
+    );
+    if (!all.length) {
+      box.append(
+        h(
+          "div",
+          { class: "music-empty" },
+          h("p", {}, "No playlists yet. Each genre you give artists is a playlist of their songs. Open an artist (Artists tab) and add a genre, or type a new genre's name above and add artists to it."),
+        ),
+      );
+      return box;
+    }
+    if (!shown.length) {
+      box.append(this.emptyResult());
+      return box;
+    }
+    const play = (g: Genre, shuffle: boolean) => {
+      const ids = sortTracks(genreTracks(g.artists, this.lib.tracks), this.prefs.musicSort).map((t) => t.id);
+      if (!ids.length) return toast(`No songs by the artists in ${g.name} are in the library.`, "info");
+      this.player.playList(ids, shuffle ? Math.floor(Math.random() * ids.length) : 0, shuffle);
+    };
+    box.append(
+      this.lazy(h("div", { class: "music-rows" }), shown, (g) =>
+        h(
+          "div",
+          { class: "music-playlist-row" },
+          h(
+            "button",
+            {
+              class: "music-row",
+              "data-genre": g.name,
+              onclick: () => {
+                this.detail = { kind: "genre", name: g.name };
+                this.render();
+                this.body.scrollTop = 0;
+              },
+              ondblclick: () => play(g, false),
+            },
+            h("span", { class: "music-row-icon", html: ICONS.playlist }),
+            h("span", { class: "music-card-title" }, g.name),
+            h("span", { class: "music-card-sub" }, `${g.artists.length} artist${g.artists.length === 1 ? "" : "s"} · ${g.songs} song${g.songs === 1 ? "" : "s"} · ${g.artists.slice(0, 4).join(", ")}${g.artists.length > 4 ? "…" : ""}`),
+          ),
+          h(
+            "span",
+            { class: "music-playlist-actions" },
+            h("button", { class: "icon-btn music-playlist-play", title: `Play ${g.name}`, "aria-label": `Play ${g.name}`, html: ICONS.play, onclick: () => play(g, false) }),
+            h("button", { class: "icon-btn music-playlist-shuffle", title: `Shuffle ${g.name}`, "aria-label": `Shuffle ${g.name}`, html: ICONS.shuffle, onclick: () => play(g, true) }),
+          ),
+        ),
+      ),
+    );
+    return box;
+  }
+
+  /** A genre's page: its artists (add and take off), then its songs. */
+  private genreDetail(name: string): HTMLElement {
+    const idx = this.genreIdx();
+    const key = genreKey(name);
+    const g = idx.get(key);
+    const artists = g?.artists ?? [];
+    const list = sortTracks(genreTracks(artists, this.lib.tracks), this.prefs.musicSort);
+    const total = list.reduce((s, t) => s + (t.duration ?? 0), 0);
+    const sub = ["Genre", `${artists.length} artist${artists.length === 1 ? "" : "s"}`, `${list.length} song${list.length === 1 ? "" : "s"}`, total ? formatTime(total) : ""].filter(Boolean).join(" · ");
+    const editable = this.genres.available && this.genresLoaded;
+    const rename = h("button", { class: "btn music-genre-rename", onclick: () => this.renameGenreBox(head, name) }, "Rename…");
+    const remove = h("button", { class: "btn music-genre-delete", title: "Take this genre off every artist (their songs stay)", onclick: () => this.deleteGenre(name) }, "Delete");
+    const below = h("div", { class: "music-genres music-genre-artists", "aria-label": "Artists" }, h("span", { class: "music-genres-label" }, "Artists"));
+    for (const a of artists) {
+      below.append(
+        this.chip(
+          "",
+          a,
+          `Open ${a}`,
+          () => {
+            this.detail = { kind: "artist", name: a };
+            this.render();
+            this.body.scrollTop = 0;
+          },
+          editable ? () => void this.setGenres({ [a]: withoutGenre(this.genres.artists[a] ?? [], key) }) : null,
+          `Take ${a} out of ${name}`,
+        ),
+      );
+    }
+    const addArtist = (typed: string) => {
+      const names = this.artistNames();
+      const artist = names.find((n) => n === typed) ?? names.find((n) => n.toLowerCase() === typed.toLowerCase());
+      if (!artist) return toast(`No artist called “${typed}” in the library.`, "info", [], 3000);
+      void this.setGenres({ [artist]: withGenre(this.genres.artists[artist] ?? [], g?.name ?? name) }, ".music-artist-input");
+    };
+    if (editable) below.append(this.pickBox("music-artist-input", artists.length ? "Add another artist…" : "Add an artist…", () => this.artistNames().filter((n) => !artists.includes(n)), addArtist));
+    const head = this.detailHead(g?.name ?? name, sub, list, list.find((t) => t.cover)?.id, undefined, { below, edit: editable && g ? [rename, remove] : [] });
+    const parts: Node[] = [head];
+    // Artists whose songs' genre tags say this genre, to add with a click.
+    const byTag = editable ? [...(this.tags().artistsOf.get(key) ?? [])].filter((a) => !artists.includes(a)).sort(cmp) : [];
+    if (byTag.length) {
+      parts.push(
+        h(
+          "div",
+          { class: "music-genres music-genre-tagged" },
+          h("span", { class: "music-genres-label" }, `Tagged ${g?.name ?? name} in their songs:`),
+          ...byTag.slice(0, 24).map((a) => h("button", { class: "btn btn-small music-genre-suggest", title: `Add ${a} to ${name}`, onclick: () => addArtist(a) }, `+ ${a}`)),
+          byTag.length > 1
+            ? h(
+                "button",
+                {
+                  class: "btn btn-small music-genre-add-all",
+                  onclick: () => {
+                    const changes: Record<string, string[]> = {};
+                    for (const a of byTag) changes[a] = withGenre(this.genres.artists[a] ?? [], g?.name ?? name);
+                    void this.setGenres(changes);
+                  },
+                },
+                `Add all ${byTag.length}`,
+              )
+            : null,
+        ),
+      );
+    }
+    if (!artists.length) {
+      parts.push(h("div", { class: "music-empty" }, h("p", {}, editable ? `No artists in ${name} yet. Add some above, or give an artist this genre on their page.` : "No artists in this genre.")));
+    } else if (!list.length) {
+      parts.push(h("div", { class: "music-empty" }, h("p", {}, "None of these artists' songs are in the library on this computer.")));
+    } else {
+      parts.push(this.trackTable(list, { album: true, artist: true }));
+    }
+    return h("div", {}, ...parts);
+  }
+
+  /** Rename a genre on every artist that has it: the title becomes a text box (Enter renames, Esc doesn't). */
+  private renameGenreBox(head: HTMLElement, name: string): void {
+    const title = head.querySelector("h3");
+    if (!title) return;
+    const input = h("input", { type: "text", class: "text-input music-genre-rename-input", value: name, "aria-label": `New name for ${name}`, spellcheck: "false" }) as HTMLInputElement;
+    const done = (save: boolean) => {
+      const to = cleanGenre(input.value);
+      if (!save || !to || to === name) {
+        input.replaceWith(title);
+        return;
+      }
+      // Into another genre's spelling if that name is taken ("indie" → "Indie"); its own case may change.
+      const spelled = spellGenre(new Map([...this.genreIdx()].filter(([k]) => k !== genreKey(name))), to);
+      const changes = renameGenreChanges(this.genres.artists, genreKey(name), spelled);
+      this.detail = { kind: "genre", name: spelled };
+      void this.setGenres(changes);
+      if (!Object.keys(changes).length) this.render();
+    };
+    input.addEventListener("keydown", (e) => {
+      if (e.key === "Enter" && !e.isComposing) (e.preventDefault(), done(true));
+      else if (e.key === "Escape") (e.stopPropagation(), done(false));
+    });
+    input.addEventListener("blur", () => input.isConnected && done(true));
+    title.replaceWith(input);
+    input.focus();
+    input.select();
+  }
+
+  /** Take a genre off every artist (with Undo); back to the playlists. */
+  private deleteGenre(name: string): void {
+    const key = genreKey(name);
+    const before: Record<string, string[]> = {};
+    const changes = removeGenreChanges(this.genres.artists, key);
+    for (const a of Object.keys(changes)) before[a] = this.genres.artists[a].slice();
+    this.detail = null;
+    this.view = "playlists";
+    void this.setGenres(changes);
+    const n = Object.keys(changes).length;
+    toast(`Deleted the ${name} playlist (taken off ${n} artist${n === 1 ? "" : "s"}).`, "info", [{ label: "Undo", run: () => void this.setGenres(before) }]);
+  }
 
   /** Made once per library: `make()` the first time `key` is asked for, the same thing after that. */
   private made<T>(key: string, make: () => T): T {
@@ -1250,6 +1626,7 @@ export class LibraryView {
       return a ? this.albumDetail(a) : this.emptyResult();
     }
     if (d?.kind === "artist") return this.artistDetail(d.name);
+    if (d?.kind === "genre") return this.genreDetail(d.name);
     if (d?.kind === "folder") {
       const list = l.tracks.filter((t) => t.root === d.root && t.folder === d.path).sort(byDiscTrack);
       return h("div", {}, this.detailHead(this.folderLabel(d.root, d.path), `${list.length} songs`, list), this.trackTable(list, { album: true, artist: true }));
@@ -1267,6 +1644,8 @@ export class LibraryView {
       }
       case "folders":
         return this.folderList(this.matching());
+      case "playlists":
+        return this.playlistList();
       case "queue":
         return this.queueList();
     }
@@ -1349,6 +1728,11 @@ export class LibraryView {
     } else if (d?.kind === "artist" && renamed === d.name) {
       this.detail = { kind: "artist", name: first.albumArtist || first.artist || "Unknown artist" };
     }
+    // An artist's genres follow them to their new name.
+    if (renamed && first) {
+      if (!this.genresLoaded) await this.refreshGenres();
+      void this.setGenres(renameArtistChanges(this.genres.artists, renamed, artistOf(first)));
+    }
     await this.refresh();
     // That page may have emptied (the edited song moved to another album): back to where its songs went.
     if (this.detail?.kind === "album") {
@@ -1359,7 +1743,8 @@ export class LibraryView {
     if (current && result.tracks.some((t) => t.id === current)) this.player.reloadCurrent();
   }
 
-  private detailHead(title: string, sub: string, list: MusicTrackDto[], coverId?: string, artist?: string): HTMLElement {
+  /** A page's head: title, line under it, `extra.below` (genres or artists), then Play, Shuffle… and the edit buttons (`extra.edit` instead of Edit details…). */
+  private detailHead(title: string, sub: string, list: MusicTrackDto[], coverId?: string, artist?: string, extra?: { below?: Node; edit?: Node[] }): HTMLElement {
     return h(
       "div",
       { class: "music-detail-head" },
@@ -1370,6 +1755,7 @@ export class LibraryView {
         { class: "music-detail-text" },
         h("h3", {}, title),
         h("p", {}, sub),
+        extra?.below ?? null,
         h(
           "div",
           { class: "music-detail-actions" },
@@ -1377,9 +1763,13 @@ export class LibraryView {
           h("button", { class: "btn", onclick: () => this.player.playList(list.map((t) => t.id), Math.floor(Math.random() * list.length), true) }, "Shuffle"),
           h("button", { class: "btn music-play-next", title: "Play these straight after the current song", onclick: () => this.player.enqueue(list.map((t) => t.id), true) }, "Play next"),
           h("button", { class: "btn music-add-queue", onclick: () => this.player.enqueue(list.map((t) => t.id)) }, "Add to queue"),
-          artist !== undefined
-            ? h("button", { class: "btn music-edit-all", onclick: () => void this.editDetails(list, artist) }, "Rename artist…")
-            : h("button", { class: "btn music-edit-all", onclick: () => void this.editDetails(list) }, "Edit details…"),
+          ...(extra?.edit
+            ? extra.edit
+            : [
+                artist !== undefined
+                  ? h("button", { class: "btn music-edit-all", onclick: () => void this.editDetails(list, artist) }, "Rename artist…")
+                  : h("button", { class: "btn music-edit-all", onclick: () => void this.editDetails(list) }, "Edit details…"),
+              ]),
         ),
       ),
     );
@@ -1434,7 +1824,7 @@ export class LibraryView {
     const mine = this.lib.tracks.filter((t) => (t.albumArtist || t.artist || "Unknown artist") === name || t.artist === name);
     const albums = sortAlbums(albumsOf(mine), "year");
     const list = albums.flatMap((a) => a.tracks);
-    return h("div", {}, this.detailHead(name, `${albums.length} album${albums.length === 1 ? "" : "s"} · ${list.length} songs`, list, albums[0]?.coverId, name), this.albumList(albums));
+    return h("div", {}, this.detailHead(name, `${albums.length} album${albums.length === 1 ? "" : "s"} · ${list.length} songs`, list, albums[0]?.coverId, name, { below: this.artistGenres(name) }), this.albumList(albums));
   }
 
   private folderList(tracks: MusicTrackDto[]): HTMLElement {

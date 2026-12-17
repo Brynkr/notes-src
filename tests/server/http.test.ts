@@ -16,6 +16,7 @@ import { SearchIndex } from "../../server/search.ts";
 import type { SyncStatusDto } from "../../shared/types.ts";
 import { Terminals } from "../../server/terminal.ts";
 import { MusicLibrary } from "../../server/music.ts";
+import { MusicGenres } from "../../server/musicgenres.ts";
 import type { GlobalKeys } from "../../server/hotkeys.ts";
 import { SystemVolume } from "../../server/sysvolume.ts";
 import { PNG, wav } from "../musicfiles.ts";
@@ -33,7 +34,7 @@ import { startFakePodcasts } from "../fakepodcasts.mjs";
 
 const status: SyncStatusDto = { state: "synced", lastSyncMs: 0, lastAttemptMs: 0, message: null, conflicts: [], ahead: 0, skipped: [] };
 
-async function start(passwordHash?: string, opts: { allowedHosts?: string[]; noRuntime?: boolean; onShutdown?: () => void; outside?: OutsideFolders | null; starting?: () => boolean; terminals?: Terminals | null; music?: MusicLibrary | null; podcasts?: Podcasts | null; audiobooks?: Audiobooks | null; jama?: JamaClient; jamaUrl?: string; confluence?: (store: NoteStore, saved: (p: string, hash: string) => void) => ConfluenceSync; dictation?: Dictation; globalKeys?: GlobalKeys | null; systemVolume?: SystemVolume | null; pageError?: (line: string) => void } = {}) {
+async function start(passwordHash?: string, opts: { allowedHosts?: string[]; noRuntime?: boolean; onShutdown?: () => void; outside?: OutsideFolders | null; starting?: () => boolean; terminals?: Terminals | null; music?: MusicLibrary | null; musicGenres?: MusicGenres | null; podcasts?: Podcasts | null; audiobooks?: Audiobooks | null; jama?: JamaClient; jamaUrl?: string; confluence?: (store: NoteStore, saved: (p: string, hash: string) => void) => ConfluenceSync; dictation?: Dictation; globalKeys?: GlobalKeys | null; systemVolume?: SystemVolume | null; pageError?: (line: string) => void } = {}) {
   const dir = await tempDir("notes-http-");
   const store = new NoteStore({ root: dir, worktreeLock: new Queue(), machineName: "t" });
   const saved: string[][] = [];
@@ -76,6 +77,7 @@ async function start(passwordHash?: string, opts: { allowedHosts?: string[]; noR
     outside: () => opts.outside ?? null,
     terminals: () => opts.terminals ?? null,
     music: () => opts.music ?? null,
+    musicGenres: () => opts.musicGenres ?? null,
     podcasts: () => opts.podcasts ?? null,
     audiobooks: () => opts.audiobooks ?? null,
     globalKeys: () => opts.globalKeys ?? null,
@@ -652,6 +654,57 @@ describe("HTTP API: music", () => {
       assert.equal((await fetch(`${s.base}/api/music/tags`, { method: "POST", headers: { "Content-Type": "application/json", "X-Notes-App": "1" }, body: "{}" })).status, 403);
     } finally {
       await s.close();
+      fs.rmSync(s.dir, { recursive: true, force: true });
+    }
+  });
+
+  test("genres: refused when exposed; read, set (with the app header), ETag and 304, the event, no notes folder", async () => {
+    const n = await start(undefined, { musicGenres: null });
+    const files: Record<string, string> = {};
+    const genres = new MusicGenres({ writeDelay: 5, onChange: (version) => s.app.broadcast({ type: "music-genres", version }) });
+    const s = await start(undefined, { musicGenres: genres });
+    const H = { "Content-Type": "application/json", "X-Notes-App": "1" };
+    try {
+      assert.equal((await fetch(`${n.base}/api/music/genres`)).status, 403);
+      assert.equal((await fetch(`${n.base}/api/music/genres`, { method: "PUT", headers: H, body: JSON.stringify({ artists: { A: ["Rock"] } }) })).status, 403);
+
+      // No notes folder yet: nothing, and nothing can be set.
+      let r = await fetch(`${s.base}/api/music/genres`);
+      assert.equal(r.status, 200);
+      assert.deepEqual((await r.json()).available, false);
+      assert.equal((await fetch(`${s.base}/api/music/genres`, { method: "PUT", headers: H, body: JSON.stringify({ artists: { A: ["Rock"] } }) })).status, 409);
+
+      await genres.setRepo({ name: "t.json", synced: false, readAll: async () => Object.entries(files).map(([name, text]) => ({ name, text })), write: async (t) => void (files["t.json"] = t) });
+      r = await fetch(`${s.base}/api/music/genres`);
+      const etag = r.headers.get("etag")!;
+      assert.match(etag, /^"genres-\d+"$/);
+      assert.deepEqual(await r.json(), { version: Number(etag.slice(8, -1)), available: true, synced: false, artists: {} });
+      assert.equal((await fetch(`${s.base}/api/music/genres`, { headers: { "If-None-Match": etag } })).status, 304);
+
+      // A change needs the app's header (another site can't make one).
+      assert.equal((await fetch(`${s.base}/api/music/genres`, { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ artists: { A: ["Rock"] } }) })).status, 403);
+      assert.equal((await fetch(`${s.base}/api/music/genres`, { method: "PUT", headers: H, body: JSON.stringify({ artists: "Rock" }) })).status, 400);
+      const got: string[] = [];
+      const req = http.get({ host: "127.0.0.1", port: new URL(s.base).port, path: "/api/events" }, (res) => {
+        res.setEncoding("utf8").on("data", (c: string) => {
+          for (const line of c.split("\n")) if (line.startsWith("data: ")) got.push(JSON.parse(line.slice(6)).type);
+        });
+      });
+      await new Promise((r) => setTimeout(r, 100));
+      r = await fetch(`${s.base}/api/music/genres`, { method: "PUT", headers: H, body: JSON.stringify({ artists: { Radiohead: ["Rock", "rock", "Alt rock"] } }) });
+      assert.equal(r.status, 200);
+      const body = await r.json();
+      assert.deepEqual(body.artists, { Radiohead: ["Rock", "Alt rock"] });
+      await new Promise((r) => setTimeout(r, 100));
+      req.destroy();
+      assert.ok(got.includes("music-genres"), "the music-genres event");
+      assert.notEqual((await fetch(`${s.base}/api/music/genres`, { headers: { "If-None-Match": etag } })).status, 304, "a new version");
+      await genres.stop();
+      assert.ok(files["t.json"].includes("Radiohead"), "written to this computer's file");
+    } finally {
+      await n.close();
+      await s.close();
+      fs.rmSync(n.dir, { recursive: true, force: true });
       fs.rmSync(s.dir, { recursive: true, force: true });
     }
   });

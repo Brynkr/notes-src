@@ -251,6 +251,8 @@ export type ServerEvent =
   | { type: "reconfigured" }
   /** The music library changed (scan progress or finished, another folder): GET /api/music again. */
   | { type: "music-changed"; version: number }
+  /** The genres given to artists (the music player's playlists) changed, here or by a sync: GET /api/music/genres again unless you have this version. */
+  | { type: "music-genres"; version: number }
   /** A system-wide music key was pressed (sent only to the window that gets them; see POST /api/music/keys). */
   | { type: "music-key"; command: string }
   /** The computer's volume went to 0 or was muted (silent), or came back. Only while a window watches it (POST /api/system-volume). */
@@ -385,6 +387,18 @@ export interface MusicLibraryDto {
   /** Songs taken out of the library (POST /api/music/hide), still on disk; POST /api/music/unhide brings them back. Absent from older servers. */
   hidden?: number;
   tracks: MusicTrackDto[];
+}
+
+/** The genres given to artists in the music player (GET /api/music/genres); each genre is a playlist of their songs. */
+export interface MusicGenresDto {
+  /** Changes whenever they do; the music-genres event carries it too. */
+  version: number;
+  /** false: there's no notes folder to keep them in (they can't be changed until there is). */
+  available: boolean;
+  /** Sync is on, so they go to the other computers with the notes. */
+  synced: boolean;
+  /** Artist (as the library shows it: album artist, else artist) → their genres, in the order given. Artists with none aren't listed. */
+  artists: Record<string, string[]>;
 }
 
 /** A Jama item for a hover preview (GET /api/jama/item). */

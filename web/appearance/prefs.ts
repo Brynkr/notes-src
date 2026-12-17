@@ -227,7 +227,7 @@ export const PLAIN_LOOK: Partial<Appearance> = {
 export const LOOK_KEYS = Object.keys(PLAIN_LOOK) as (keyof Appearance)[];
 
 export const MUSIC_BARS = ["sidebar", "statusbar", "bottom"] as const;
-export const MUSIC_VIEWS = ["albums", "artists", "songs", "folders"] as const;
+export const MUSIC_VIEWS = ["albums", "artists", "songs", "folders", "playlists"] as const;
 export const MUSIC_SORTS = ["artist", "album", "title", "year"] as const;
 export const PODCAST_VIEWS = ["updates", "following", "discover", "downloads", "playlist"] as const;
 /** Spaces one Tab makes. */

@@ -31,6 +31,7 @@ import { NotesRuntime } from "./runtime.ts";
 import { OutsideFolders } from "./folders.ts";
 import { Terminals } from "./terminal.ts";
 import { MusicLibrary } from "./music.ts";
+import { MusicGenres } from "./musicgenres.ts";
 import { Podcasts } from "./podcasts.ts";
 import { Audiobooks } from "./audiobooks.ts";
 import { GlobalKeys } from "./hotkeys.ts";
@@ -159,6 +160,9 @@ async function serve(cli: Cli, initialFileCfg: Partial<Config>): Promise<void> {
         const rt = runtime;
         rt.on("podcasts", () => void podcasts.pullFromRepo());
         void podcasts.setRepo(rt.podcastRepo());
+        // The music player's genres (playlists) too; read only once a page asks for them.
+        rt.on("music", () => void musicGenres.pulled());
+        void musicGenres.setRepo(rt.musicRepo());
       }
       console.log(`  notes:  ${runtime.notesRoot}`);
       console.log(`  sync:   ${cfg.sync ? `${cfg.remote}/${cfg.branch} as "${cfg.machineName}"` : "off"}`);
@@ -175,6 +179,7 @@ async function serve(cli: Cli, initialFileCfg: Partial<Config>): Promise<void> {
       const old = runtime;
       runtime = null;
       await podcasts.setRepo(null).catch(() => undefined); // what's waiting goes to the old folder first
+      await musicGenres.setRepo(null).catch(() => undefined);
       if (old) await old.stop(8_000);
       cfg = next;
       await startRuntime();
@@ -496,6 +501,8 @@ async function serve(cli: Cli, initialFileCfg: Partial<Config>): Promise<void> {
 
   // The music player's library (desktop only too). Tags are cached in the data folder.
   const music = new MusicLibrary({ cacheFile: path.join(dataDir(), "music-library.json"), onChange: (version) => app.broadcast({ type: "music-changed", version }) });
+  // The genres given to artists (each one a playlist): kept in the notes repo, so they sync.
+  const musicGenres = new MusicGenres({ onChange: (version) => app.broadcast({ type: "music-genres", version }) });
   // The podcast player (desktop only too): follows, positions and downloads in the data folder.
   // NOTES_PODCAST_DIRECTORY (tests) points the directory search and charts at a stand-in.
   const podcasts = new Podcasts({
@@ -540,6 +547,7 @@ async function serve(cli: Cli, initialFileCfg: Partial<Config>): Promise<void> {
     controlToken,
     terminals: () => (exposed() ? null : terminals),
     music: () => (exposed() ? null : music),
+    musicGenres: () => (exposed() ? null : musicGenres),
     podcasts: () => (exposed() ? null : podcasts),
     audiobooks: () => (exposed() ? null : audiobooks),
     globalKeys: () => (exposed() ? null : globalKeys),
@@ -619,6 +627,7 @@ async function serve(cli: Cli, initialFileCfg: Partial<Config>): Promise<void> {
     globalKeys.stop();
     systemVolume.stop();
     await podcasts.stop().catch(() => undefined);
+    await musicGenres.stop().catch(() => undefined);
     await audiobooks.stop().catch(() => undefined);
     await switching;
     await runtime?.stop(10_000);

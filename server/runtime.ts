@@ -13,7 +13,8 @@ import { Git, Queue } from "./git.ts";
 import { NoteStore } from "./notes.ts";
 import { inMode, modeFolderOf, type Mode } from "../shared/modes.ts";
 import { ORDER_FILE } from "../shared/order.ts";
-import { isPodcastSyncPath, syncFileName } from "../shared/podcastsync.ts";
+import { isPodcastSyncPath, PODCAST_SYNC_DIR, syncFileName } from "../shared/podcastsync.ts";
+import { isMusicSyncPath, MUSIC_SYNC_DIR } from "../shared/musicgenres.ts";
 import type { PodcastRepo } from "./podcasts.ts";
 import { timings } from "./diagnostics.ts";
 import { isHiddenPath, isNotePath, isTextFile } from "../shared/files.ts";
@@ -51,6 +52,8 @@ export interface RuntimeEvents {
   event: [ServerEvent];
   /** A sync brought the podcast player's files from another computer. */
   podcasts: [];
+  /** A sync brought the music player's genres from another computer. */
+  music: [];
 }
 
 // Separators in git's -z / --format output (written as char codes to keep this file plain ASCII text).
@@ -171,18 +174,30 @@ export class NotesRuntime extends EventEmitter<RuntimeEvents> {
       const prefix = notesPrefix ? notesPrefix + "/" : "";
       if (repoPaths.some((p) => p.endsWith("/" + ORDER_FILE) || p === ORDER_FILE)) this.emitEvent({ type: "order-changed" });
       if (repoPaths.some((p) => p.startsWith(prefix) && isPodcastSyncPath(p))) this.emit("podcasts");
+      if (repoPaths.some((p) => p.startsWith(prefix) && isMusicSyncPath(p))) this.emit("music");
       this.watcher.poke(repoPaths.filter((p) => p.startsWith(prefix)).map((p) => p.slice(prefix.length)));
     });
   }
 
   /** The podcast player's files in this notes folder (server/podcasts.ts setRepo). */
   podcastRepo(): PodcastRepo {
+    return this.syncedRepo(PODCAST_SYNC_DIR);
+  }
+
+  /** The music player's genres in this notes folder (server/musicgenres.ts setRepo). */
+  musicRepo(): PodcastRepo {
+    return this.syncedRepo(MUSIC_SYNC_DIR);
+  }
+
+  /** An add-on's folder of files, one per computer: this computer's to write, everyone's to read. */
+  private syncedRepo(dir: string): PodcastRepo {
+    const name = syncFileName(this.cfg.machineName);
     return {
-      name: syncFileName(this.cfg.machineName),
+      name,
       synced: this.cfg.sync,
-      readAll: () => this.store.readPodcastFiles(),
+      readAll: () => this.store.readSyncedFiles(dir),
       write: async (text) => {
-        await this.store.writePodcastFile(syncFileName(this.cfg.machineName), text);
+        await this.store.writeSyncedFile(dir, name, text);
         if (this.cfg.sync) this.scheduler.noteSaved();
       },
     };

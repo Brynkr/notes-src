@@ -1438,8 +1438,12 @@ window.addEventListener(
         }
       }
       if (musicAddon?.view.isOpen) {
+        // In the library, or one of its dialogs (song details, duplicates), their own keys decide:
+        // a box with text clears, a dialog closes, else back a page, else close. Focus elsewhere: the same, from here.
+        const t = e.target instanceof Element ? e.target : null;
+        if (t && (musicAddon.view.el.contains(t) || t.closest(".dialog-backdrop"))) return;
         e.preventDefault();
-        musicAddon.view.close();
+        musicAddon.view.escape();
         return;
       }
       if (podcastAddon?.view.isOpen) {
@@ -1645,6 +1649,9 @@ const connectEvents = () => subscribe(
         break;
       case "music-changed":
         musicAddon?.libraryChanged(ev.version);
+        break;
+      case "music-genres":
+        musicAddon?.view.genresChanged(ev.version);
         break;
       case "podcasts-changed":
         podcastAddon?.libraryChanged(ev.version);
