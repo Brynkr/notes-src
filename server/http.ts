@@ -19,6 +19,7 @@ import path from "node:path";
 import zlib from "node:zlib";
 import { keysForNote, linkFirstMention, linkKey, renameLinks } from "../shared/links.ts";
 import { hasTag } from "../shared/markdown.ts";
+import { splitQuery } from "../shared/searchquery.ts";
 import { inMode, isMode, MODE_FOLDER, MODES, modeOf, type Mode } from "../shared/modes.ts";
 import { isNotePath } from "../shared/files.ts";
 import { indentFor } from "./editorconfig.ts";
@@ -1265,10 +1266,10 @@ export function createApp(ctx: AppContext) {
         const q = url.searchParams.get("q") ?? "";
         const mode = modeParam(url);
         const r = rt();
-        r.flushIndex?.();
         // "tag:x" (or "#x") words narrow the results to notes with that tag; on their own they list those notes.
-        const tags: string[] = [];
-        const words = q.replace(/(^|\s)(?:tag:|#)([^\s#]+)/gi, (_m, sp: string, t: string) => (tags.push(t), sp)).trim();
+        const { tags, words } = splitQuery(q);
+        // Tags are read when a note is written (NoteStore), so a search for tags alone doesn't wait for the index.
+        if (words || !tags.length) r.flushIndex?.();
         const inScope = (p: string) => !mode || inMode(p, mode);
         if (!tags.length) return send(res, 200, r.search.search(q, mode ? (p) => inMode(p, mode) : undefined));
         const tagged = (p: string) => {

@@ -7,6 +7,7 @@ import path from "node:path";
 import type { DatabaseSync as DatabaseSyncType } from "node:sqlite";
 import { MARK_END, MARK_START, type SearchHit } from "../shared/types.ts";
 import { findMentions, linkKey, parseWikiLinks } from "../shared/links.ts";
+import { queryWords, wordsPattern } from "../shared/searchquery.ts";
 import { extractTitle, splitFrontMatter } from "./notes.ts";
 
 const SCHEMA_VERSION = 2;
@@ -225,14 +226,6 @@ export function toFtsQuery(input: string): string {
   return words.map((w, i) => `"${w.replace(/"/g, '""')}"${i === words.length - 1 ? "*" : ""}`).join(" ");
 }
 
-function queryWords(input: string): string[] {
-  return input
-    .normalize("NFKC")
-    .split(/[^\p{L}\p{N}_]+/u)
-    .filter(Boolean)
-    .slice(0, 12);
-}
-
 /** Notes longer than this (characters) get quickSnippet instead of SQLite's snippet(). */
 const LONG_BODY = 20_000;
 
@@ -242,11 +235,8 @@ const LONG_BODY = 20_000;
  * the last one as a prefix. (No accent folding, unlike the index; it's a preview.)
  */
 export function quickSnippet(body: string, words: string[]): string {
-  if (!words.length) return body.slice(0, 120);
-  // Query words are letters, digits and _ only (queryWords), so they need no escaping.
-  const word = String.raw`[\p{L}\p{N}_]`;
-  const alts = words.map((w, i) => w + (i === words.length - 1 ? `${word}*` : `(?!${word})`));
-  const re = new RegExp(`(?<!${word})(?:${alts.join("|")})`, "giu");
+  const re = wordsPattern(words);
+  if (!re) return body.slice(0, 120);
   const first = re.exec(body);
   if (!first) return body.slice(0, 120) + (body.length > 120 ? "…" : "");
   let from = Math.max(0, first.index - 50);
