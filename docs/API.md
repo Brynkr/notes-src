@@ -66,6 +66,8 @@ Raspberry Pi (web UI + API) ──────git───┘
 | `POST /api/move` | `{ from, to }` | `{ moved: [[old, new], …] }`: rename or move a file or a folder (IDE mode). Both paths in the notes folder, or both in the same outside folder (`@I/…`). Never overwrites (`409`); the `Home`/`Work` folders themselves can't move (`400`); a file keeps an allowed type. Pins and hand-made order follow a moved note (`order-changed`). The next sync commits it as a rename |
 | `GET /api/outside/browse[?path=P]` | | `{ path, parent, dirs, places }`: the sub-folder names of `P` (default: the home folder), hidden ones left out, for the in-app folder chooser. Folder names only, never files; `400` if `P` isn't a folder; `403` like every outside-folder call when other machines can reach the server |
 | `GET /api/outside/folders?id=I` | | like `/api/folders`, with paths `@I/…` |
+| `GET /api/viewer/list?kind=K[&path=P][&only=dirs]` | | `{ path, parent, sep, dirs, files: [{ name, size, mtimeMs }], more, select, places }`: one folder on this computer for the image viewer (`K` = `images`) or PDF viewer (`pdf`) mode: its sub-folder names and that mode's files, in file-manager order, hidden ones left out. No `P`: Pictures or Documents (else the home folder). A file's path lists its folder and names the file in `select`. `only=dirs` leaves the files out. `more` when the folder has over 20,000. Needs the `X-Notes-App` header; `403` when other machines can reach the server (see below) |
+| `GET /api/viewer/file?path=P` | | the bytes of a picture or PDF by absolute path, with `Range` (`206`). Only pictures a browser draws (jpg, png, gif, webp, bmp, avif, svg, ico) and `.pdf`: `400` for anything else, `404` if it's gone. Needs the `X-Notes-App` header; `403` when other machines can reach the server |
 | `GET /api/outside/git?id=I` | | `{ id, repo, branch, upstream, ahead, behind, changes: [{ path, status }] }` for a folder inside a git repository (`repo: false` otherwise) |
 | `POST /api/outside/git/commit` | `{ id, message, paths }` | `{ commit, status }`: commits exactly those `@I/…` files as they are on disk |
 | `POST /api/outside/git/pull` | `{ id }` | `{ message, status }`: fast-forward only. If the branches have diverged it answers `400` and changes nothing |
@@ -221,6 +223,10 @@ A note can be linked to one Confluence page (Cloud or Data Center), apart from g
 ### Dictation (desktop)
 
 The web UI records audio, turns it into 16 kHz mono WAV pieces (cut at pauses, 15–30 s) and sends each to `POST /api/dictation/transcribe`, which runs whisper.cpp on this computer: nothing leaves it. Where Whisper isn't set up, the page may use the browser's own speech recognition instead (an option in the web UI). Project logs and meeting notes are plain Markdown front matter (`project-log: true`, `project-log-meeting: <log path>`), handled by the web UI; other clients don't need to know about them.
+
+### Image and PDF viewers (desktop only)
+
+The web UI's image viewer and PDF viewer modes read pictures and PDFs from any folder on this computer through the two `/api/viewer` routes (`server/viewer.ts`). They are read-only: nothing is written, moved or deleted. Same guard as outside folders: `403` when other machines can reach the server, so a phone can never browse the disk. Both routes need the `X-Notes-App` header even though they are GETs, so no other site's page can list a folder or load a file through an `<img>`; the page fetches the bytes itself and shows them from memory (which is why the page's policy allows `img-src blob:`). Thumbnails are made in the page and kept in its IndexedDB; the server has no part in them. `AppInfo.viewers` says whether the modes can be used.
 
 ### Music (desktop only)
 

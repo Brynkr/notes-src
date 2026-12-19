@@ -18,6 +18,14 @@ fs.writeFileSync("dist/build.json", JSON.stringify({ version, ...info }) + "\n")
 fs.cpSync("web/static", "dist/web", { recursive: true });
 // xterm.js's stylesheet, loaded with the terminal panel.
 fs.copyFileSync("node_modules/@xterm/xterm/css/xterm.css", "dist/web/xterm.css");
+// pdf.js's own files for the PDF viewer mode (dist/web/pdfjs/), fetched only when a PDF is opened:
+// its worker, and the fonts, character maps, colour profile and decoders that PDFs leave to the viewer.
+fs.mkdirSync("dist/web/pdfjs", { recursive: true });
+fs.copyFileSync("node_modules/pdfjs-dist/legacy/build/pdf.worker.min.mjs", "dist/web/pdfjs/pdf.worker.js");
+for (const dir of ["cmaps", "standard_fonts", "iccs", "wasm"]) {
+  // quickjs is for scripts inside PDFs, which Notes doesn't run.
+  fs.cpSync(`node_modules/pdfjs-dist/${dir}`, `dist/web/pdfjs/${dir}`, { recursive: true, filter: (src) => !/quickjs/i.test(src) });
+}
 // The Linux app window, beside server.js.
 fs.copyFileSync("desktop/notes-window.py", "dist/notes-window.py");
 // The macOS app, compiled on the Mac by the installer.
@@ -96,6 +104,9 @@ if (watch) {
 function writeServiceWorker(metafile) {
   const files = Object.keys(metafile.outputs)
     .filter((f) => f.endsWith(".js") && f.includes("/chunks/"))
+    // Not the viewer modes (pdf.js alone is 500 KB): they only work with the server on this computer, so a
+    // copy for offline use would never be used, and a phone would download it for nothing.
+    .filter((f) => !/\/chunks\/(pdfdoc|pdf|images)-[A-Z0-9]{8}\.js$/.test(f))
     .map((f) => "/" + path.relative("dist/web", f).split(path.sep).join("/"));
   const hash = createHash("sha256").update(fs.readFileSync("dist/web/app.js")).update(files.join()).update(fs.readFileSync("dist/web/style.css")).digest("hex").slice(0, 10);
   const sw = path.join("dist/web", "sw.js");

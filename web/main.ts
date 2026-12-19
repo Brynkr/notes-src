@@ -6,6 +6,8 @@ import { inMode, MODE_FOLDER, MODE_LABEL, modeFolderOf, pathInMode } from "../sh
 import { isNotePath } from "../shared/files.ts";
 import { ModeStore } from "./state/mode.ts";
 import { IdeStore } from "./state/ide.ts";
+import { ViewStore, type View } from "./state/view.ts";
+import type { ViewerMode } from "./viewer/mode.ts";
 import type { ChangesScope, Explorer } from "./ui/explorer.ts";
 import type { DiffDialog } from "./ui/diffview.ts";
 import { api, ApiError, subscribe, WINDOW_ID } from "./api.ts";
@@ -45,6 +47,8 @@ const workspace = new Workspace();
 const buffers = new BufferStore();
 const mode = new ModeStore();
 const ide = new IdeStore();
+/** The editor (notes or IDE mode), or one of the viewer modes over it. */
+const view = new ViewStore();
 /** Every note, both modes (links and conflict copies can cross modes). */
 let notes: NoteMeta[] = [];
 /** Back and forward through notes visited (Alt+Left / Alt+Right). A deleted note is skipped. */
@@ -92,6 +96,7 @@ async function createNote(title: string, toSide = false, template: string | null
     const clean = title.trim() || "Untitled";
     const text = template ? fillTemplate(await noteText(template), clean) : undefined;
     const note = await api.create(title, mode.value, text);
+    showEditor();
     newNotes.set(note.path, { title: title.trim() || "Untitled", attempt });
     buffers.adopt(note.path, note.text, note.hash);
     // Cursor after the "# Title" line, ready to type.
@@ -109,6 +114,7 @@ async function createNote(title: string, toSide = false, template: string | null
 async function createFile(path: string): Promise<void> {
   try {
     const file = await api.createFile(path);
+    showEditor();
     buffers.adopt(file.path, file.text, file.hash);
     workspace.open(file.path);
     await refreshNotes();
@@ -199,6 +205,7 @@ async function deleteNote(path: string): Promise<void> {
 /** Alt+Left / Alt+Right, and the mouse's back and forward buttons. */
 function goNav(step: 1 | -1): boolean {
   if (!(step < 0 ? nav.back() : nav.forward())) return true; // nothing there: still don't let the window go back a page
+  showEditor();
   musicAddon?.view.close();
   podcastAddon?.view.close();
   bookAddon?.view.close();
@@ -210,10 +217,13 @@ window.addEventListener("mousedown", (e) => (e.button === 3 || e.button === 4) &
 window.addEventListener("mouseup", (e) => {
   if (e.button !== 3 && e.button !== 4) return;
   e.preventDefault();
+  // In a viewer mode the side buttons go back and forward there (folders, places in a document), not through notes.
+  if (viewerShown) return viewerShown.history(e.button === 3 ? -1 : 1);
   goNav(e.button === 3 ? -1 : 1);
 });
 
 function openNote(path: string, toSide: boolean): void {
+  showEditor(); // from a viewer mode: back to the notes
   // The music library and podcasts cover the panes: a note picked in the sidebar (or anywhere) shows instead.
   musicAddon?.view.close();
   podcastAddon?.view.close();
@@ -396,6 +406,65 @@ function loadIde(): Promise<void> {
   return ideLoading;
 }
 
+// --- image viewer and PDF viewer modes ---------------------------------------
+// Switched to from the top bar, like IDE mode. Desktop only (they browse this computer's
+// folders). Each is its own chunk with its own stylesheet, fetched the first time it is shown.
+let viewersAvailable = false;
+const viewerHost = h("div", { class: "viewer-host", hidden: true });
+const viewerSide = h("div", { class: "viewer-side", hidden: true });
+const viewerModes: Partial<Record<"images" | "pdf", Promise<ViewerMode>>> = {};
+/** The viewer mode on screen now. */
+let viewerShown: ViewerMode | null = null;
+function loadViewer(kind: "images" | "pdf"): Promise<ViewerMode> {
+  let loading = viewerModes[kind];
+  if (!loading) {
+    if (!document.querySelector('link[href="/viewers.css"]')) document.head.append(h("link", { rel: "stylesheet", href: "/viewers.css" }));
+    const made: Promise<ViewerMode> = kind === "images" ? import("./viewer/images.ts").then((m) => new m.ImagesMode()) : import("./viewer/pdf.ts").then((m) => new m.PdfMode());
+    made.catch(() => delete viewerModes[kind]); // offline before it was ever loaded: try again next time
+    loading = viewerModes[kind] = made;
+  }
+  return loading;
+}
+function currentView(): View {
+  return viewersAvailable ? view.value : "editor";
+}
+/** Back to the editor (a note was opened from somewhere while a viewer showed). */
+function showEditor(): void {
+  view.set("editor");
+}
+async function applyView(focus = true): Promise<void> {
+  const v = currentView();
+  document.documentElement.dataset.view = v;
+  sidebar.setViewer(v === "editor" ? null : v);
+  viewerHost.hidden = topbar.slot.hidden = v === "editor";
+  viewerShown?.deactivate();
+  viewerShown = null;
+  if (v === "editor") {
+    // The panes were hidden: let the editors measure themselves again.
+    requestAnimationFrame(() => grid.remeasure());
+    if (focus) grid.focusActive();
+    return;
+  }
+  musicAddon?.view.close();
+  podcastAddon?.view.close();
+  bookAddon?.view.close();
+  if (!viewerModes[v]) viewerHost.replaceChildren(h("p", { class: "list-empty" }, "Loading…"));
+  let shown: ViewerMode;
+  try {
+    shown = await loadViewer(v);
+  } catch {
+    viewerHost.replaceChildren(h("p", { class: "list-empty" }, "The viewer couldn't be loaded. Check the connection and try again."));
+    return;
+  }
+  if (currentView() !== v) return; // switched again while it loaded
+  viewerHost.replaceChildren(shown.el);
+  viewerSide.replaceChildren(shown.side);
+  topbar.slot.replaceChildren(shown.bar);
+  viewerShown = shown;
+  shown.activate();
+}
+view.onChange(() => void applyView());
+
 /**
  * IDE → Add folder: the OS folder chooser in Notes' own windows, or Notes'
  * own folder browser in a plain browser tab (which can't reveal real paths).
@@ -436,6 +505,7 @@ const sidebar = new Sidebar({
   createFolder,
   addOutside,
   explorer: explorerSlot,
+  viewer: viewerSide,
   saveOrder: (o) => {
     const m = mode.value;
     api.saveOrder(m, o).catch((err: Error) => toast(`Couldn't save the note order: ${err.message}`, "error"));
@@ -1296,7 +1366,7 @@ statusbar.el.append(terminalBtn);
 
 const resizer = h("div", { class: "resizer", role: "separator", "aria-orientation": "vertical", title: "Drag to resize" });
 const scrim = h("div", { class: "scrim", onclick: () => setSidebarOpen(false) });
-const topbar = new TopBar(appearance, { goto: () => switcher.show(), settings: () => void showSettings(), ide });
+const topbar = new TopBar(appearance, { goto: () => switcher.show(), settings: () => void showSettings(), ide, view });
 topbar.el.prepend(sidebarToggle);
 setSmoothScrolling(appearance.value.smoothScroll);
 /** Appearance → App icon: the tab's icon, and the app window's (taskbar, title bar, dock). */
@@ -1342,11 +1412,12 @@ appearance.onChange((a, changed) => {
 });
 applyObsidian();
 applyImageViewer();
-const main = h("main", { class: "main" }, topbar.el, banner.el, grid.el, terminalHost, musicSlots.bottom, podcastSlots.bottom, bookSlots.bottom, statusbar.el);
+const main = h("main", { class: "main" }, topbar.el, banner.el, grid.el, viewerHost, terminalHost, musicSlots.bottom, podcastSlots.bottom, bookSlots.bottom, statusbar.el);
 sidebar.el.querySelector(".sidebar-foot")?.before(musicSlots.sidebar, podcastSlots.sidebar, bookSlots.sidebar);
 const root = h("div", { class: "app" }, sidebar.el, resizer, scrim, main, switcher.el);
 
 function showNewNote(): void {
+  showEditor();
   pendingTemplate = null;
   setSidebarOpen(true);
   sidebar.showNew();
@@ -1423,6 +1494,12 @@ window.addEventListener(
       e.stopImmediatePropagation();
       return;
     }
+    // A viewer mode is showing and the focus is in it (or nowhere): its keys first, then the app's.
+    if (viewerShown && viewerKeyTarget(e.target) && viewerShown.key(e)) {
+      e.preventDefault();
+      e.stopImmediatePropagation();
+      return;
+    }
     if (e.key === "Escape" && topbar.panel.isOpen) {
       e.preventDefault();
       topbar.panel.close();
@@ -1466,6 +1543,13 @@ window.addEventListener(
   { capture: true },
 );
 
+/** Keys belong to the viewer mode unless the focus is somewhere else in the app (a dialog, Go to, the music library). */
+function viewerKeyTarget(t: EventTarget | null): boolean {
+  if (!(t instanceof Element) || t === document.body || t === document.documentElement) return true;
+  if (musicAddon?.view.isOpen || podcastAddon?.view.isOpen || bookAddon?.view.isOpen) return false;
+  return viewerHost.contains(t) || viewerSide.contains(t) || topbar.slot.contains(t) || t.closest(".viewer-layer") !== null;
+}
+
 /** App shortcuts (Sublime-style defaults; all rebindable in Settings → Keyboard). */
 const app = (id: string, label: string, keys: string[], run: () => boolean | void, mac?: string[]): KeyCommand => ({
   id: `app.${id}`,
@@ -1481,6 +1565,7 @@ registerCommands([
   app("quickOpen", "Go to note or file", ["Mod-p", "Mod-o"], () => (switcher.isOpen ? switcher.close(true) : switcher.show())),
   { ...app("commandPalette", "Command palette", ["Mod-Shift-p", "F1"], () => showCommandPalette()), inTerminal: true },
   app("search", "Search notes (IDE mode: find in files)", ["Mod-Shift-f"], () => {
+    showEditor();
     if (ide.value) {
       // IDE mode: find in files, starting with the selected text.
       switcher.close(false);
@@ -1498,7 +1583,9 @@ registerCommands([
     mode.set(mode.value === "home" ? "work" : "home");
     toast(`${MODE_LABEL[mode.value]} notes`, "info", [], 1500);
   }),
-  app("toggleIde", "Switch IDE mode on or off", [], () => ide.set(!ide.value)),
+  app("toggleIde", "Switch IDE mode on or off", [], () => topbar.ideBtn.click()),
+  app("toggleImages", "Switch image viewer mode on or off", [], () => (viewersAvailable ? view.set(view.value === "images" ? "editor" : "images") : false)),
+  app("togglePdf", "Switch PDF viewer mode on or off", [], () => (viewersAvailable ? view.set(view.value === "pdf" ? "editor" : "pdf") : false)),
   app("dailyNote", "Today's note", ["Alt-d"], () => openDailyNote()),
   app("newFromTemplate", "New note from template", [], () => withObsidian("obsTemplates", "Templates", (o) => void o.newFromTemplate())),
   app("newTemplate", "New template", [], () => withObsidian("obsTemplates", "Templates", (o) => void o.newTemplate())),
@@ -1825,6 +1912,9 @@ async function boot(): Promise<void> {
   booksAvailable = info.audiobooks === true;
   setAudiobooksAvailable(booksAvailable);
   applyBooks();
+  viewersAvailable = info.viewers === true;
+  topbar.imagesBtn.hidden = topbar.pdfBtn.hidden = !viewersAvailable;
+  void applyView(false); // the mode this window was left in
   // Open last time: bring it back once the notes are showing.
   if (terminalAvailable && terminalWasOpen()) setTimeout(() => void loadTerminal().then((p) => p.show(false)), 300);
 }

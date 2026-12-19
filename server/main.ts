@@ -29,6 +29,7 @@ import { log, logFile, openLog } from "./log.ts";
 import { createApp, type SettingsHandlers } from "./http.ts";
 import { NotesRuntime } from "./runtime.ts";
 import { OutsideFolders } from "./folders.ts";
+import { ViewerFiles } from "./viewer.ts";
 import { Terminals } from "./terminal.ts";
 import { MusicLibrary } from "./music.ts";
 import { MusicGenres } from "./musicgenres.ts";
@@ -206,6 +207,7 @@ async function serve(cli: Cli, initialFileCfg: Partial<Config>): Promise<void> {
       music: !exposed(),
       podcasts: !exposed(),
       audiobooks: !exposed(),
+      viewers: !exposed(),
       globalKeys: !exposed() && globalKeys.available,
       systemVolume: !exposed() && systemVolume.available,
       jamaUrl: cfg.jamaUrl ?? "",
@@ -381,6 +383,9 @@ async function serve(cli: Cli, initialFileCfg: Partial<Config>): Promise<void> {
       cfg = { ...cfg, outsideFolders: paths };
     },
   });
+
+  // The image and PDF viewer modes read pictures and PDFs from any folder on this computer (desktop only too).
+  const viewerFiles = new ViewerFiles({ notesRoot: () => runtime?.notesRoot ?? null });
 
   // The terminal panel (desktop only, like outside folders). On Windows the
   // pseudo-terminal helper is built beside the window exe.
@@ -561,6 +566,7 @@ async function serve(cli: Cli, initialFileCfg: Partial<Config>): Promise<void> {
     starting: () => starting,
     stopping: () => stopping,
     outside: () => (exposed() ? null : outside),
+    viewer: () => (exposed() ? null : viewerFiles),
     runtime: () => runtime,
     info,
     settings,

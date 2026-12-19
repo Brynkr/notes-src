@@ -925,6 +925,20 @@ html[data-hover="strong"] .pane:not(.active):hover .pane-head .icon-btn { opacit
 
 /* --- IDE mode: file tree, changes, code panes ---------------------------- */
 .ide-btn[aria-pressed="true"], .perf-btn[aria-pressed="true"] { background: var(--accent-soft); color: var(--accent); }
+
+/* --- image viewer and PDF viewer modes: the switch and what leaves the window. Their own styles are in viewers.css, loaded with them. --- */
+.images-btn[aria-pressed="true"], .pdf-btn[aria-pressed="true"] { background: var(--accent-soft); color: var(--accent); }
+.topbar-slot { flex: 1; min-width: 0; display: flex; align-items: center; overflow: hidden; }
+.topbar-slot[hidden], .viewer-host[hidden], .viewer-side[hidden] { display: none; }
+.main > .viewer-host { grid-row: 3; display: grid; grid-template-columns: minmax(0, 1fr); min-width: 0; min-height: 0; overflow: hidden; }
+.viewer-side { flex: 1; min-height: 0; display: flex; flex-direction: column; }
+html[data-view="images"] .main > :is(.pane-grid, .banner, .terminal-host),
+html[data-view="pdf"] .main > :is(.pane-grid, .banner, .terminal-host),
+html[data-view="images"] .topbar > :is(.goto, .spacer, .zoom, .minimap-btn),
+html[data-view="pdf"] .topbar > :is(.goto, .spacer, .zoom, .minimap-btn) { display: none; }
+.sidebar.is-viewer > :not(.sidebar-head, .viewer-side, .music-slot),
+.sidebar.is-viewer .sidebar-head > :is(.icon-btn:not(.sidebar-hide), .note-count) { display: none; }
+.sidebar.is-viewer .brand { flex: 1; }
 .explorer { flex: 1; min-height: 0; display: flex; flex-direction: column; }
 .explorer[hidden] { display: none; }
 .explorer-tabs { margin-top: 0; }
@@ -1055,6 +1069,8 @@ html[data-labels="plain"] .dialog-body h3 { text-transform: none; letter-spacing
 html[data-tints="off"] { --accent-soft: var(--panel-2); }
 html[data-tints="off"] .segmented button[aria-pressed="true"] { background: var(--panel-2); color: var(--ink); font-weight: 700; }
 html[data-tints="off"] .ide-btn[aria-pressed="true"],
+html[data-tints="off"] .images-btn[aria-pressed="true"],
+html[data-tints="off"] .pdf-btn[aria-pressed="true"],
 html[data-tints="off"] .perf-btn[aria-pressed="true"],
 html[data-tints="off"] .appearance-btn[aria-expanded="true"],
 html[data-tints="off"] .layout-btn.on { color: var(--ink); }

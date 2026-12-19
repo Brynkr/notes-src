@@ -46,6 +46,8 @@ import type {
 import { isLoopback, verifyPassword } from "./config.ts";
 import { BadPath, Changed, Exists, NotFound, TooLarge, type NoteStore } from "./notes.ts";
 import { browseFolders, FolderError, parseOutsidePath, type OutsideFolders } from "./folders.ts";
+import { ViewerError, type ViewerFiles } from "./viewer.ts";
+import { isViewerKind } from "../shared/viewer.ts";
 import { ProjectGitError } from "./projectgit.ts";
 import type { SearchIndex } from "./search.ts";
 import { SettingsError } from "./settings.ts";
@@ -62,9 +64,13 @@ import { DictationError, type Dictation } from "./dictation.ts";
 import { validateJamaUrl, validateMusicFolders } from "./settings.ts";
 import { acceptWebSocket } from "./ws.ts";
 
-/** The page's Content-Security-Policy. Podcasts stream from their own servers (media-src https:/http:). */
+/**
+ * The page's Content-Security-Policy. Podcasts stream from their own servers (media-src https:/http:).
+ * img-src blob: is for the viewer modes: they fetch a picture themselves (with the app's header) and
+ * show it from memory; only the page can make such an address.
+ */
 const PAGE_CSP =
-  "default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; media-src 'self' https: http:; connect-src 'self'; frame-ancestors 'none'";
+  "default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; media-src 'self' https: http:; connect-src 'self'; frame-ancestors 'none'";
 
 /** What the API needs from a running notes folder (NotesRuntime, or a fake in tests). */
 export interface RuntimeLike {
@@ -97,6 +103,8 @@ export interface AppContext {
   runtime(): RuntimeLike | null;
   /** IDE mode's outside folders, or null when other machines can reach this server (then they're refused). */
   outside?(): OutsideFolders | null;
+  /** The image and PDF viewer modes' files (any folder on this computer), or null when other machines can reach this server. */
+  viewer?(): ViewerFiles | null;
   /** The terminal panel's shells, or null when other machines can reach this server (refused, like outside folders). */
   terminals?(): Terminals | null;
   /** The music library, or null when other machines can reach this server. */
@@ -154,6 +162,9 @@ const MIME: Record<string, string> = {
   ".json": "application/json; charset=utf-8",
   ".webmanifest": "application/manifest+json",
   ".map": "application/json; charset=utf-8",
+  // pdf.js's own files (dist/web/pdfjs/): its decoders, and the fonts and character maps PDFs leave out.
+  ".wasm": "application/wasm",
+  ".ttf": "font/ttf",
 };
 
 /** A chunk esbuild named by its content: "/chunks/editor-C7TPOMWH.js" (and its ".map"). */
@@ -390,6 +401,12 @@ export function createApp(ctx: AppContext) {
     const o = ctx.outside?.();
     if (!o) throw new HttpError(403, "Outside folders are only available in Notes on your own computer, not over the network.");
     return o;
+  }
+
+  function viewer(): ViewerFiles {
+    const v = ctx.viewer?.();
+    if (!v) throw new HttpError(403, "The image and PDF viewers are only available in Notes on your own computer, not over the network.");
+    return v;
   }
 
   /** Where a request path lives: the notes folder, or an outside folder ("@<id>/<path>"). */
@@ -1040,6 +1057,20 @@ export function createApp(ctx: AppContext) {
         }
         return send(res, 200, { moved: moved.map(([o, n]) => [a.prefix + o, a.prefix + n]) });
       }
+      // The image and PDF viewer modes: any folder on this computer, read-only, pictures and PDFs only.
+      // Both need the app's header, so no other site's page can ask (an <img> can't send it): the
+      // viewers fetch the bytes themselves.
+      case "GET /api/viewer/list": {
+        needAppHeader(req);
+        const kind = url.searchParams.get("kind");
+        if (!isViewerKind(kind)) throw new HttpError(400, 'kind must be "images" or "pdf"');
+        return send(res, 200, await viewer().list(url.searchParams.get("path"), kind, url.searchParams.get("only") === "dirs"));
+      }
+      case "GET /api/viewer/file": {
+        needAppHeader(req);
+        const { file, type } = await viewer().file(url.searchParams.get("path") ?? "");
+        return await sendFile(req, res, file, type, "That file is gone.");
+      }
       case "GET /api/outside/browse":
         outside(); // local only, like everything else about outside folders
         return send(res, 200, browseFolders(url.searchParams.get("path")));
@@ -1542,7 +1573,7 @@ export function createApp(ctx: AppContext) {
         res.end();
         return;
       }
-      if (err instanceof HttpError || err instanceof PodcastError || err instanceof AudiobookError || err instanceof GenreError) return send(res, err.status, { error: err.message });
+      if (err instanceof HttpError || err instanceof PodcastError || err instanceof AudiobookError || err instanceof GenreError || err instanceof ViewerError) return send(res, err.status, { error: err.message });
       if (err instanceof BadPath || err instanceof SettingsError || err instanceof FolderError || err instanceof ProjectGitError) return send(res, 400, { error: err.message });
       if (err instanceof NotFound) return send(res, 404, { error: err.message });
       if (err instanceof Changed || err instanceof Exists) return send(res, 409, { error: err.message });

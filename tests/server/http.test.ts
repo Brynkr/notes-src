@@ -10,6 +10,7 @@ import { Queue } from "../../server/git.ts";
 import { createApp } from "../../server/http.ts";
 import { NoteStore } from "../../server/notes.ts";
 import { OutsideFolders } from "../../server/folders.ts";
+import { ViewerFiles } from "../../server/viewer.ts";
 import os from "node:os";
 import path from "node:path";
 import { SearchIndex } from "../../server/search.ts";
@@ -34,7 +35,7 @@ import { startFakePodcasts } from "../fakepodcasts.mjs";
 
 const status: SyncStatusDto = { state: "synced", lastSyncMs: 0, lastAttemptMs: 0, message: null, conflicts: [], ahead: 0, skipped: [] };
 
-async function start(passwordHash?: string, opts: { allowedHosts?: string[]; noRuntime?: boolean; onShutdown?: () => void; outside?: OutsideFolders | null; starting?: () => boolean; terminals?: Terminals | null; music?: MusicLibrary | null; musicGenres?: MusicGenres | null; podcasts?: Podcasts | null; audiobooks?: Audiobooks | null; jama?: JamaClient; jamaUrl?: string; confluence?: (store: NoteStore, saved: (p: string, hash: string) => void) => ConfluenceSync; dictation?: Dictation; globalKeys?: GlobalKeys | null; systemVolume?: SystemVolume | null; pageError?: (line: string) => void } = {}) {
+async function start(passwordHash?: string, opts: { allowedHosts?: string[]; noRuntime?: boolean; onShutdown?: () => void; outside?: OutsideFolders | null; viewer?: ViewerFiles | null; starting?: () => boolean; terminals?: Terminals | null; music?: MusicLibrary | null; musicGenres?: MusicGenres | null; podcasts?: Podcasts | null; audiobooks?: Audiobooks | null; jama?: JamaClient; jamaUrl?: string; confluence?: (store: NoteStore, saved: (p: string, hash: string) => void) => ConfluenceSync; dictation?: Dictation; globalKeys?: GlobalKeys | null; systemVolume?: SystemVolume | null; pageError?: (line: string) => void } = {}) {
   const dir = await tempDir("notes-http-");
   const store = new NoteStore({ root: dir, worktreeLock: new Queue(), machineName: "t" });
   const saved: string[][] = [];
@@ -75,6 +76,7 @@ async function start(passwordHash?: string, opts: { allowedHosts?: string[]; noR
     shutdown: opts.onShutdown,
     pageError: opts.pageError,
     outside: () => opts.outside ?? null,
+    viewer: () => opts.viewer ?? null,
     terminals: () => opts.terminals ?? null,
     music: () => opts.music ?? null,
     musicGenres: () => opts.musicGenres ?? null,
@@ -1076,6 +1078,63 @@ test("the app's files: hashed chunks are kept for good, the rest revalidates; an
     await s.close();
     fs.rmSync(s.dir, { recursive: true, force: true });
   }
+});
+
+describe("HTTP API: image and PDF viewer modes", () => {
+  const APP = { "X-Notes-App": "1" };
+  test("list a folder and send a picture or PDF (with Range); the app's header is required; nothing else is sent", async () => {
+    const s = await start(undefined, { viewer: new ViewerFiles({ notesRoot: () => null }) });
+    const pics = await tempDir("notes-viewer-http-");
+    try {
+      fs.writeFileSync(path.join(pics, "a.png"), PNG);
+      fs.writeFileSync(path.join(pics, "doc.pdf"), "%PDF-1.4 0123456789");
+      fs.writeFileSync(path.join(pics, "secret.txt"), "no");
+      fs.mkdirSync(path.join(pics, "sub"));
+      const q = encodeURIComponent;
+      const list = `${s.base}/api/viewer/list?kind=images&path=${q(pics)}`;
+      assert.equal((await fetch(list)).status, 403, "no header: another site's page can't list a folder");
+      const l = await (await fetch(list, { headers: APP })).json();
+      assert.deepEqual(l.files.map((f: { name: string }) => f.name), ["a.png"]);
+      assert.deepEqual(l.dirs, ["sub"]);
+      assert.equal(l.path, pics);
+      assert.equal((await fetch(`${s.base}/api/viewer/list?kind=music&path=${q(pics)}`, { headers: APP })).status, 400);
+      assert.equal((await fetch(`${s.base}/api/viewer/list?kind=pdf&path=${q(path.join(pics, "nope"))}`, { headers: APP })).status, 404);
+      const opened = await (await fetch(`${s.base}/api/viewer/list?kind=pdf&path=${q(path.join(pics, "doc.pdf"))}`, { headers: APP })).json();
+      assert.equal(opened.select, "doc.pdf");
+
+      const file = (name: string, headers: Record<string, string> = APP) => fetch(`${s.base}/api/viewer/file?path=${q(path.join(pics, name))}`, { headers });
+      assert.equal((await file("a.png", {})).status, 403, "no header: an <img> on another site can't load it");
+      const png = await file("a.png");
+      assert.equal(png.status, 200);
+      assert.equal(png.headers.get("content-type"), "image/png");
+      assert.equal(png.headers.get("x-content-type-options"), "nosniff");
+      assert.deepEqual(Buffer.from(await png.arrayBuffer()), PNG);
+      // pdf.js reads a PDF in ranges.
+      const part = await file("doc.pdf", { ...APP, Range: "bytes=0-7" });
+      assert.equal(part.status, 206);
+      assert.equal(part.headers.get("content-type"), "application/pdf");
+      assert.equal(part.headers.get("content-range"), "bytes 0-7/19");
+      assert.equal(await part.text(), "%PDF-1.4");
+      assert.equal((await file("secret.txt")).status, 400, "only pictures and PDFs");
+      assert.equal((await file("gone.png")).status, 404);
+      assert.equal((await fetch(`${s.base}/api/viewer/file?path=a.png`, { headers: APP })).status, 400, "relative");
+    } finally {
+      await s.close();
+      fs.rmSync(s.dir, { recursive: true, force: true });
+      fs.rmSync(pics, { recursive: true, force: true });
+    }
+  });
+
+  test("refused when other machines can reach the server", async () => {
+    const s = await start(undefined, { viewer: null });
+    try {
+      assert.equal((await fetch(`${s.base}/api/viewer/list?kind=images`, { headers: APP })).status, 403);
+      assert.equal((await fetch(`${s.base}/api/viewer/file?path=${encodeURIComponent(path.join(s.dir, "a.png"))}`, { headers: APP })).status, 403);
+    } finally {
+      await s.close();
+      fs.rmSync(s.dir, { recursive: true, force: true });
+    }
+  });
 });
 
 describe("HTTP API: while starting", () => {

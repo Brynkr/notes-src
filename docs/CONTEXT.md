@@ -9,6 +9,7 @@ A Git-backed Markdown notes app for one owner on Windows, Linux, macOS and a Ras
 - Notes are `.md` files in a git repo. The server syncs them by running the system `git` binary.
 - The desktop opens a small native window (`desktop/`: WebView2, WebKitGTK, WKWebView). The phone uses the Pi's web UI over Tailscale. KindleHub (a KOReader plugin) talks to `docs/API.md`.
 - Two modes: notes in `Home/` and `Work/`. IDE mode turns the sidebar into a file tree for code, including "outside folders" that aren't in the repo.
+- Two viewer modes beside IDE mode in the top bar (desktop only, read-only): an image viewer in the spirit of FastStone (folders, thumbnails, one picture over the window) and a PDF viewer in the spirit of SumatraPDF (tabs, bookmarks, find; pdf.js). They browse any folder on this computer.
 - Optional add-ons, all desktop only: terminal, music player, podcast player, audiobook player.
 - Image viewer add-on (per device, off by default, works everywhere): click a picture in a note to see it over the window, hold to zoom.
 - Dictation and project logs (per device, off by default): speech into a note through a local Whisper (whisper.cpp on the desktop) or the browser's own recognition; a project log note gathers its meeting notes' decisions and actions.
@@ -54,18 +55,21 @@ The biggest files are marked ⚠. Search them with Grep and read line ranges rat
 - `log.ts` (event log), `diagnostics.ts` (route timings), `appwindow.ts` (opening the native window), `sea.ts` (single-executable mode).
 - `confluence.ts`: `ConfluenceClient` (Cloud v2 / Data Center v1 REST, Basic or Bearer) and `ConfluenceSync` (link, pull/push/conflict per note, 3 s after a save; state in `confluence.json`). `dictation.ts`: runs whisper.cpp on posted WAV, one at a time.
 - IDE mode: `folders.ts` (outside folders), `projectgit.ts` (git for those: commit, pull, push; never destructive), `editorconfig.ts`.
+- Viewer modes: `viewer.ts` (`ViewerFiles`: list a folder on this computer, name a picture or PDF for `sendFile`; nothing else is ever sent, nothing is written).
 - Add-ons: `terminal.ts` and `ws.ts` (PTY helper and WebSocket), `music.ts`, `musictags.ts` (library and tag readers) and `musicwrite.ts` (writes edited tags into the owner's files; loaded on first edit), `musicgenres.ts` (artists' genres, kept in the notes repo; read only when a page asks), `podcasts.ts` ⚠ and `feeds.ts` (podcast library, Apple directory, RSS/Atom/OPML parser), `audiobooks.ts` and `audiobooktags.ts` (audiobook library: files grouped into books, positions, cache; chapters and narrator from M4B and MP3; nothing read until a page asks), `hotkeys.ts` (system-wide keys via `notes-hotkeys.exe`), `sysvolume.ts` (watches the computer's volume while a window plays, for pause at 0: `notes-volume.exe`, `wpctl`/`pactl`/`amixer` (read when `pactl subscribe` says the output changed, else once a second), `osascript`), `jama.ts` (Jama hover previews), `secrets.ts`.
 
 **shared/** (used by both sides; pure, unit-tested)
 - `types.ts`: every API and event type. Change this first when an API changes.
 - `files.ts` (which files count as notes, text or hidden), `modes.ts` (Home/Work), `markdown.ts` (titles, front matter), `links.ts` (`[[wiki links]]`), `fuzzy.ts`, `tables.ts` (splitting and lining up Markdown tables).
+- `viewer.ts` (which files the viewer modes open, file-manager order, joining and splitting paths with either separator).
 - `confluence.ts` (Confluence storage XHTML ↔ Markdown; unknown blocks pass through as ```` ```confluence ```` fences), `projectlog.ts` (project log front matter, meeting notes, the generated log section), `calc.ts` (the calculator's BigInt expression parser).
 - `order.ts` (sidebar order file and its merge), `podcastsync.ts` (podcast file and its merge), `musicgenres.ts` (the genres file and its merge), `musicdupes.ts` (finding duplicate songs), `conflicts.ts`, `diff.ts`, `grep.ts`, `gitproblems.ts`, `podcasts.ts` (genres, countries), `version.ts`.
 
 **web/**
 - `main.ts` ⚠ (1.4k lines): wires the whole UI. The command and key table (`app(...)` entries), server events, the add-on loaders (`loadMusic`, `loadPodcasts`, `loadBooks`, `loadTerminal`), and dialogs loaded on demand.
 - `api.ts`: fetch wrappers, one per route.
-- `state/`: `buffers.ts` (one buffer per open file, autosave, crash stash), `workspace.ts` (layout, panes, tabs), `navhistory.ts` (Alt+Left/Right back and forward), `mode.ts`, `ide.ts`.
+- `state/`: `buffers.ts` (one buffer per open file, autosave, crash stash), `workspace.ts` (layout, panes, tabs), `navhistory.ts` (Alt+Left/Right back and forward), `mode.ts`, `ide.ts`, `view.ts` (the editor, or the image or PDF viewer over it).
+- `viewer/` (the two viewer modes; each mode is its own chunk, with `static/viewers.css`, loaded when first switched to; `main.ts` knows them only through `mode.ts`'s `ViewerMode`): `images.ts` (folder grid: only the tiles near the view) and `imageview.ts` (one picture over the window: preloading, zoom, pan, turn; sums in `imagemath.ts`), `thumbs.ts` (thumbnails made in the page, kept in IndexedDB), `foldertree.ts` (the sidebar's path box, places and folder tree, shared by both), `pdf.ts` (tabs, toolbar, bookmarks, start page) and `pdfdoc.ts` ⚠ (one document: pages, zoom, text layer, find, links; the only file that imports pdf.js, loaded on the first open), `pdffind.ts` and `pdfstate.ts` (pure: text search; remembered places, tabs and page layout sums), `files.ts`, `icons.ts`.
 - `editor/`: `cm.ts` (CodeMirror setup; panes sharing a buffer replay edits), `wikilinks.ts` (link styling on the lines in view; loads `typingaids.ts`, the `[[` completion and bracket closing, after start-up; `completelite.ts` and `htmllite.ts` are build-time stand-ins for packages lang-markdown imports), `images.ts` (paste, previews, and `imagesAround` for the viewer), `tasks.ts`, `jama.ts`, `commands.ts`, `symbols.ts`, `codeextras.ts`, `lazylang.ts` and `languages.ts` (parsers load on demand), `minimap.ts`, `tabkey.ts` (the Tab key: spaces at the cursor in notes, bullet lines indent whole; Settings → Editor), `tables.ts` (Markdown table styling and Tab/Enter keys; the editing in `tableedit.ts` loads once a table shows), `frontmatter.ts` (a Markdown parser block for YAML front matter at offset 0, drawn as small muted monospace instead of a setext heading; rule from `splitFrontMatter`).
 - `ui/`: `panes.ts`, `sidebar.ts` (the note list makes rows only near the view: 80, then more as it scrolls), `statusbar.ts`, `switcher.ts`, `palette.ts`, `settings.ts`, `appearance.ts` (the top bar with the Appearance and Settings buttons), `appearancepanel.ts` (the Appearance dialog with the add-on switches; its own chunk, loaded on first open), `keyboard.ts`, `history.ts`, `trash.ts`, `diagnostics.ts`, `explorer.ts` and `findinfiles.ts` and `diffview.ts` (IDE mode), `terminal.ts`, `music.ts` ⚠ and `musicstore.ts` (what the player remembers in `localStorage`: the queue under its own key, written when it changes), `musicedit.ts` (the song details / rename artist dialog), `musicdupes.ts` (Duplicates…: take extra copies out of the library), `musicgenres.ts` (genres as playlists: index, songs, changes; the Playlists tab itself is in `music.ts`), `podcasts.ts` ⚠ (1.9k lines), `audiobooks.ts` ⚠ (1.5k lines; the audiobook add-on: player, bar, library and book pages), `playerparts.ts` (what the podcast and audiobook players share: icons, time formats, speed and sleep controls), `imageviewer.ts` (the image viewer add-on, its own chunk; the zoom sums in `imagezoom.ts`), `dom.ts` (the `h()` helper and icons).
 - On-demand UI chunks for this group: `ui/notemenu.ts` (a note's right-click menu), `ui/confluence.ts` (link dialog, chip menu, account dialog), `ui/calculator.ts` (the title bar's calculator popover), `ui/dictation.ts` (recording, chunking, Whisper or browser speech, project log actions). `editor/urlclick.ts`: Ctrl/Cmd+click a web address opens it. Split-view divider sizes are `split` in `state/workspace.ts`.
@@ -76,7 +80,7 @@ The biggest files are marked ⚠. Search them with Grep and read line ranges rat
 
 **Elsewhere**
 - `desktop/`: `windows/NotesWindow.cs` (WebView2 host), `NotesPty.cs`, `NotesHotkeys.cs`, `NotesVolume.cs` (all C# 5, built by `scripts/build-window.mjs`); `notes-window.py` (GTK); `macos/NotesWindow.swift`.
-- `scripts/`: `build.mjs` (esbuild; prints app.js size and chunks), `update.mjs`, `package.mjs`, `build-exe.mjs`, `icons.mjs`, `git-hooks/post-merge` (auto-install after main changes).
+- `scripts/`: `build.mjs` (esbuild; prints app.js size and chunks; copies pdf.js's worker, fonts and character maps to `dist/web/pdfjs/`), `update.mjs`, `package.mjs`, `build-exe.mjs`, `icons.mjs`, `git-hooks/post-merge` (auto-install after main changes).
 - `installer/`: `install.ps1`, `install.sh`, uninstallers, icons.
 
 ## How things flow
@@ -91,6 +95,7 @@ The biggest files are marked ⚠. Search them with Grep and read line ranges rat
   - An `AppInfo` flag, so the page knows the feature is available.
   - Events with a version number, and `listJson()` with an ETag and 304.
   - Two add-ons sharing code: put it in a module of its own (`ui/playerparts.ts`). One add-on's chunk importing the other's file pulls that whole file in.
+  - A viewer mode (`web/viewer/`) is not an add-on: it has no pref, is switched to from the top bar (`ViewStore`), and implements `ViewerMode` (`el`, `side`, `bar`, `activate`, `deactivate`, `key`, `history`). Its files come through `/api/viewer/*`, which need the app's header.
   - A page-only add-on (the image viewer) needs just the first two, and must not pull start-up modules' values into its chunk (types only), or esbuild splits extra chunks into start-up.
 - **A new API route:**
   - the types in `shared/types.ts`
@@ -107,8 +112,8 @@ The biggest files are marked ⚠. Search them with Grep and read line ranges rat
 | `npm run typecheck` | everything (tsc) | ~20 s |
 | `npm test` | `tests/{shared,server,sync,web}` with node:test; real git in temp repos | ~1–2 min |
 | `node --test tests/server/podcasts.test.ts` | one file (add `--test-name-pattern=…` for one test) | seconds |
-| `npm run test:ui` | build, then headless Chrome: smoke, features, offline, appearance, ide, extras, perf | ~15 min |
-| `node tests/ui/extras.mjs` (after `node scripts/build.mjs`) | one UI suite | 2–5 min |
+| `npm run test:ui` | build, then headless Chrome: smoke, features, offline, appearance, ide, extras, viewers, perf | ~17 min |
+| `node tests/ui/extras.mjs` (after `node scripts/build.mjs`) | one UI suite (`viewers.mjs`: the two viewer modes) | 2–5 min |
 | `npm run test:perf` | budgets (2,000 notes, an 8,000-line note, 10k songs) | ~5 min |
 
 - **Keep output small.** For example, `npm test 2>&1 | grep -E "^ℹ (tests|pass|fail)|^not ok|✖"`. UI suites print one line per step: grep for `FAILED|All .* passed`. Run long suites in the background and write the log to a file.
@@ -116,6 +121,7 @@ The biggest files are marked ⚠. Search them with Grep and read line ranges rat
   - `tests/fakejama.mjs`, `tests/fakeconfluence.mjs` (Cloud and Data Center page API), `tests/fakewhisper.mjs` (stands in for whisper-cli)
   - `tests/fakepodcasts.mjs`: feeds, audio, the directory. `NOTES_PODCAST_DIRECTORY` points the app at it.
   - `tests/musicfiles.ts`, `tests/audiobookfiles.ts` (M4B with either kind of chapters, MP3 with CHAP frames)
+  - `tests/viewerfiles.mjs`: PNGs of any size, an SVG, and a PDF with text, bookmarks and a link
   - `tests/helpers.ts`: `makeWorld()` gives a bare remote plus clones A and B.
 - **Screenshots** go to `tests/ui/screenshots/` (numbered by step). Look only at the ones for what you changed.
 - **Known noise on the owner's PC:**

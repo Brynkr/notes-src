@@ -52,6 +52,33 @@ export interface OutsideFolder {
   path: string;
 }
 
+/** A picture or a PDF in a folder shown by the viewer modes. */
+export interface ViewerEntry {
+  name: string;
+  size: number;
+  mtimeMs: number;
+}
+
+/** One folder on this computer, as the image and PDF viewer modes list it (GET /api/viewer/list). */
+export interface ViewerListing {
+  /** The folder listed (absolute). */
+  path: string;
+  /** Its parent, or null at the top of a drive. */
+  parent: string | null;
+  /** The server's path separator, for joining `path` to a name. */
+  sep: string;
+  /** Sub-folders (names), hidden ones left out. */
+  dirs: string[];
+  /** The mode's files in this folder (pictures, or PDFs), in name order. */
+  files: ViewerEntry[];
+  /** True when the folder holds more files than are listed. */
+  more: boolean;
+  /** The file to open, when the path asked for was a file rather than a folder. */
+  select: string | null;
+  /** Places to jump to: home, Pictures or Documents, the notes folder, drives. */
+  places: { name: string; path: string }[];
+}
+
 /** A file changed in the working tree or in a commit (IDE mode's Changes panel). */
 export interface ChangeEntry {
   path: string;
@@ -159,6 +186,8 @@ export interface AppInfo {
   podcasts?: boolean;
   /** The audiobook player can be used (desktop only, like the podcast player). */
   audiobooks?: boolean;
+  /** The image and PDF viewer modes can be used (desktop only: they browse this computer's folders). */
+  viewers?: boolean;
   /** The server can watch the computer's volume, so the players can pause when it's turned to 0 (desktop only). */
   systemVolume?: boolean;
   /** Jama Connect address for linking Jama IDs; "" when not set. */

@@ -1,0 +1,215 @@
+/* The image viewer and PDF viewer modes. Loaded the first time one is switched
+   to (web/main.ts), so notes mode never fetches or parses it. Colours come
+   from the theme's variables (style.css), as everywhere. */
+
+/* --- shared: the folder tree in the sidebar, and the mode's bar in the top bar --- */
+
+.vt { flex: 1; min-height: 0; display: flex; flex-direction: column; gap: 6px; padding: 2px 10px 0; }
+.vt-path { height: 30px; font-size: 12.5px; flex: none; }
+.vt-places { display: flex; flex-wrap: wrap; gap: 4px; flex: none; }
+.vt-place { border: 1px solid var(--line); border-radius: var(--r-sm); background: var(--bg); color: var(--muted); font: 12px var(--ui-font); padding: 2px 8px; cursor: pointer; }
+.vt-place:hover { border-color: var(--accent); color: var(--accent); }
+.vt-error { margin: 0; color: var(--bad); font-size: 12px; flex: none; }
+.vt-error[hidden] { display: none; }
+.vt-tree { flex: 1; min-height: 0; overflow: auto; outline: 0; margin: 0 -10px; padding: 2px 4px 8px; scrollbar-width: thin; }
+.vt-row { display: flex; align-items: center; gap: 4px; height: 26px; padding-right: 8px; border-radius: var(--r-sm); cursor: pointer; white-space: nowrap; font-size: 13px; color: var(--ink); }
+.vt-row:hover { background: var(--panel-2); }
+.vt-row.selected, .vt-row.active { background: var(--accent-soft); font-weight: 600; }
+.vt-tree:focus-visible .vt-row.cursor, .vt-row.cursor { box-shadow: inset 0 0 0 1px var(--accent); }
+.vt-twist { display: inline-grid; place-items: center; width: 16px; height: 16px; flex: none; color: var(--faint); transform: rotate(-90deg); }
+.vt-twist.open { transform: none; }
+.vt-twist.leaf { visibility: hidden; }
+.vt-twist svg { width: 12px; height: 12px; }
+.vt-icon { display: inline-grid; flex: none; color: var(--muted); }
+.vt-name { overflow: hidden; text-overflow: ellipsis; }
+.vt-more { height: 24px; line-height: 24px; color: var(--faint); font-size: 12px; white-space: nowrap; }
+
+.viewer-bar { flex: 1; min-width: 0; display: flex; align-items: center; gap: 6px; }
+.viewer-bar .spacer { flex: 1; }
+.viewer-crumbs { display: flex; align-items: center; flex: 0 1 auto; min-width: 0; height: 28px; padding: 0 4px; overflow: hidden; border: 1px solid var(--line); border-radius: var(--r-sm); background: var(--panel); }
+.viewer-crumb { flex: none; border: 0; border-radius: var(--r-sm); background: transparent; color: var(--muted); font: 13px var(--ui-font); padding: 2px 4px; cursor: pointer; }
+.viewer-crumb + .viewer-crumb::before { content: "›"; margin-right: 7px; color: var(--faint); }
+.viewer-crumb:hover { color: var(--accent); }
+.viewer-crumb[aria-current] { color: var(--ink); font-weight: 600; }
+.viewer-select { height: 28px; font: 12.5px var(--ui-font); color: var(--ink); background: var(--bg); border: 1px solid var(--line); border-radius: var(--r-sm); padding: 0 6px; }
+
+/* --- image viewer mode: the thumbnails -------------------------------------- */
+
+.ivm { position: relative; display: grid; grid-template-rows: minmax(0, 1fr) auto; grid-template-columns: minmax(0, 1fr); min-width: 0; min-height: 0; overflow: hidden; background: var(--bg); }
+.ivm-grid { position: relative; overflow-x: hidden; overflow-y: auto; outline: 0; }
+.ivm-sizer { position: relative; width: 100%; }
+/* 24px: the name under each thumbnail (LABEL_H in web/viewer/imagemath.ts). */
+.ivm-tile { position: absolute; left: 0; top: 0; width: var(--thumb); height: calc(var(--thumb) + 24px); contain: layout paint; cursor: default; }
+.ivm-thumb { display: grid; place-items: center; width: 100%; height: var(--thumb); overflow: hidden; border-radius: var(--r-md); background: var(--panel); box-shadow: inset 0 0 0 1px var(--divider); }
+.ivm-thumb img { display: block; width: 100%; height: 100%; object-fit: contain; }
+.ivm-thumb svg { width: 34%; height: 34%; color: var(--faint); }
+.ivm-tile.is-dir .ivm-thumb svg { color: var(--accent); }
+.ivm-thumb.broken svg { opacity: 0.5; }
+.ivm-tile:hover .ivm-thumb { background: var(--panel-2); }
+.ivm-tile.selected .ivm-thumb { background: var(--accent-soft); box-shadow: 0 0 0 2px var(--accent); }
+.ivm-name { height: 24px; padding: 0 4px; overflow: hidden; color: var(--muted); font-size: 12px; line-height: 24px; text-align: center; text-overflow: ellipsis; white-space: nowrap; }
+.ivm-tile.selected .ivm-name { color: var(--ink); font-weight: 600; }
+.ivm-empty { position: absolute; inset: 48px 0 auto; text-align: center; pointer-events: none; }
+.ivm-empty[hidden] { display: none; }
+.ivm-info { display: flex; align-items: center; gap: 12px; height: 26px; padding: 0 12px; border-top: 1px solid var(--divider); background: var(--panel); color: var(--muted); font-size: 12px; white-space: nowrap; }
+.ivm-info-left { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: pre; }
+.ivm-info-right { font-variant-numeric: tabular-nums; }
+.ivm-order.up svg { transform: rotate(180deg); }
+.ivm-size { width: 110px; accent-color: var(--accent); }
+
+/* --- image viewer mode: one picture over the whole window ------------------- */
+
+.ivm-view {
+  --iv-bg: var(--ink);
+  --iv-ink: var(--bg);
+  position: fixed;
+  inset: 0;
+  z-index: 60;
+  overflow: hidden;
+  background: var(--iv-bg);
+  color: var(--iv-ink);
+  cursor: zoom-in;
+  outline: 0;
+  touch-action: none;
+  user-select: none;
+  -webkit-user-select: none;
+}
+.ivm-view[data-dark="on"] { --iv-bg: var(--bg); --iv-ink: var(--ink); }
+.ivm-view[hidden], .ivm-view [hidden] { display: none; }
+.ivm-view.can-pan { cursor: grab; }
+.ivm-view.dragging { cursor: grabbing; }
+.ivm-view.held { cursor: move; }
+.ivm-stage { position: absolute; inset: 0; overflow: hidden; contain: strict; }
+.ivm-img { position: absolute; left: 0; top: 0; max-width: none; transform-origin: 50% 50%; will-change: transform; pointer-events: none; }
+.ivm-missing { position: absolute; inset: 0; display: grid; place-content: center; margin: 0; font: italic 14px var(--ui-font); opacity: 0.7; pointer-events: none; }
+.ivm-view.busy::after { content: ""; position: absolute; top: 0; left: 0; width: 25%; height: 2px; background: var(--accent); animation: ivm-busy 0.9s linear infinite; }
+@keyframes ivm-busy { from { transform: translateX(-100%); } to { transform: translateX(400%); } }
+
+/* The edges: reaching one shows the panel beside it (the film strip, the buttons, the details). */
+.ivm-edge { position: absolute; z-index: 2; }
+.ivm-edge-top { top: 0; left: 0; right: 0; height: 20px; }
+.ivm-edge-bottom { bottom: 0; left: 0; right: 0; height: 20px; }
+.ivm-edge-right { top: 90px; right: 0; bottom: 60px; width: 16px; }
+.ivm-film, .ivm-tools, .ivm-details { position: absolute; z-index: 3; background: color-mix(in srgb, var(--iv-bg) 90%, transparent); cursor: default; transition: transform 0.12s ease-out; }
+.ivm-film { top: 0; left: 0; right: 0; display: flex; gap: 6px; padding: 8px 10px; overflow-x: auto; scrollbar-width: thin; transform: translateY(-100%); }
+.ivm-edge-top:hover + .ivm-film, .ivm-film:hover { transform: none; }
+.ivm-cell { flex: none; width: 88px; height: 66px; padding: 0; overflow: hidden; border: 2px solid transparent; border-radius: var(--r-sm); background: color-mix(in srgb, var(--iv-ink) 10%, transparent); cursor: pointer; }
+.ivm-cell img { display: block; width: 100%; height: 100%; object-fit: cover; }
+.ivm-cell:not(.current) { opacity: 0.7; }
+.ivm-cell:hover { opacity: 1; }
+.ivm-cell.current { border-color: var(--iv-ink); }
+.ivm-tools { bottom: 0; left: 0; right: 0; display: flex; align-items: center; gap: 2px; padding: 6px 10px; transform: translateY(100%); }
+.ivm-edge-bottom:hover + .ivm-tools, .ivm-tools:hover, .ivm-tools:focus-within, .ivm-view.peek .ivm-tools { transform: none; }
+.ivm-tools .spacer { flex: 1; min-width: 12px; }
+.ivm-caption { min-width: 0; overflow: hidden; font: 13px var(--ui-font); font-variant-numeric: tabular-nums; opacity: 0.9; text-overflow: ellipsis; white-space: pre; }
+.ivm-btn { display: grid; place-items: center; flex: none; width: 30px; height: 30px; padding: 0; border: 0; border-radius: var(--r-sm); background: transparent; color: inherit; cursor: pointer; opacity: 0.75; }
+.ivm-btn:hover, .ivm-btn:focus-visible { background: color-mix(in srgb, var(--iv-ink) 14%, transparent); opacity: 1; }
+.ivm-btn:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.ivm-btn[aria-pressed="true"] { background: color-mix(in srgb, var(--iv-ink) 26%, transparent); opacity: 1; }
+.ivm-btn-text { width: auto; padding: 0 8px; font: 600 12px var(--ui-font); }
+.ivm-prev svg { transform: rotate(90deg); }
+.ivm-next svg { transform: rotate(-90deg); }
+.ivm-turn-left svg { transform: scaleX(-1); }
+.ivm-zoom { min-width: 46px; font: 12px var(--ui-font); font-variant-numeric: tabular-nums; opacity: 0.85; text-align: center; }
+.ivm-sep { flex: none; width: 1px; height: 18px; margin: 0 6px; background: color-mix(in srgb, var(--iv-ink) 25%, transparent); }
+.ivm-details { top: 90px; right: 0; display: grid; gap: 8px; width: 250px; padding: 12px 14px; border-radius: var(--r-md) 0 0 var(--r-md); font: 12px var(--ui-font); transform: translateX(100%); user-select: text; -webkit-user-select: text; }
+.ivm-edge-right:hover + .ivm-details, .ivm-details:hover, .ivm-view.show-details .ivm-details { transform: none; }
+.ivm-detail { display: grid; gap: 1px; }
+.ivm-detail span { opacity: 0.65; }
+.ivm-detail b { font-weight: 600; overflow-wrap: anywhere; }
+.ivm-view.held :is(.ivm-film, .ivm-tools, .ivm-details, .ivm-edge) { visibility: hidden; }
+html[data-perf="on"] :is(.ivm-film, .ivm-tools, .ivm-details) { transition: none; }
+
+/* --- PDF viewer mode ----------------------------------------------------------- */
+
+.pdf-side { flex: 1; min-height: 0; display: flex; flex-direction: column; gap: 6px; }
+.pdf-side-tabs { margin: 2px 10px 0; flex: none; }
+.pdf-side-tabs button { flex: 1; padding: 4px; font-size: 12.5px; }
+.pdf-side [hidden] { display: none; }
+.pdf-outline { flex: 1; min-height: 0; overflow: auto; padding: 2px 4px 8px; scrollbar-width: thin; }
+.pdf-ol-row { display: flex; align-items: center; gap: 4px; min-height: 26px; padding-right: 8px; border-radius: var(--r-sm); color: var(--ink); font-size: 13px; cursor: pointer; white-space: nowrap; }
+.pdf-ol-row:hover { background: var(--panel-2); }
+.pdf-ol-row.bold { font-weight: 600; }
+.pdf-ol-row.italic { font-style: italic; }
+
+/* The tabs sit in the top bar, where "Go to note…" is in notes mode. */
+.pdf-tabs { display: flex; align-items: stretch; gap: 2px; flex: 1; min-width: 0; height: 30px; overflow-x: auto; overflow-y: hidden; scrollbar-width: none; }
+.pdf-tab { display: flex; align-items: center; gap: 4px; flex: 0 1 190px; min-width: 70px; padding: 0 4px 0 10px; border: 1px solid transparent; border-radius: var(--r-sm); color: var(--muted); font-size: 13px; cursor: pointer; }
+.pdf-tab:hover { background: var(--panel); color: var(--ink); }
+.pdf-tab.active { border-color: var(--line); background: var(--panel); color: var(--ink); font-weight: 600; }
+.pdf-tab:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+.pdf-tab-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pdf-tab-close { display: grid; place-items: center; flex: none; width: 18px; height: 18px; border-radius: var(--r-sm); color: var(--faint); }
+.pdf-tab-close:hover { background: var(--panel-2); color: var(--ink); }
+.pdf-tab-close svg { width: 11px; height: 11px; }
+
+.pdfm { display: grid; grid-template-rows: auto minmax(0, 1fr); grid-template-columns: minmax(0, 1fr); min-width: 0; min-height: 0; overflow: hidden; background: var(--panel-2); }
+/* A narrow window wraps the toolbar onto a second row rather than pushing the find box off the side. */
+.pdf-tools { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 3px; min-width: 0; min-height: 36px; padding: 3px 10px; border-bottom: 1px solid var(--divider); background: var(--panel); }
+.pdf-tools .spacer { flex: 1; min-width: 8px; }
+.pdf-tools .icon-btn { flex: none; }
+.pdf-sep { flex: none; width: 1px; height: 18px; margin: 0 3px; background: var(--divider); }
+.pdf-page-input { width: 46px; height: 28px; padding: 0 6px; font-size: 13px; text-align: right; font-variant-numeric: tabular-nums; }
+.pdf-page-count { color: var(--muted); font-size: 13px; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.pdf-prev svg { transform: rotate(180deg); }
+.pdf-find-prev svg { transform: rotate(180deg); }
+.pdf-zoom { width: 82px; }
+/* Starts small so the row fits a narrow window before it wraps, then takes the room there is. */
+.pdf-find { flex: 1 1 70px; width: auto; min-width: 64px; max-width: 200px; height: 28px; font-size: 13px; }
+.pdf-case { font: 600 12px var(--ui-font); }
+.pdf-case[aria-pressed="true"] { background: var(--accent-soft); color: var(--accent); }
+.pdf-find-status { color: var(--muted); font-size: 12px; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.pdf-find-status.none { color: var(--bad); }
+.pdf-tools :disabled { opacity: 0.45; cursor: default; }
+
+.pdf-body { position: relative; min-width: 0; min-height: 0; }
+.pdf-doc { position: absolute; inset: 0; }
+.pdf-doc[hidden], .pdf-home[hidden] { display: none; }
+.pdf-scroll { position: absolute; inset: 0; overflow: auto; outline: 0; scrollbar-gutter: stable; }
+/* --k: CSS pixels per PDF point (the zoom). pdf.js's text layer reads it as --total-scale-factor. */
+.pdf-pages { --k: 1.333; --total-scale-factor: var(--k); --scale-round-x: 1px; --scale-round-y: 1px; display: flex; flex-direction: column; align-items: center; gap: 8px; width: max-content; min-width: 100%; padding: 8px; }
+.pdf-page { position: relative; flex: none; width: calc(var(--w) * var(--k) * 1px); height: calc(var(--h) * var(--k) * 1px); overflow: hidden; /* Paper is light whatever the theme: Canvas under a light scheme. */ color-scheme: only light; background: Canvas; box-shadow: 0 0 0 1px var(--divider); contain: layout paint; }
+.pdf-canvas, .pdf-hits, .pdf-links { position: absolute; inset: 0; }
+.pdf-canvas canvas { display: block; width: 100%; height: 100%; }
+.pdf-hits { pointer-events: none; }
+.pdf-hit { position: absolute; margin: -1px; padding: 1px; border-radius: 2px; background: var(--mark); mix-blend-mode: multiply; }
+.pdf-hit.current { background: var(--accent); opacity: 0.45; mix-blend-mode: normal; }
+.pdf-links { pointer-events: none; z-index: 2; }
+.pdf-link { position: absolute; pointer-events: auto; cursor: pointer; }
+.pdf-link:hover { background: color-mix(in srgb, var(--accent) 18%, transparent); }
+.pdf-page-error { margin: 40px; color: var(--bad); font: 13px var(--ui-font); }
+
+/* pdf.js's text layer: the page's text, transparent, over the picture of the page (from its pdf_viewer.css). */
+.pdf-page .textLayer { position: absolute; inset: 0; z-index: 1; overflow: clip; opacity: 1; line-height: 1; letter-spacing: normal; word-spacing: normal; text-align: initial; text-size-adjust: none; -webkit-text-size-adjust: none; forced-color-adjust: none; transform-origin: 0 0; caret-color: CanvasText; --min-font-size: 1; --text-scale-factor: calc(var(--total-scale-factor) * var(--min-font-size)); --min-font-size-inv: calc(1 / var(--min-font-size)); }
+.pdf-page .textLayer :is(span, br) { position: absolute; color: transparent; white-space: pre; cursor: text; transform-origin: 0% 0%; user-select: text; -webkit-user-select: text; }
+.pdf-page .textLayer > :not(.markedContent), .pdf-page .textLayer .markedContent span:not(.markedContent) { z-index: 1; --font-height: 0; --scale-x: 1; --rotate: 0deg; font-size: calc(var(--text-scale-factor) * var(--font-height)); transform: rotate(var(--rotate)) scaleX(var(--scale-x)) scale(var(--min-font-size-inv)); }
+.pdf-page .textLayer .markedContent { display: contents; }
+.pdf-page .textLayer span[role="img"] { user-select: none; -webkit-user-select: none; cursor: default; }
+.pdf-page .textLayer ::selection { background: color-mix(in srgb, var(--accent) 40%, transparent); color: transparent; }
+.pdf-page .textLayer br::selection { background: transparent; }
+.pdf-page .textLayer .endOfContent { display: block; position: absolute; inset: 100% 0 0; z-index: 0; cursor: default; user-select: none; -webkit-user-select: none; }
+
+.pdf-failed { display: grid; justify-items: center; gap: 4px; padding: 64px 24px; color: var(--ink); text-align: center; }
+.pdf-failed p { margin: 0; }
+.pdf-failed-path { color: var(--muted); font-size: 12px; overflow-wrap: anywhere; margin-bottom: 10px !important; }
+.pdf-password { position: absolute; top: 18%; left: 50%; z-index: 4; display: grid; gap: 10px; width: min(340px, 90%); padding: 18px; border: 1px solid var(--line); border-radius: var(--r-lg); background: var(--bg); box-shadow: var(--shadow); transform: translateX(-50%); }
+.pdf-password p { margin: 0; font-size: 13px; }
+.pdf-password-buttons { display: flex; gap: 8px; }
+
+.pdf-home { position: absolute; inset: 0; overflow: auto; padding: 28px 32px; background: var(--bg); }
+.pdf-home-title { margin: 0 0 16px; font-size: 13px; text-transform: uppercase; letter-spacing: 0.06em; color: var(--muted); }
+.pdf-cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 18px; }
+.pdf-card { position: relative; display: grid; gap: 6px; cursor: pointer; border-radius: var(--r-md); outline: 0; }
+.pdf-card-thumb { display: grid; place-items: center; height: 190px; overflow: hidden; border-radius: var(--r-md); background: var(--panel); box-shadow: inset 0 0 0 1px var(--divider); }
+.pdf-card-thumb img { display: block; max-width: 100%; max-height: 100%; box-shadow: 0 0 0 1px var(--divider); }
+.pdf-card-thumb svg { width: 40px; height: 40px; color: var(--faint); }
+.pdf-card:hover .pdf-card-thumb, .pdf-card:focus-visible .pdf-card-thumb { box-shadow: 0 0 0 2px var(--accent); }
+.pdf-card-name { overflow: hidden; font-size: 13px; text-align: center; text-overflow: ellipsis; white-space: nowrap; }
+.pdf-card-forget { position: absolute; top: 6px; right: 6px; display: none; place-items: center; width: 22px; height: 22px; padding: 0; border: 1px solid var(--line); border-radius: var(--r-sm); background: var(--bg); color: var(--muted); cursor: pointer; }
+.pdf-card:hover .pdf-card-forget, .pdf-card-forget:focus-visible { display: grid; }
+.pdf-card-forget:hover { color: var(--bad); border-color: var(--bad); }
+.pdf-card-forget svg { width: 11px; height: 11px; }
+.pdf-welcome { display: grid; justify-items: center; gap: 6px; max-width: 420px; margin: 12vh auto 0; color: var(--muted); text-align: center; }
+.pdf-welcome h2 { margin: 6px 0 0; color: var(--ink); font-size: 17px; }
+.pdf-welcome p { margin: 0; font-size: 13.5px; line-height: 1.5; }
+.pdf-welcome-icon svg { width: 44px; height: 44px; color: var(--faint); }

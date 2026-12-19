@@ -25,6 +25,8 @@ export interface SidebarDeps {
   addOutside: (absPath: string) => Promise<void>;
   /** IDE mode's file tree and changes, shown instead of the search box and note list. */
   explorer: HTMLElement;
+  /** The image and PDF viewer modes' side of the window (folders, bookmarks), shown instead of everything about notes. */
+  viewer: HTMLElement;
   collapse: () => void;
   mode: () => Mode;
   setMode: (mode: Mode) => void;
@@ -52,6 +54,7 @@ export class Sidebar {
   private tagsHidden = false;
   private allTags = false;
   private ide = false;
+  private readonly brand: HTMLElement;
   /** What the "new" box makes, and where (a full folder path ending in "/"). */
   private newKind: "note" | "file" | "folder" | "outside" = "note";
   private newBase = "";
@@ -148,7 +151,7 @@ export class Sidebar {
         { class: "sidebar-head" },
         // Top-left: hide the note list (the same spot shows it again; see the top bar).
         h("button", { class: "icon-btn sidebar-hide", title: "Hide the note list", "aria-label": "Hide the note list", html: icons.sidebar, onclick: () => this.deps.collapse() }),
-        h("span", { class: "brand" }, "Notes"),
+        (this.brand = h("span", { class: "brand" }, "Notes")),
         this.countEl,
         h("button", { class: "icon-btn", title: "Today's note (Alt+D)", "aria-label": "Today's note", html: icons.today, onclick: () => this.deps.today() }),
         h("button", { class: "icon-btn", title: "Trash", "aria-label": "Trash", html: icons.trash, onclick: () => this.deps.showTrash() }),
@@ -160,6 +163,7 @@ export class Sidebar {
       this.newForm,
       this.list,
       deps.explorer,
+      deps.viewer,
       (this.footEl = h("div", { class: "sidebar-foot" })),
     );
     this.renderFoot();
@@ -183,6 +187,18 @@ export class Sidebar {
     this.renderTags();
     this.deps.explorer.hidden = !on;
     this.renderFoot();
+  }
+
+  /**
+   * A viewer mode is showing (or null: the editor is back). Everything about notes
+   * leaves the sidebar (the stylesheet hides it by `is-viewer`), and the viewer's
+   * own side shows: folders for pictures, bookmarks and folders for PDFs.
+   */
+  setViewer(kind: "images" | "pdf" | null): void {
+    this.el.classList.toggle("is-viewer", kind !== null);
+    this.brand.textContent = kind === "images" ? "Pictures" : kind === "pdf" ? "PDF" : "Notes";
+    this.deps.viewer.hidden = kind === null;
+    this.el.setAttribute("aria-label", kind === null ? "Notes sidebar" : kind === "images" ? "Folders of pictures" : "PDF bookmarks and folders");
   }
 
   /** Show which mode is on; results from the other mode are re-queried. */

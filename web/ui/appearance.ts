@@ -2,6 +2,7 @@
 // itself is its own chunk (appearancepanel.ts), loaded the first time it opens.
 
 import type { AppearanceStore } from "../appearance/prefs.ts";
+import type { View } from "../state/view.ts";
 import { h, icons, isMac, modKey } from "./dom.ts";
 
 const ZOOM_STEP = 0.1;
@@ -18,12 +19,25 @@ export class TopBar {
 
   /** Shows whether IDE mode is on. */
   readonly ideBtn: HTMLButtonElement;
+  /** The image viewer and PDF viewer modes (hidden where they can't be used: over the network). */
+  readonly imagesBtn: HTMLButtonElement;
+  readonly pdfBtn: HTMLButtonElement;
+  /** Where a viewer mode puts its own bar (the folder path, a PDF's tabs), in place of "Go to note…". */
+  readonly slot: HTMLElement;
   /** IDE mode only: show/hide the minimap. */
   readonly minimapBtn: HTMLButtonElement;
   /** Performance mode on/off (same switch as Settings → Performance). */
   readonly perfBtn: HTMLButtonElement;
 
-  constructor(store: AppearanceStore, opts: { goto: () => void; settings: () => void; ide: { value: boolean; set(on: boolean): void; onChange(fn: (on: boolean) => void): void } }) {
+  constructor(
+    store: AppearanceStore,
+    opts: {
+      goto: () => void;
+      settings: () => void;
+      ide: { value: boolean; set(on: boolean): void; onChange(fn: (on: boolean) => void): void };
+      view: { value: View; set(view: View): void; onChange(fn: (view: View) => void): void };
+    },
+  ) {
     this.store = store;
     this.minimapBtn = h("button", {
       class: "icon-btn minimap-btn",
@@ -47,11 +61,37 @@ export class TopBar {
       class: "icon-btn ide-btn",
       title: "IDE mode: file tree, code highlighting, git changes",
       "aria-label": "IDE mode",
-      "aria-pressed": String(opts.ide.value),
       html: icons.code,
-      onclick: () => opts.ide.set(!opts.ide.value),
+      onclick: () => {
+        // From a viewer, the button goes to IDE mode; in the editor it switches IDE mode on or off.
+        if (opts.view.value !== "editor") {
+          opts.view.set("editor");
+          opts.ide.set(true);
+        } else opts.ide.set(!opts.ide.value);
+      },
     });
-    opts.ide.onChange((on) => this.ideBtn.setAttribute("aria-pressed", String(on)));
+    const viewBtn = (view: "images" | "pdf", cls: string, label: string, title: string, icon: string): HTMLButtonElement =>
+      h("button", {
+        class: `icon-btn ${cls}`,
+        title,
+        "aria-label": label,
+        hidden: true,
+        html: icon,
+        onclick: () => opts.view.set(opts.view.value === view ? "editor" : view),
+      });
+    this.imagesBtn = viewBtn("images", "images-btn", "Image viewer mode", "Image viewer: browse folders of pictures, full screen, zoom", icons.image);
+    this.pdfBtn = viewBtn("pdf", "pdf-btn", "PDF viewer mode", "PDF viewer: read PDFs, bookmarks, find", icons.pdf);
+    this.slot = h("div", { class: "topbar-slot", hidden: true });
+    // One of the three is lit at most: none means notes.
+    const showModes = (): void => {
+      const v = opts.view.value;
+      this.ideBtn.setAttribute("aria-pressed", String(v === "editor" && opts.ide.value));
+      this.imagesBtn.setAttribute("aria-pressed", String(v === "images"));
+      this.pdfBtn.setAttribute("aria-pressed", String(v === "pdf"));
+    };
+    opts.ide.onChange(showModes);
+    opts.view.onChange(showModes);
+    showModes();
     this.zoomLabel = h("button", {
       class: "zoom-value",
       title: `Text size: click to reset (${modKey}+0)`,
@@ -80,6 +120,7 @@ export class TopBar {
         h("span", { class: "goto-text" }, "Go to note…"),
         h("kbd", {}, `${isMac ? "⌘" : "Ctrl+"}P`),
       ),
+      this.slot,
       h("span", { class: "spacer" }),
       h(
         "div",
@@ -91,6 +132,8 @@ export class TopBar {
       this.minimapBtn,
       this.perfBtn,
       this.ideBtn,
+      this.imagesBtn,
+      this.pdfBtn,
       this.anchor,
       h("button", { class: "icon-btn settings-btn", title: `Settings (${modKey}+,)`, "aria-label": "Settings", html: icons.gear, onclick: () => opts.settings() }),
     );

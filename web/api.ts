@@ -24,6 +24,7 @@ import type {
   NoteContent,
   NoteMeta,
   OutsideFolder,
+  ViewerListing,
   ProjectGitStatus,
   RemoteTestResult,
   SaveRequest,
@@ -53,6 +54,8 @@ export class ApiError extends Error {
 const MUTATE = { "Content-Type": "application/json", "X-Notes-App": "1" };
 /** GETs say they're the app's too: the ones that make the server fetch something (a podcast's feed, the directory) are refused without it. */
 const READ = { "X-Notes-App": "1" };
+/** The same, for code that fetches by itself (pdf.js reading a PDF in ranges). */
+export const VIEWER_HEADERS: Record<string, string> = READ;
 
 async function call<T>(method: string, url: string, body?: unknown, init: RequestInit = {}): Promise<T> {
   let res: Response;
@@ -175,6 +178,11 @@ export const api = {
   saveOrder: (mode: Mode, o: NoteOrder) => call<NoteOrder>("PUT", "/api/order", { mode, ...o }),
   folders: (mode: Mode) => call<string[]>("GET", `/api/folders?mode=${mode}`),
   createFolder: (path: string) => call<{ path: string }>("POST", "/api/folders", { path }),
+  /** The image and PDF viewer modes: one folder on this computer (its sub-folders, and its pictures or PDFs). No path: where they usually are. */
+  viewerList: (kind: "images" | "pdf", path?: string | null, dirsOnly = false) =>
+    call<ViewerListing>("GET", `/api/viewer/list?kind=${kind}${path ? `&path=${q(path)}` : ""}${dirsOnly ? "&only=dirs" : ""}`),
+  /** Where a picture or PDF is fetched from. It needs the app's header (VIEWER_HEADERS), so an <img> can't load it directly: see web/viewer/files.ts. */
+  viewerFileUrl: (path: string) => `/api/viewer/file?path=${q(path)}`,
   /** IDE mode's outside folders (on this computer only; 403 over the network). */
   outside: () => call<OutsideFolder[]>("GET", "/api/outside"),
   grep: <T>(scope: string, params: Record<string, string>) => call<T>("GET", `/api/grep?in=${q(scope)}&${new URLSearchParams(params).toString()}`),
