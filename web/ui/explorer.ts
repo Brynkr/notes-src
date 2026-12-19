@@ -308,6 +308,16 @@ export class Explorer {
    * hovers, focus and clicks in progress).
    */
   private renderTree(): void {
+    // A name being typed in place: drawing now would put the row back and take the text box
+    // away (a save, a sync or a new file can ask for a redraw at any moment). It waits.
+    if (this.renameBox) {
+      if (this.renameBox.isConnected && document.activeElement === this.renameBox) {
+        this.redrawAfterRename = true;
+        return;
+      }
+      this.renameBox = null;
+    }
+    this.redrawAfterRename = false;
     this.saveExpanded();
     this.nextRows = new Map();
     const rows: HTMLElement[] = [];
@@ -337,6 +347,10 @@ export class Explorer {
     placeChildren(this.filesEl, rows);
     this.markActive();
   }
+
+  /** The text box of a rename in progress, and whether a redraw was asked for meanwhile. */
+  private renameBox: HTMLInputElement | null = null;
+  private redrawAfterRename = false;
 
   /** Rows from the last draw, by what they show; the draw in progress collects the ones it uses. */
   private rowCache = new Map<string, HTMLElement>();
@@ -669,10 +683,13 @@ export class Explorer {
     const finish = async (keep: boolean) => {
       if (done) return;
       done = true;
+      if (this.renameBox === input) this.renameBox = null;
       const name = input.value.trim();
       if (keep && name && name !== old && !name.includes("/")) {
         const dir = full.slice(0, full.length - old.length);
-        if (!(await this.deps.move(full, dir + name))) {
+        const moved = await this.deps.move(full, dir + name);
+        // Not moved, or moved but a redraw that was held back hasn't happened since: draw now.
+        if (!moved || this.redrawAfterRename || input.isConnected) {
           this.rowCache.clear(); // the renamed row held the text box: draw it afresh
           this.renderTree();
         }
@@ -695,6 +712,7 @@ export class Explorer {
     // A text field inside the row's <button> doesn't take typing in every browser: swap the whole row.
     const editRow = h("div", { class: `tree-row tree-renaming ${row.classList.contains("tree-dir") ? "tree-dir" : "tree-file"}`, style: row.getAttribute("style") ?? "" }, h("span", { class: "tree-chevron", "aria-hidden": "true" }), input);
     row.replaceWith(editRow);
+    this.renameBox = input;
     input.focus();
     // Select the name without its extension, like other editors.
     const dot = old.lastIndexOf(".");

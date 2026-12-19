@@ -535,8 +535,83 @@ export function atoms(b: Buffer, from: number, to: number): Atom[] {
   return out;
 }
 
-/** An MP4 file's moov atom (its body), found among the top-level atoms: it may come after the audio. */
-export async function readMoov(src: Source): Promise<Buffer | null> {
+/** Atoms that only hold other atoms: walked into when they are too big to read in one go. */
+const CONTAINERS = new Set(["trak", "mdia", "minf", "stbl", "udta", "ilst", "edts", "dinf"]);
+/**
+ * A track's sample tables: an entry per audio packet, so megabytes for a long audiobook.
+ * Nothing here reads the audio track's, and a chapter track's are a few hundred bytes.
+ */
+const SAMPLE_TABLES = new Set(["stsz", "stz2", "stco", "co64", "stts", "ctts", "stsc", "stss", "sdtp", "sbgp", "sgpd", "saiz", "saio"]);
+/** Up to this much is read in one go, whatever is in it. */
+const READ_WHOLE = 64 * 1024;
+
+const atomHead = (type: string, bodyLength: number): Buffer => {
+  const b = Buffer.alloc(8);
+  b.writeUInt32BE(bodyLength + 8, 0);
+  b.write(type, 4, "latin1");
+  return b;
+};
+
+/**
+ * The atoms between `from` and `to`, with the parts nobody reads left out: big sample
+ * tables become an empty "free" atom, and a cover picture that isn't wanted keeps only
+ * its 8-byte header (so it still counts as "has a cover"). Sizes are rewritten to match,
+ * so the result reads like the original. Anything small, or unknown, is kept as it is.
+ */
+async function readAtoms(src: Source, from: number, to: number, parent: string, wantCover: boolean, budget: { left: number }): Promise<Buffer> {
+  const take = async (pos: number, len: number): Promise<Buffer> => {
+    budget.left -= len;
+    if (budget.left < 0) throw new Error("too much metadata");
+    return src.read(pos, len);
+  };
+  if (to - from <= READ_WHOLE) return take(from, to - from);
+  const parts: Buffer[] = [];
+  let pos = from;
+  while (pos + 8 <= to) {
+    const h = await src.read(pos, 16);
+    if (h.length < 8) break;
+    let size = h.readUInt32BE(0);
+    const type = h.subarray(4, 8).toString("latin1");
+    let head = 8;
+    if (size === 1 && h.length >= 16) {
+      size = Number(h.readBigUInt64BE(8));
+      head = 16;
+    } else if (size === 0) size = to - pos;
+    if (size < head || pos + size > to) {
+      // Not atoms after all (or a damaged file): the rest as it is.
+      parts.push(await take(pos, to - pos));
+      break;
+    }
+    const start = pos + head;
+    const end = pos + size;
+    pos = end;
+    if (size > READ_WHOLE && parent === "stbl" && SAMPLE_TABLES.has(type)) {
+      parts.push(atomHead("free", 0));
+      continue;
+    }
+    let body: Buffer;
+    if (size <= READ_WHOLE) body = await take(start, end - start);
+    else if (CONTAINERS.has(type) || parent === "ilst") body = await readAtoms(src, start, end, type, wantCover, budget);
+    else if (type === "meta") {
+      // Usually a "full" atom: 4 bytes of version and flags, then its children. Some files leave those out.
+      const probe = await src.read(start, 12);
+      const firstSize = probe.length >= 8 ? probe.readUInt32BE(4) : 0;
+      const full = firstSize >= 8 && start + 4 + firstSize <= end;
+      body = full ? Buffer.concat([probe.subarray(0, 4), await readAtoms(src, start + 4, end, type, wantCover, budget)]) : await readAtoms(src, start, end, type, wantCover, budget);
+    } else if (type === "data" && parent === "covr" && !wantCover) body = await take(start, 8);
+    else body = await take(start, end - start);
+    parts.push(atomHead(type, body.length), body);
+  }
+  return Buffer.concat(parts);
+}
+
+/**
+ * An MP4 file's moov atom (its body), found among the top-level atoms: it may come after
+ * the audio. Not every byte of it: a 12-hour audiobook's is about 7 MB, nearly all of it
+ * the audio track's sample tables, where the tags, chapters and cover are some tens of
+ * kilobytes (see `readAtoms`). `wantCover` false leaves the picture's bytes out too.
+ */
+export async function readMoov(src: Source, wantCover = true): Promise<Buffer | null> {
   let pos = 0;
   let moov: Buffer | null = null;
   while (pos + 8 <= src.size) {
@@ -552,8 +627,11 @@ export async function readMoov(src: Source): Promise<Buffer | null> {
     } else if (size === 0) size = src.size - pos;
     if (size < head) break;
     if (type === "moov") {
-      if (size > MAX_TAG * 2) break;
-      moov = await src.read(pos + head, size - head);
+      try {
+        moov = await readAtoms(src, pos + head, Math.min(pos + size, src.size), "moov", wantCover, { left: MAX_TAG * 2 });
+      } catch {
+        moov = null; // more metadata than any real file has: left alone, as before
+      }
       break;
     }
     pos += size;
@@ -564,7 +642,7 @@ export async function readMoov(src: Source): Promise<Buffer | null> {
 async function parseMp4(src: Source, wantCover: boolean): Promise<Parsed> {
   const tags: TrackTags = {};
   let cover: Cover | undefined;
-  const moov = await readMoov(src);
+  const moov = await readMoov(src, wantCover);
   if (!moov) return { tags };
   const top = atoms(moov, 0, moov.length);
   const mvhd = top.find((a) => a.type === "mvhd");

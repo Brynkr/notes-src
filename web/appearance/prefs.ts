@@ -94,6 +94,12 @@ export interface Appearance {
   scrollbars: "thin" | "system";
   /** IDE mode's minimap down the right of each editor. */
   minimap: boolean;
+  /**
+   * How much IDE mode does. Basic: the fast editor (tree, find in files, outline, word
+   * completions). Comprehensive adds language servers (problems, completions, go to
+   * definition, rename…), loaded only then (web/idepro.ts).
+   */
+  ideLevel: IdeLevel;
   /** Text zoom for notes, 0.7–2. */
   zoom: number;
   /** Heading size: 0 = as big as body text, 1 = normal, up to 2. */
@@ -203,8 +209,13 @@ export interface Appearance {
 
 /** "Plain look" in Appearance: everything that makes the app look generated, turned down at once. */
 /** The app icons to choose from (web/static/icons/<name>-*); the first is the default, also icon-32.png etc. */
-export const APP_ICONS = ["violet", "indigo", "green", "photo", "fantail"] as const;
-export const APP_ICON_NAMES: Record<(typeof APP_ICONS)[number], string> = { violet: "Violet", indigo: "Indigo", green: "Green", photo: "Photo", fantail: "Pīwakawaka" };
+// Their names as shown are with the picker (web/ui/appearancepanel.ts), which start-up doesn't load.
+// After the first five: native birds of Aotearoa, from photographs (credits: installer/assets/ICON-CREDITS.md).
+export const APP_ICONS = [
+  "violet", "indigo", "green", "photo", "fantail",
+  "tui", "kiwi", "kea", "kaka", "kakapo", "kakariki", "kokako", "tieke", "hihi", "korimako", "tauhou", "toutouwai", "miromiro",
+  "riroriro", "titipounamu", "ruru", "karearea", "kotare", "pukeko", "takahe", "weka", "whio", "korora", "hoiho", "takapu", "toroa",
+] as const;
 /** The drawings, whose colour can be changed (the photos' can't). */
 export const CARTOON_ICONS: readonly string[] = ["violet", "indigo", "green"];
 export const ICON_HUE_STEP = 15;
@@ -232,6 +243,8 @@ export const MUSIC_SORTS = ["artist", "album", "title", "year"] as const;
 export const PODCAST_VIEWS = ["updates", "following", "discover", "downloads", "playlist"] as const;
 /** Spaces one Tab makes. */
 export const TAB_SIZES = [2, 4, 8] as const;
+export const IDE_LEVELS = ["basic", "comprehensive"] as const;
+export type IdeLevel = (typeof IDE_LEVELS)[number];
 export const PODCAST_BACK = [5, 10, 15, 30] as const;
 export const PODCAST_FORWARD = [10, 15, 30, 45, 60] as const;
 
@@ -260,6 +273,7 @@ export const DEFAULTS: Appearance = {
   capsLabels: true,
   tints: true,
   minimap: true,
+  ideLevel: "basic",
   zoom: 1,
   headingScale: 1,
   headingWeight: "700",
@@ -382,6 +396,7 @@ export function validate(raw: unknown): Appearance {
     noteDates: typeof r.noteDates === "boolean" ? r.noteDates : d.noteDates,
     scrollbars: oneOf(r.scrollbars, ["thin", "system"] as const, d.scrollbars),
     minimap: typeof r.minimap === "boolean" ? r.minimap : d.minimap,
+    ideLevel: oneOf(r.ideLevel, IDE_LEVELS, d.ideLevel),
     zoom: typeof r.zoom === "number" && Number.isFinite(r.zoom) ? clampZoom(r.zoom) : d.zoom,
     headingScale: num(r.headingScale, 0, 2, d.headingScale),
     headingWeight: oneOf(r.headingWeight, HEADING_WEIGHTS, d.headingWeight),

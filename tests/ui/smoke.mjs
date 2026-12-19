@@ -8,7 +8,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import puppeteer from "puppeteer-core";
-import { CHROME } from "./chrome.mjs";
+import { CHROME, launchOptions } from "./chrome.mjs";
 import { noteFiles } from "./files.mjs";
 
 const SHOTS = process.env.SHOTS ?? path.resolve("tests/ui/screenshots");
@@ -47,7 +47,7 @@ server.stdout.on("data", (d) => (serverLog += d));
 server.stderr.on("data", (d) => (serverLog += d));
 for (let i = 0; i < 50 && !serverLog.includes("open:"); i++) await sleep(100);
 
-const browser = await puppeteer.launch({ executablePath: CHROME, headless: true, args: ["--no-sandbox", "--disable-gpu", "--no-proxy-server"] });
+const browser = await puppeteer.launch(launchOptions());
 const errors = [];
 let page;
 const step = async (name, fn) => {

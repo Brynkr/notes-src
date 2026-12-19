@@ -245,6 +245,17 @@ function setCodeExtras(view: EditorView, buffer: NoteBuffer, perf: boolean, onIn
     () => undefined, // offline before it was ever loaded: plain editing still works
   );
 }
+/**
+ * IDE mode's Comprehensive level (web/idepro.ts, loaded on demand): what it adds to a
+ * code editor, by the file's path. Null in notes mode and the Basic level, where the
+ * slot stays empty and costs nothing.
+ */
+const proSlot = new Compartment();
+let proExtension: ((path: string) => Extension) | null = null;
+export function setProExtension(make: ((path: string) => Extension) | null): void {
+  proExtension = make;
+  for (const view of codeViews) view.dispatch({ effects: proSlot.reconfigure(make ? make(pathOfView(view)) : []) });
+}
 /** A code file's language: empty at first, filled in once its parser has loaded. */
 const langSlot = new Compartment();
 /** The IDE minimap: empty unless shown (its code loads the first time). */
@@ -370,7 +381,7 @@ export function createEditor(opts: {
   const code = !isNotePath(buffer.path);
   // Notes: Markdown (with highlighted code fences), wiki links, checkboxes. Code: its language.
   const kind: Extension = code
-    ? [isCodeEditor.of(true), langSlot.of([]), codeSlot.of([]), syntaxHighlighting(codeHighlight), Prec.high(codeTheme)]
+    ? [isCodeEditor.of(true), langSlot.of([]), codeSlot.of([]), proSlot.of(proExtension ? proExtension(buffer.path) : []), syntaxHighlighting(codeHighlight), Prec.high(codeTheme)]
     : [
         EditorView.lineWrapping,
         notePathFacet.of(buffer.path),

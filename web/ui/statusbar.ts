@@ -22,6 +22,8 @@ export class StatusBar {
   private readonly syncBtn: HTMLButtonElement;
   private readonly machine: HTMLElement;
   private readonly hintEl: HTMLElement;
+  /** IDE mode's Comprehensive level puts the language server's state here (web/idepro.ts); empty otherwise. */
+  readonly ideSlot = h("span", { class: "ide-slot" });
   private readonly layoutBtns = new Map<LayoutPreset, HTMLButtonElement>();
   private status: SyncStatusDto | null = null;
   private connected = true;
@@ -46,6 +48,7 @@ export class StatusBar {
       h("div", { class: "sync", "aria-live": "polite" }, this.dot, this.label, this.syncBtn, this.detail),
       h("span", { class: "spacer" }),
       this.hintEl,
+      this.ideSlot,
       layouts,
       this.machine,
     );

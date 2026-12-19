@@ -9,6 +9,7 @@ A Git-backed Markdown notes app for one owner on Windows, Linux, macOS and a Ras
 - Notes are `.md` files in a git repo. The server syncs them by running the system `git` binary.
 - The desktop opens a small native window (`desktop/`: WebView2, WebKitGTK, WKWebView). The phone uses the Pi's web UI over Tailscale. KindleHub (a KOReader plugin) talks to `docs/API.md`.
 - Two modes: notes in `Home/` and `Work/`. IDE mode turns the sidebar into a file tree for code, including "outside folders" that aren't in the repo.
+- IDE mode has two levels (Settings → IDE mode, per device): **Basic**, the fast editor, and **Comprehensive**, which adds language servers (clangd, Pyright) for C, C++ and Python: problems, completions, go to definition, references, rename, formatting, quick fixes. Desktop only. Nothing of Comprehensive is loaded or run in Basic or in notes mode.
 - Optional add-ons, all desktop only: terminal, music player, podcast player, audiobook player.
 - Image viewer add-on (per device, off by default, works everywhere): click a picture in a note to see it over the window, hold to zoom.
 - Dictation and project logs (per device, off by default): speech into a note through a local Whisper (whisper.cpp on the desktop) or the browser's own recognition; a project log note gathers its meeting notes' decisions and actions.
@@ -50,10 +51,11 @@ The biggest files are marked ⚠. Search them with Grep and read line ranges rat
 - `notes.ts` ⚠: `NoteStore`, the single write path. Worktree lock, `baseHash` conflict check, `.trash`, images, order file, podcast files, folder list.
 - `git.ts`: the only place git is spawned (`Git.run` / `Git.exclusive` queue; `log`, `show`, `cat-file` and `ls-tree` have a second lane so history doesn't wait behind a fetch). A timeout kills git and its transport. Classifies errors.
 - `sync.ts`: `SyncEngine` (commit, fetch, merge, conflict copies, merges `.notes-order` and podcast files, push and retry) and `SyncScheduler` (idle, interval, focus, shutdown).
-- `watcher.ts` (fs.watch and rescans), `search.ts` (FTS5), `settings.ts` (validate, clone or adopt, remote), `config.ts` (config, flags, dirs, password hash).
+- `watcher.ts` (file watching and rescans: on Linux `TreeWatcher`, one watch per folder, because Node's own recursive watch there lists a folder again on every change; elsewhere the system's recursive watch), `search.ts` (FTS5; snippets for a typed prefix are asked for by the words it stands for, `spelledOut`), `settings.ts` (validate, clone or adopt, remote), `config.ts` (config, flags, dirs, password hash).
 - `log.ts` (event log), `diagnostics.ts` (route timings), `appwindow.ts` (opening the native window), `sea.ts` (single-executable mode).
 - `confluence.ts`: `ConfluenceClient` (Cloud v2 / Data Center v1 REST, Basic or Bearer) and `ConfluenceSync` (link, pull/push/conflict per note, 3 s after a save; state in `confluence.json`). `dictation.ts`: runs whisper.cpp on posted WAV, one at a time.
 - IDE mode: `folders.ts` (outside folders), `projectgit.ts` (git for those: commit, pull, push; never destructive), `editorconfig.ts`.
+- IDE mode, Comprehensive level: `lsp.ts` (`LanguageServers`: finds clangd / Pyright / pylsp on this computer, starts one per session when a page connects, and relays the Language Server Protocol between a WebSocket and the server's stdio; which files the page may read through it; made only when a page first asks).
 - Add-ons: `terminal.ts` and `ws.ts` (PTY helper and WebSocket), `music.ts`, `musictags.ts` (library and tag readers) and `musicwrite.ts` (writes edited tags into the owner's files; loaded on first edit), `musicgenres.ts` (artists' genres, kept in the notes repo; read only when a page asks), `podcasts.ts` ⚠ and `feeds.ts` (podcast library, Apple directory, RSS/Atom/OPML parser), `audiobooks.ts` and `audiobooktags.ts` (audiobook library: files grouped into books, positions, cache; chapters and narrator from M4B and MP3; nothing read until a page asks), `hotkeys.ts` (system-wide keys via `notes-hotkeys.exe`), `sysvolume.ts` (watches the computer's volume while a window plays, for pause at 0: `notes-volume.exe`, `wpctl`/`pactl`/`amixer` (read when `pactl subscribe` says the output changed, else once a second), `osascript`), `jama.ts` (Jama hover previews), `secrets.ts`.
 
 **shared/** (used by both sides; pure, unit-tested)
@@ -72,6 +74,7 @@ The biggest files are marked ⚠. Search them with Grep and read line ranges rat
 - `appearance/prefs.ts` (every per-device pref, with validation) and `themes.ts` (colours, contrast-checked). `keys/keys.ts` is the rebindable key table.
 - Obsidian extras (Appearance switch; both load on demand): `editor/obsidian.ts` (hover preview, heading completion, #tags, callouts, folding) and `obsidianapp.ts` (word count, link-rename offer, templates, random note). Pure helpers in `shared/markdown.ts` (tags, headings, templates) and `shared/links.ts` (`renameLinks`, `findMentions`).
 - `pauseatzero.ts`: pause at volume 0 for the players (music, podcasts, audiobooks) (their own volume, and the computer's from `system-volume` events; wired in `main.ts`).
+- IDE mode's Comprehensive level, all on demand: `idepro.ts` (the chunk's entry: `createIdePro(deps)` gives `IdePro`, with `stop()` undoing everything; going to places, edits across files, the Problems panel, the status bar) and `pro/`: `lsp/client.ts` (JSON-RPC over the WebSocket), `lsp/manager.ts` (one server per language per folder, documents kept in step, restarts, problems by file), `lsp/editor.ts` (the CodeMirror extension and the commands), `lsp/convert.ts` (pure: positions, edits, addresses, snippets, Markdown; unit-tested), `lsp/protocol.ts` (types), `problems.ts`, `peek.ts` (a read-only file). It plugs into start-up code in three places only: `proSlot` / `setProExtension` in `editor/cm.ts`, `editor/prohooks.ts` (the key table's commands call `proHooks.run`, null until loaded), and `applyIdePro()` in `main.ts`. `static/idepro.css` loads with it.
 - `native.ts` (requests to the desktop window: folder pickers, the window icon, and the clipboard's image for pastes in the Linux window, whose WebKitGTK hides it from the page), `perfmon.ts`, `errorlog.ts`, `ide.ts` (the IDE chunk's entry).
 
 **Elsewhere**
@@ -98,6 +101,7 @@ The biggest files are marked ⚠. Search them with Grep and read line ranges rat
   - a wrapper in `web/api.ts`
   - a row in `docs/API.md` (other clients depend on it)
   - a test in `tests/server/http.test.ts`.
+- **Something new in IDE mode's Comprehensive level:** it goes in `web/pro/` (or `web/idepro.ts`), never in a module start-up loads; a command gets a `runPro("name")` entry in `editor/commands.ts` and a `case` in `idepro.ts`'s `run`. After a change, check start-up didn't grow: `tests/ui/idepro.mjs`'s first step fails if Basic fetches any of it.
 - **A new command or key:** an `app("id", "Label", ["Ctrl-…"], fn)` entry in `web/main.ts`'s command table (it then shows in the palette and Settings → Keyboard).
 
 ## Tests: which, and reading them cheaply
@@ -107,13 +111,15 @@ The biggest files are marked ⚠. Search them with Grep and read line ranges rat
 | `npm run typecheck` | everything (tsc) | ~20 s |
 | `npm test` | `tests/{shared,server,sync,web}` with node:test; real git in temp repos | ~1–2 min |
 | `node --test tests/server/podcasts.test.ts` | one file (add `--test-name-pattern=…` for one test) | seconds |
-| `npm run test:ui` | build, then headless Chrome: smoke, features, offline, appearance, ide, extras, perf | ~15 min |
+| `npm run test:ui` | build, then headless Chrome: smoke, features, offline, appearance, ide, idepro, extras, perf | ~16 min |
 | `node tests/ui/extras.mjs` (after `node scripts/build.mjs`) | one UI suite | 2–5 min |
+| `FIREFOX=/snap/firefox/current/usr/lib/firefox/firefox node tests/ui/idepro.mjs` | a suite in headless Firefox, on a PC without Chrome (every suite but `perf.mjs` starts its browser with `launchOptions()` from `tests/ui/chrome.mjs`; `ide.mjs` and `idepro.mjs` pass, `smoke.mjs` stops at its dark-mode step, which needs Chrome) | 1–2 min |
 | `npm run test:perf` | budgets (2,000 notes, an 8,000-line note, 10k songs) | ~5 min |
 
 - **Keep output small.** For example, `npm test 2>&1 | grep -E "^ℹ (tests|pass|fail)|^not ok|✖"`. UI suites print one line per step: grep for `FAILED|All .* passed`. Run long suites in the background and write the log to a file.
 - **Fakes, nothing online:**
   - `tests/fakejama.mjs`, `tests/fakeconfluence.mjs` (Cloud and Data Center page API), `tests/fakewhisper.mjs` (stands in for whisper-cli)
+  - `tests/fakelsp.mjs`: a language server (what it answers is in its header). `NOTES_LSP_COMMANDS` points the app at it.
   - `tests/fakepodcasts.mjs`: feeds, audio, the directory. `NOTES_PODCAST_DIRECTORY` points the app at it.
   - `tests/musicfiles.ts`, `tests/audiobookfiles.ts` (M4B with either kind of chapters, MP3 with CHAP frames)
   - `tests/helpers.ts`: `makeWorld()` gives a bare remote plus clones A and B.

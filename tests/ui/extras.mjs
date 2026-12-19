@@ -11,7 +11,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import puppeteer from "puppeteer-core";
-import { CHROME } from "./chrome.mjs";
+import { launchOptions } from "./chrome.mjs";
 import { CLIENT_ID, CLIENT_SECRET, startFakeJama } from "../fakejama.mjs";
 import { startFakePodcasts } from "../fakepodcasts.mjs";
 
@@ -110,7 +110,7 @@ server.stdout.on("data", (d) => (log += d));
 server.stderr.on("data", (d) => (log += d));
 for (let i = 0; i < 100 && !log.includes("open:"); i++) await sleep(100);
 
-const browser = await puppeteer.launch({ executablePath: CHROME, headless: true, args: ["--no-sandbox", "--disable-gpu", "--no-proxy-server"] });
+const browser = await puppeteer.launch(launchOptions());
 const page = await browser.newPage();
 await page.setViewport({ width: 1280, height: 800 });
 const errors = [];

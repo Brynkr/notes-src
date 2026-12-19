@@ -37,6 +37,8 @@ interface PickOptions<T extends Entry> {
   /** The cursor moved to another entry (symbols: preview it). */
   onMove?: (e: T) => void;
   onCancel: () => void;
+  /** The list comes from a search of what is typed (every symbol in a project), not from filtering `entries`. */
+  search?: (query: string) => Promise<T[]>;
 }
 
 /** Most rows drawn at once: a big file can have thousands of symbols; typing narrows them. */
@@ -50,6 +52,8 @@ class PickList {
   private opts: PickOptions<Entry> | null = null;
   private shown: { e: Entry; positions?: number[] }[] = [];
   private cursor = 0;
+  private searchTimer: ReturnType<typeof setTimeout> | null = null;
+  private searchSeq = 0;
 
   constructor() {
     this.input = h("input", {
@@ -84,6 +88,7 @@ class PickList {
     this.input.setAttribute("aria-label", opts.placeholder);
     this.input.value = "";
     this.el.hidden = false;
+    if (opts.search) this.list.replaceChildren(); // the last list's rows, until the first answer
     this.update();
     this.input.focus();
   }
@@ -100,6 +105,20 @@ class PickList {
     const o = this.opts;
     if (!o) return;
     const q = this.input.value.trim();
+    if (o.search) {
+      // Asked a moment after typing stops; an answer to an older question is dropped.
+      const seq = ++this.searchSeq;
+      if (this.searchTimer) clearTimeout(this.searchTimer);
+      this.searchTimer = setTimeout(() => {
+        void o.search!(q).then((found) => {
+          if (seq !== this.searchSeq || this.opts !== o) return;
+          this.shown = found.slice(0, MAX_ROWS).map((e) => ({ e }));
+          this.cursor = 0;
+          this.render(false);
+        }, () => undefined);
+      }, q ? 150 : 0);
+      return;
+    }
     if (!q) this.shown = o.entries.slice(0, MAX_ROWS).map((e) => ({ e }));
     else {
       const ranked = fuzzyRank(q, o.entries, (e) => e.label, o.recency ?? (() => 0), MAX_ROWS);
@@ -307,6 +326,24 @@ export function showSymbols(view: EditorView): void {
 }
 
 // --- pick one thing (Obsidian extras: templates) -------------------------------------
+
+/** A pick list filled by searching for what is typed (`search` gets the text; "" at first). Resolves to the one picked, or null. */
+export function pickSearched<T>(placeholder: string, search: (query: string) => Promise<{ label: string; detail?: string; mark?: string; value: T }[]>, empty: string, restoreFocus: () => void): Promise<T | null> {
+  return new Promise((resolve) => {
+    pickList().show<Entry & { value: T }>({
+      kind: "symbols",
+      placeholder,
+      entries: [],
+      empty,
+      search,
+      onCancel: () => {
+        restoreFocus();
+        resolve(null);
+      },
+      onPick: (e) => resolve(e.value),
+    });
+  });
+}
 
 /** A plain pick list: `label` (and dim `detail`) per item; resolves to the one picked, or null. */
 export function pickOne<T>(placeholder: string, items: { label: string; detail?: string; value: T }[], empty: string, restoreFocus: () => void): Promise<T | null> {

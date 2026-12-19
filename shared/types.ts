@@ -151,6 +151,8 @@ export interface AppInfo {
   local: boolean;
   /** The terminal panel is available (desktop only: never when other machines can reach the server). */
   terminal: boolean;
+  /** Language servers can be run (desktop only, like the terminal): IDE mode's Comprehensive level. */
+  lsp?: boolean;
   /** The music player can be used (desktop only, like the terminal). */
   music: boolean;
   /** The music keys can work system-wide, in other programs too (Windows, with notes-hotkeys.exe built). */
@@ -324,6 +326,53 @@ export interface TerminalSessionDto {
 export interface TerminalListDto {
   shells: { id: string; label: string }[];
   sessions: TerminalSessionDto[];
+}
+
+/** A language IDE mode's Comprehensive level has a language server for (C and C++ share clangd). */
+export type LspKind = "cpp" | "python";
+
+/** One language in GET /api/lsp: the server found for it on this computer, if any. */
+export interface LspServerDto {
+  kind: LspKind;
+  /** "C / C++", "Python". */
+  label: string;
+  /** The language server found ("clangd", "pyright"), or null when none is installed. */
+  name: string | null;
+  /** Where it was found. */
+  path: string | null;
+  /** How to install one (shown when none was found). */
+  install: string;
+}
+
+/** A folder language servers can work in: the notes folder (prefix "") or an outside folder ("@<id>/"), as a file: address. */
+export interface LspRootDto {
+  prefix: string;
+  uri: string;
+}
+
+/** GET /api/lsp. */
+export interface LspInfoDto {
+  servers: LspServerDto[];
+  roots: LspRootDto[];
+}
+
+/** A language server session (POST /api/lsp); it starts when the page connects to /api/lsp/socket with the ticket. */
+export interface LspSessionDto {
+  id: string;
+  /** One-time ticket for the WebSocket. */
+  ticket: string;
+  kind: LspKind;
+  name: string;
+  /** The folder it works in: the app's path prefix ("" or "@<id>/") and its file: address. */
+  prefix: string;
+  rootUri: string;
+  /** The project's own Python (a virtual environment in the folder), when it has one. */
+  python: string | null;
+  /**
+   * C and C++: whether the folder says how it is built (compile_commands.json, compile_flags.txt
+   * or .clangd). Without one clangd guesses the flags, and reports errors that aren't there.
+   */
+  buildKnown: boolean | null;
 }
 
 /** A track in the music library (GET /api/music). Missing tags are filled from the file and folder names. */
