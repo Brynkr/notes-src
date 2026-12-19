@@ -20,7 +20,8 @@ import { proHooks } from "./editor/prohooks.ts";
 import { imagesAround } from "./editor/images.ts";
 import type { ObsidianEditorOpts } from "./editor/obsidian.ts";
 import type { ObsidianApp } from "./obsidianapp.ts";
-import { extractTitle, fillTemplate, findHeading, localDate } from "../shared/markdown.ts";
+import { extractTitle, fillTemplate, findHeading, findTag, localDate } from "../shared/markdown.ts";
+import { findWords, queryWords, splitQuery } from "../shared/searchquery.ts";
 import { editorCommands } from "./editor/commands.ts";
 import { allCommands, formatSequence, installKeys, keysFor, keysSuspended, onKeysChanged, onSuspend, registerCommands, type KeyCommand } from "./keys/keys.ts";
 import { startPerfMonitor } from "./perfmon.ts";
@@ -477,7 +478,10 @@ const sidebar = new Sidebar({
   setTagsHidden: (hidden) => appearance.set({ obsTagChipsHidden: hidden }),
   showTrash: () => void showTrash(),
   today: openDailyNote,
-  open: openNote,
+  open: (path, toSide, found) => {
+    openNote(path, toSide);
+    if (found) void showFound(path, found);
+  },
   create: (title) => {
     const t = pendingTemplate;
     pendingTemplate = null;
@@ -583,6 +587,22 @@ function followLink(target: string, toSide: boolean, heading: string | null = nu
 /** A note's text: its open buffer's, else the server's. */
 async function noteText(path: string): Promise<string> {
   return buffers.get(path)?.doc.toString() ?? (await api.read(path)).text;
+}
+
+/**
+ * A note picked from the sidebar's search results opens at what was searched for, selected:
+ * the first of the words, else the tag ("tag:x", as a tag button or Ctrl+click on a #tag asks).
+ */
+async function showFound(path: string, query: string): Promise<void> {
+  const buffer = await buffers.open(path).catch(() => null);
+  if (!buffer) return;
+  const text = buffer.doc.toString();
+  const { tags, words } = splitQuery(query);
+  let hit = findWords(text, queryWords(words));
+  for (let i = 0; !hit && i < tags.length; i++) hit = findTag(text, tags[i]);
+  if (!hit) return; // matched by something not written in it as such (an accent the index folds): the note as it was left
+  const line = buffer.doc.lineAt(hit.from);
+  await grid.selectInActive(path, line.number, hit.from - line.from, hit.to - hit.from);
 }
 
 /** [[Note#Heading]]: once the note is open, put the cursor on that heading. */

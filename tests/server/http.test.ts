@@ -1393,6 +1393,15 @@ describe("Obsidian extras' routes", () => {
       assert.deepEqual(await find("tag:garden/beds"), ["Home/a.md"]);
       assert.deepEqual(await find("#work beans"), ["Home/b.md"]);
       assert.deepEqual(await find("tag:garden beans"), []);
+      // Tags alone are answered from what the store knows, without waiting for saves to be indexed; words need the index.
+      let flushed = 0;
+      (s.runtime as { flushIndex?: () => void }).flushIndex = () => void flushed++;
+      await put("Home/e.md", "# Just written\n\n#fresh\n");
+      assert.deepEqual(await find("tag:fresh"), ["Home/e.md"]);
+      assert.equal(flushed, 0);
+      assert.deepEqual(await find("tag:fresh written"), ["Home/e.md"]);
+      assert.deepEqual(await find("written"), ["Home/e.md"]);
+      assert.equal(flushed, 2);
 
       // Unlinked mentions: b (which also links with a heading) and c; not the code span, not a itself.
       const um = (await (await fetch(`${s.base}/api/unlinked?path=Home/a.md`)).json()) as { path: string; context: string }[];

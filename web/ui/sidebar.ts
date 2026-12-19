@@ -15,7 +15,8 @@ const MORE_ROWS = 60;
 export interface SidebarDeps {
   showTrash: () => void;
   today: () => void;
-  open: (path: string, toSide: boolean) => void;
+  /** `found`: the search the note was picked from (the results list), so it opens at the match. */
+  open: (path: string, toSide: boolean, found?: string) => void;
   create: (title: string) => Promise<void>;
   /** IDE mode: a new (empty) file at a path inside the current mode's folder. */
   createFile: (fullPath: string) => Promise<void>;
@@ -51,6 +52,10 @@ export class Sidebar {
   private tagChips = false;
   private tagsHidden = false;
   private allTags = false;
+  /** The notes' tags, most used first: counted once per list of notes, not on every key typed in the search box. */
+  private tagCounts: { name: string; n: number }[] | null = null;
+  /** What the chips show now; a redraw that would show the same is skipped. */
+  private tagsDrawn = "";
   private ide = false;
   /** What the "new" box makes, and where (a full folder path ending in "/"). */
   private newKind: "note" | "file" | "folder" | "outside" = "note";
@@ -58,6 +63,10 @@ export class Sidebar {
   private blurTimer: ReturnType<typeof setTimeout> | null = null;
   private notes: NoteMeta[] = [];
   private hits: SearchHit[] | null = null;
+  /** The search `hits` answers. */
+  private hitsQuery = "";
+  /** Conflict copies among the notes, for the results' badges (made when results are first drawn for these notes). */
+  private conflictPaths: Set<string> | null = null;
   private order: NoteOrder = EMPTY_ORDER;
   private activePath: string | null = null;
   private cursor = -1;
@@ -199,6 +208,10 @@ export class Sidebar {
   /** `sameTags`: only notes' text and times changed (an autosave), so the tag chips and the count stand. */
   setNotes(notes: NoteMeta[], sameTags = false): void {
     this.notes = notes;
+    if (!sameTags) {
+      this.tagCounts = null;
+      this.conflictPaths = null;
+    }
     if (this.tagChips && !sameTags) this.renderTags();
     if (!sameTags) this.countEl.textContent = String(notes.length);
     if (this.hits === null) this.render();
@@ -314,23 +327,23 @@ export class Sidebar {
   private static readonly FEW_TAGS = 12;
 
   private renderTags(): void {
-    this.tagsEl.hidden = !this.tagChips || this.ide;
-    if (this.tagsEl.hidden) return this.tagsEl.replaceChildren();
-    const counts = new Map<string, { name: string; n: number }>();
-    for (const note of this.notes) {
-      for (const t of note.tags) {
-        const k = t.toLowerCase();
-        const c = counts.get(k);
-        if (c) c.n++;
-        else counts.set(k, { name: t, n: 1 });
-      }
-    }
-    const tags = [...counts.values()].sort((a, b) => b.n - a.n || a.name.localeCompare(b.name));
+    const on = this.tagChips && !this.ide;
+    const tags = on ? (this.tagCounts ??= this.countTags()) : [];
     this.tagsEl.hidden = tags.length === 0;
+    if (!tags.length) {
+      if (this.tagsDrawn) this.tagsEl.replaceChildren();
+      this.tagsDrawn = "";
+      return;
+    }
     const current = /^tag:(\S+)$/i.exec(this.searchInput.value.trim())?.[1]?.toLowerCase() ?? null;
     const hidden = this.tagsHidden;
     // Hidden: only the eye (and the tag being searched for, so the search can still be cleared from here).
     const shown = hidden ? tags.filter((t) => t.name.toLowerCase() === current) : this.allTags ? tags : tags.slice(0, Sidebar.FEW_TAGS);
+    // Typing in the search box asks on every key: the buttons are only made again when they'd differ.
+    let drawn = `${hidden}\n${this.allTags}\n${current ?? ""}\n${tags.length}`;
+    for (const t of shown) drawn += `\n${t.name}\n${t.n}`;
+    if (drawn === this.tagsDrawn) return;
+    this.tagsDrawn = drawn;
     this.tagsEl.classList.toggle("tag-chips-hidden", hidden);
     this.tagsEl.replaceChildren(
       h(
@@ -341,7 +354,7 @@ export class Sidebar {
           "aria-expanded": String(!hidden),
           title: hidden ? `Show the tag buttons (${tags.length})` : "Hide the tag buttons",
           "aria-label": hidden ? `Show the tag buttons (${tags.length})` : "Hide the tag buttons",
-          onclick: () => this.deps.setTagsHidden(!hidden),
+          onclick: () => this.deps.setTagsHidden(!this.tagsHidden),
         },
         h("span", { html: hidden ? icons.eyeOff : icons.eye }),
         hidden ? h("span", { class: "tag-eye-count" }, `Tags ${tags.length}`) : "",
@@ -379,6 +392,19 @@ export class Sidebar {
     );
   }
 
+  private countTags(): { name: string; n: number }[] {
+    const counts = new Map<string, { name: string; n: number }>();
+    for (const note of this.notes) {
+      for (const t of note.tags) {
+        const k = t.toLowerCase();
+        const c = counts.get(k);
+        if (c) c.n++;
+        else counts.set(k, { name: t, n: 1 });
+      }
+    }
+    return [...counts.values()].sort((a, b) => b.n - a.n || a.name.localeCompare(b.name));
+  }
+
   private onSearchInput(): void {
     if (this.tagChips) this.renderTags();
     if (this.searchTimer) clearTimeout(this.searchTimer);
@@ -398,6 +424,7 @@ export class Sidebar {
       const hits = await api.search(q, this.deps.mode());
       if (seq !== this.searchSeq) return; // a newer query is in flight
       this.hits = hits;
+      this.hitsQuery = q;
       this.cursor = hits.length ? 0 : -1;
       this.render();
     } catch {
@@ -406,28 +433,37 @@ export class Sidebar {
   }
 
   private onSearchKey(e: KeyboardEvent): void {
-    let items = [...this.list.querySelectorAll<HTMLElement>("[data-path]")];
+    // The rows are only asked for by the keys that use them, not by every letter typed.
+    const rows = () => [...this.list.querySelectorAll<HTMLElement>("[data-path]")];
     if (e.key === "ArrowDown" || e.key === "ArrowUp") {
       e.preventDefault();
+      let items = rows();
       if (!items.length) return;
       // The plain list has rows only near the view: make the ones the cursor is about to reach
       // (Down from the last one made; Up from the top goes round to the very last note).
       if (this.hits === null && this.made < this.listed.length && (e.key === "ArrowDown" ? this.cursor >= items.length - 1 : this.cursor <= 0)) {
         this.makeUpTo(e.key === "ArrowDown" ? this.made + MORE_ROWS : this.listed.length);
-        items = [...this.list.querySelectorAll<HTMLElement>("[data-path]")];
+        items = rows();
       }
       this.cursor = (this.cursor + (e.key === "ArrowDown" ? 1 : -1) + items.length) % items.length;
-      items.forEach((el, i) => el.classList.toggle("cursor", i === this.cursor));
+      // Only the row that had the cursor and the one that gets it change (the list may have thousands).
+      for (const el of [...this.list.getElementsByClassName("cursor")]) el.classList.remove("cursor");
+      items[this.cursor].classList.add("cursor");
       items[this.cursor].scrollIntoView({ block: "nearest" });
     } else if (e.key === "Enter") {
       e.preventDefault();
-      const el = items[Math.max(0, this.cursor)];
-      if (el?.dataset.path) this.deps.open(el.dataset.path, e.metaKey || e.ctrlKey);
+      const el = rows()[Math.max(0, this.cursor)];
+      if (el?.dataset.path) this.pick(el.dataset.path, e.metaKey || e.ctrlKey);
     } else if (e.key === "Escape") {
       this.searchInput.value = "";
       void this.runSearch();
       if (this.tagChips) this.renderTags();
     }
+  }
+
+  /** Open a row's note. From search results the search goes with it, so the note opens at the match. */
+  private pick(path: string, toSide: boolean): void {
+    this.deps.open(path, toSide, this.hits !== null ? this.hitsQuery : undefined);
   }
 
   private item(path: string, title: string, sub: Node | string, conflict: boolean, reorder = false): HTMLElement {
@@ -451,9 +487,9 @@ export class Sidebar {
         "aria-selected": String(path === this.activePath),
         "data-path": path,
         title: path,
-        onclick: (e: MouseEvent) => this.deps.open(path, e.metaKey || e.ctrlKey),
+        onclick: (e: MouseEvent) => this.pick(path, e.metaKey || e.ctrlKey),
         onauxclick: (e: MouseEvent) => {
-          if (e.button === 1) this.deps.open(path, true);
+          if (e.button === 1) this.pick(path, true);
         },
       },
       h("span", { class: "note-title" }, title, conflict ? h("span", { class: "badge" }, "conflict") : null, pin),
@@ -540,9 +576,9 @@ export class Sidebar {
         this.list.append(h("p", { class: "list-empty" }, "No matches."));
         return;
       }
-      const byPath = new Map(this.notes.map((n) => [n.path, n]));
+      const conflicts = (this.conflictPaths ??= new Set(this.notes.filter((n) => n.conflict).map((n) => n.path)));
       this.hits.forEach((hit, i) => {
-        const el = this.item(hit.path, hit.title, renderSnippet(hit.snippet), byPath.get(hit.path)?.conflict ?? false);
+        const el = this.item(hit.path, hit.title, renderSnippet(hit.snippet), conflicts.has(hit.path));
         if (i === this.cursor) el.classList.add("cursor");
         this.list.append(el);
       });

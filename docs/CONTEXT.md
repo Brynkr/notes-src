@@ -62,6 +62,7 @@ The biggest files are marked ⚠. Search them with Grep and read line ranges rat
 - `types.ts`: every API and event type. Change this first when an API changes.
 - `files.ts` (which files count as notes, text or hidden), `modes.ts` (Home/Work), `markdown.ts` (titles, front matter), `links.ts` (`[[wiki links]]`), `fuzzy.ts`, `tables.ts` (splitting and lining up Markdown tables).
 - `confluence.ts` (Confluence storage XHTML ↔ Markdown; unknown blocks pass through as ```` ```confluence ```` fences), `projectlog.ts` (project log front matter, meeting notes, the generated log section), `calc.ts` (the calculator's BigInt expression parser).
+- `searchquery.ts` (how a search box query is read: its `tag:` words, its plain words, and where the words are in a text; the server runs the search with it, the page uses it to open a note picked from the results at the match).
 - `order.ts` (sidebar order file and its merge), `podcastsync.ts` (podcast file and its merge), `musicgenres.ts` (the genres file and its merge), `musicdupes.ts` (finding duplicate songs), `conflicts.ts`, `diff.ts`, `grep.ts`, `gitproblems.ts`, `podcasts.ts` (genres, countries), `version.ts`.
 
 **web/**
@@ -86,6 +87,7 @@ The biggest files are marked ⚠. Search them with Grep and read line ranges rat
 
 - **Typing → disk → GitHub:** the page's buffer autosaves through `PUT /api/note` with `baseHash`. `NoteStore.write` takes the worktree lock and checks the hash (409 if the file changed underneath). Then `runtime.saved()` queues indexing and `scheduler.noteSaved()`. The scheduler commits, fetches, merges and pushes after an idle gap. Fetch and push never hold the worktree lock.
 - **Changes from elsewhere:** a merge emits `merged(paths)`. The runtime pokes the watcher, which emits `note-changed` and `notes-changed`. A changed `.notes-order` emits `order-changed`; changed `.podcasts/` files make Podcasts re-read the repo.
+- **Picking a search result:** the sidebar passes the search along with the path; `showFound` (`web/main.ts`) finds the first of the words (`findWords`), else the tag (`findTag` in `shared/markdown.ts`), and `PaneGrid.selectInActive` selects it. `Pane.selectAt` is the one way to open at a place (find in files, go to definition and heading links use it too).
 - **Conflicts:** a conflict copy `name (conflict YYYY-MM-DD host).md` is kept beside the note, never with markers. Order and podcast files are merged instead.
 - **Add-on pattern** (music, podcasts and audiobooks; copy it for a new one):
   - A pref switch in `prefs.ts`, plus its row in `ui/appearance.ts`.

@@ -67,20 +67,88 @@ export function extractTitle(text: string, filename: string): string {
 
 // --- Obsidian extras (tags, headings, templates, word count) ---------------------
 
-/** Fenced code blocks and `inline code`, as [from, to) offsets in rising order: no tags, links or mentions in there. */
+/** True where a line starts: the start of the text, or after a line end (as "^" has it with the "m" flag). */
+function lineStartsAt(text: string, at: number): boolean {
+  if (at === 0) return true;
+  const c = text.charCodeAt(at - 1);
+  return c === 10 || c === 13 || c === 0x2028 || c === 0x2029;
+}
+
+/** The start of the line a fence marker at `at` opens or closes (at most three spaces or tabs before it), else -1. */
+function fenceLine(text: string, at: number): number {
+  let from = at;
+  for (let n = 0; n < 3 && from > 0; n++) {
+    const c = text.charCodeAt(from - 1);
+    if (c !== 32 && c !== 9) break;
+    from--;
+  }
+  return lineStartsAt(text, from) ? from : -1;
+}
+
+/**
+ * Fenced code blocks: from the line that opens one (``` or ~~~, and a line after it) to the end of
+ * the next line starting with the same marker, or to the end of the text.
+ */
+function fenceSpans(text: string): [number, number][] {
+  const out: [number, number][] = [];
+  // The next of each marker at or after `pos` (-1: no more), looked for again only once passed.
+  let ticks = -2;
+  let tildes = -2;
+  for (let pos = 0; ; ) {
+    if (ticks !== -1 && ticks < pos) ticks = text.indexOf("```", pos);
+    if (tildes !== -1 && tildes < pos) tildes = text.indexOf("~~~", pos);
+    const at = ticks < 0 ? tildes : tildes < 0 ? ticks : Math.min(ticks, tildes);
+    if (at < 0) return out;
+    const start = fenceLine(text, at);
+    const firstEnd = start < 0 ? -1 : text.indexOf("\n", at + 3);
+    if (firstEnd < 0) {
+      pos = at + 1;
+      continue;
+    }
+    const marker = at === ticks ? "```" : "~~~";
+    let close = text.indexOf(marker, firstEnd + 1);
+    while (close >= 0 && fenceLine(text, close) < 0) close = text.indexOf(marker, close + 1);
+    if (close < 0) {
+      out.push([start, text.length]);
+      return out;
+    }
+    const lastEnd = text.indexOf("\n", close + 3);
+    pos = lastEnd < 0 ? text.length : lastEnd;
+    out.push([start, pos]);
+  }
+}
+
+/**
+ * Fenced code blocks and `inline code`, as [from, to) offsets in rising order: no tags, links or mentions in there.
+ * Found by going from marker to marker with indexOf: the two regular expressions this was
+ * (one for fences, one for `…`) took 1 to 2.5 ms on an 850 KB note with code in it, on each save.
+ */
 export function codeSpans(text: string): [number, number][] {
-  if (!text.includes("`") && !text.includes("~~~")) return [];
-  const fences: [number, number][] = [];
-  const fence = /^[ \t]{0,3}(```|~~~)[^\n]*\n[\s\S]*?(?:^[ \t]{0,3}\1[^\n]*$|(?![\s\S]))/gm;
-  for (let m = fence.exec(text); m; m = fence.exec(text)) fences.push([m.index, m.index + m[0].length]);
-  // Both lists rise, so one walk merges them (inline code inside a fence is the fence's).
+  const tick = text.indexOf("`");
+  if (tick < 0 && !text.includes("~~~")) return [];
+  const fences = fenceSpans(text);
+  // Fences and inline code both come in rising order, so one walk merges them (inline code inside a fence is the fence's).
   const ranges: [number, number][] = [];
   let f = 0;
-  const inline = /`[^`\n]+`/g;
-  for (let m = inline.exec(text); m; m = inline.exec(text)) {
-    while (f < fences.length && fences[f][1] <= m.index) ranges.push(fences[f++]);
-    if (f < fences.length && fences[f][0] <= m.index) continue;
-    ranges.push([m.index, m.index + m[0].length]);
+  let lineEnd = -2; // the first "\n" after `p` (-1: none), looked for again only once passed
+  for (let p = tick; p >= 0; ) {
+    while (f < fences.length && fences[f][1] <= p) ranges.push(fences[f++]);
+    if (f < fences.length && fences[f][0] <= p) {
+      p = text.indexOf("`", fences[f][1]);
+      continue;
+    }
+    // `…`: something between the two, and no line end.
+    const q = text.indexOf("`", p + 1);
+    if (q < 0) break;
+    if (q > p + 1) {
+      if (lineEnd !== -1 && lineEnd <= p) lineEnd = text.indexOf("\n", p + 1);
+      if (lineEnd === -1 || lineEnd > q) {
+        ranges.push([p, q + 1]);
+        p = text.indexOf("`", q + 1);
+        continue;
+      }
+    }
+    p = q;
   }
   while (f < fences.length) ranges.push(fences[f++]);
   return ranges.sort((x, y) => x[0] - y[0]);
@@ -92,12 +160,13 @@ export function codeSpans(text: string): [number, number][] {
  * all, where asking each match against every range was quadratic in a long note.
  */
 export function spanChecker(ranges: readonly (readonly [number, number])[]): (from: number, to?: number) => boolean {
-  const sorted = ranges.map(([a, b]): [number, number] => [a, b]).sort((x, y) => x[0] - y[0]);
-  const merged: [number, number][] = [];
-  for (const r of sorted) {
-    const last = merged[merged.length - 1];
-    if (last && r[0] <= last[1]) last[1] = Math.max(last[1], r[1]);
-    else merged.push(r);
+  // Rising and apart already, as codeSpans gives them: used as they are (sorting 8,000 of them again was 0.8 ms).
+  let merged = ranges;
+  for (let k = 1; k < ranges.length; k++) {
+    if (ranges[k][0] < ranges[k - 1][1]) {
+      merged = mergedSpans(ranges);
+      break;
+    }
   }
   let i = 0;
   return (from, to = from + 1) => {
@@ -106,26 +175,60 @@ export function spanChecker(ranges: readonly (readonly [number, number])[]): (fr
   };
 }
 
+function mergedSpans(ranges: readonly (readonly [number, number])[]): [number, number][] {
+  const sorted = ranges.map(([a, b]): [number, number] => [a, b]).sort((x, y) => x[0] - y[0]);
+  const merged: [number, number][] = [];
+  for (const r of sorted) {
+    const last = merged[merged.length - 1];
+    if (last && r[0] <= last[1]) last[1] = Math.max(last[1], r[1]);
+    else merged.push(r);
+  }
+  return merged;
+}
+
 /**
  * An inline #tag: after the start of a line, a space or "(", letters, digits,
  * "_", "-" and "/" (nested tags), with at least one non-digit (so "#1" isn't one).
+ * (For a line at a time, as the editor asks; a whole note goes through eachInlineTag.)
  */
 export const INLINE_TAG = /(?<=^|[\s(])#([\p{L}\p{N}_/-]*[\p{L}_/-][\p{L}\p{N}_/-]*)/gu;
 
-/** The #tags written in a note's text (outside code), first spelling kept, no duplicates. */
-export function inlineTags(body: string): string[] {
-  if (!body.includes("#")) return [];
+/** INLINE_TAG's name part, tried only where a "#" is (sticky). */
+const TAG_NAME = /[\p{L}\p{N}_/-]*[\p{L}_/-][\p{L}\p{N}_/-]*/uy;
+const WHITE_SPACE = /\s/;
+/** What INLINE_TAG's look-behind takes before the "#": white space or "(". */
+function tagMayFollow(code: number): boolean {
+  return code === 32 || code === 10 || code === 40 || (code >= 9 && code <= 13) || (code > 127 && WHITE_SPACE.test(String.fromCharCode(code)));
+}
+
+/**
+ * Every inline #tag of `body` outside code, in order: `fn(tag, at)` gets the tag as
+ * written (no "#", no "/" or "-" at its end) and where its "#" is; returning true stops.
+ * It goes from "#" to "#" with indexOf, where INLINE_TAG tried its look-behind at every
+ * character: that was 0.7 ms on each save of an 850 KB note, tags or none; this is 0.03 ms.
+ */
+function eachInlineTag(body: string, fn: (tag: string, at: number) => boolean | void): void {
   // Code spans are only looked for once there's a candidate (most "#"s are headings).
   let skip: ((from: number) => boolean) | null = null;
-  const out = new Map<string, string>();
-  INLINE_TAG.lastIndex = 0;
-  for (let m = INLINE_TAG.exec(body); m; m = INLINE_TAG.exec(body)) {
-    const at = m.index;
+  for (let at = body.indexOf("#"); at >= 0; at = body.indexOf("#", at + 1)) {
+    if (at > 0 && !tagMayFollow(body.charCodeAt(at - 1))) continue;
+    TAG_NAME.lastIndex = at + 1;
+    const m = TAG_NAME.exec(body);
+    if (!m) continue;
     skip ??= spanChecker(codeSpans(body));
     if (skip(at)) continue;
-    const tag = m[1].replace(/[/-]+$/, "");
-    if (tag && !out.has(tag.toLowerCase())) out.set(tag.toLowerCase(), tag);
+    const tag = m[0].replace(/[/-]+$/, "");
+    if (tag && fn(tag, at)) return;
   }
+}
+
+/** The #tags written in a note's text (outside code), first spelling kept, no duplicates. */
+export function inlineTags(body: string): string[] {
+  const out = new Map<string, string>();
+  eachInlineTag(body, (tag) => {
+    const key = tag.toLowerCase();
+    if (!out.has(key)) out.set(key, tag);
+  });
   return [...out.values()];
 }
 
@@ -139,13 +242,53 @@ export function noteTags(text: string): string[] {
   return [...out.values()];
 }
 
-/** True if a note's tags include `want`, or a nested tag under it ("project" matches "project/notes"). */
-export function hasTag(tags: string[], want: string): boolean {
+/** A test for one tag: it is `want`, or nested under it ("project" takes "project/notes"). Null for no tag at all. */
+function tagTest(want: string): ((tag: string) => boolean) | null {
   const w = want.replace(/^#/, "").toLowerCase();
-  return !!w && tags.some((t) => {
+  if (!w) return null;
+  return (t) => {
     const l = t.toLowerCase();
     return l === w || l.startsWith(`${w}/`);
+  };
+}
+
+/** True if a note's tags include `want`, or a nested tag under it ("project" matches "project/notes"). */
+export function hasTag(tags: string[], want: string): boolean {
+  const is = tagTest(want);
+  return !!is && tags.some(is);
+}
+
+const TAG_CHAR = /[\p{L}\p{N}_/-]/u;
+
+/**
+ * Where a tag (or one nested under it, as hasTag has it) is first written in a note:
+ * its entry in the front matter's `tags:`, else the first inline #tag outside code.
+ * Offsets into `text`; an inline tag's take in its "#". Null: the note hasn't the tag.
+ */
+export function findTag(text: string, want: string): { from: number; to: number } | null {
+  const is = tagTest(want);
+  if (!is) return null;
+  const fm = FRONT_MATTER_RE.exec(text);
+  const bodyAt = fm ? fm[0].length : 0;
+  const named = fm && parseTags(fm[1]).map((t) => t.replace(/^#/, "")).find(is);
+  if (fm && named) {
+    // The entry is in the lines from "tags:" on, as it was read: the first place it stands as a whole tag.
+    const yamlAt = fm[0].indexOf("\n") + 1;
+    const key = /^tags\s*:/m.exec(fm[1]);
+    for (let i = fm[1].indexOf(named, key ? key.index + key[0].length : 0); i >= 0; i = fm[1].indexOf(named, i + 1)) {
+      const before = fm[1][i - 1];
+      const after = fm[1][i + named.length];
+      if ((before && TAG_CHAR.test(before)) || (after && TAG_CHAR.test(after))) continue;
+      return { from: yamlAt + i, to: yamlAt + i + named.length };
+    }
+  }
+  let hit: { from: number; to: number } | null = null;
+  eachInlineTag(bodyAt ? text.slice(bodyAt) : text, (tag, at) => {
+    if (!is(tag)) return false;
+    hit = { from: bodyAt + at, to: bodyAt + at + 1 + tag.length };
+    return true;
   });
+  return hit;
 }
 
 export interface Heading {
