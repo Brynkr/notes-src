@@ -31,6 +31,7 @@ import { EditorSelection, type SelectionRange } from "@codemirror/state";
 import type { Command, EditorView } from "@codemirror/view";
 import type { KeyCommand } from "../keys/keys.ts";
 import { loadTableEdit, noteTables } from "./tables.ts";
+import { runPro } from "./prohooks.ts";
 
 /** Ctrl+Shift+L: each selected line gets its own cursor at its end. */
 export const splitSelectionByLine: Command = (view) => {
@@ -258,6 +259,20 @@ export const editorCommands: KeyCommand[] = [
     void import("../ui/palette.ts").then((m) => m.showSymbols(view));
     return true;
   }),
+
+  // Code intelligence: IDE mode's Comprehensive level (a language server for the file).
+  // Anywhere else these do nothing and the keys pass through.
+  ed("goToDefinition", "Go to definition", "Code (IDE Comprehensive)", ["F12"], runPro("definition")),
+  ed("goToDeclaration", "Go to declaration", "Code (IDE Comprehensive)", [], runPro("declaration")),
+  ed("goToTypeDefinition", "Go to type definition", "Code (IDE Comprehensive)", [], runPro("typeDefinition")),
+  ed("goToImplementation", "Go to implementation", "Code (IDE Comprehensive)", ["Mod-F12"], runPro("implementation")),
+  ed("findReferences", "Find all references", "Code (IDE Comprehensive)", ["Shift-F12"], runPro("references")),
+  ed("renameSymbol", "Rename symbol", "Code (IDE Comprehensive)", ["F2"], runPro("rename")),
+  ed("formatCode", "Format file or selection", "Code (IDE Comprehensive)", ["Shift-Alt-f"], runPro("format")),
+  ed("quickFix", "Quick fixes and refactorings", "Code (IDE Comprehensive)", ["Mod-."], runPro("codeActions")),
+  ed("switchHeaderSource", "Switch between header and source (C, C++)", "Code (IDE Comprehensive)", ["Alt-o"], runPro("switchHeader")),
+  ed("nextProblem", "Next problem in file", "Code (IDE Comprehensive)", ["F4", "Alt-F8"], runPro("nextProblem")),
+  ed("previousProblem", "Previous problem in file", "Code (IDE Comprehensive)", ["Shift-F4", "Shift-Alt-F8"], runPro("prevProblem")),
 
   // Folding
   ed("fold", "Fold", "Folding", ["Mod-Shift-["], foldCode, { mac: ["Meta-Alt-["] }),

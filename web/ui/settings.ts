@@ -6,6 +6,8 @@ import { h, icons, toast } from "./dom.ts";
 import type { Appearance } from "../appearance/prefs.ts";
 
 type TabSize = Appearance["tabSize"];
+type IdeLevel = Appearance["ideLevel"];
+const IDE_LEVEL_NAMES: Record<IdeLevel, string> = { basic: "Basic: fast, simple code editing", comprehensive: "Comprehensive: a full IDE, with language servers" };
 
 type Field = HTMLInputElement | HTMLSelectElement;
 
@@ -94,6 +96,12 @@ export interface DeviceOptions {
   setTabSize(n: TabSize): void;
   bulletTab(): boolean;
   setBulletTab(on: boolean): void;
+  /** IDE mode's levels (passed in, like the Tab widths). */
+  ideLevels: readonly IdeLevel[];
+  ideLevel(): IdeLevel;
+  setIdeLevel(level: IdeLevel): void;
+  /** Language servers can run here (never over the network): Comprehensive is on offer. */
+  languageServersHere(): boolean;
   openDiagnostics(): void;
 }
 
@@ -191,6 +199,35 @@ export class SettingsDialog {
     const tabSel = h("select", { class: "text-input tab-size", onchange: () => this.device.setTabSize(Number(tabSel.value) as TabSize) }, ...this.device.tabSizes.map((n) => h("option", { value: String(n) }, `${n} spaces`))) as HTMLSelectElement;
     tabSel.value = String(this.device.tabSize());
 
+    // IDE mode's level, and (for Comprehensive) which language servers this computer has.
+    const serversEl = h("p", { class: "field-hint ide-servers" });
+    const showServers = () => {
+      serversEl.textContent = "";
+      if (this.device.ideLevel() !== "comprehensive") return;
+      if (!this.device.languageServersHere()) {
+        serversEl.textContent = "Not available here: language servers only run in Notes on your own computer, not over the network. IDE mode stays Basic on this device.";
+        return;
+      }
+      serversEl.textContent = "Looking for language servers…";
+      api.lspInfo().then(
+        (info) => serversEl.replaceChildren(...info.servers.flatMap((sv) => [h("span", { class: sv.name ? "good" : "bad" }, sv.name ? `${sv.label}: ${sv.name} found. ` : `${sv.label}: none found. `), sv.name ? "" : sv.install + " "])),
+        (err: Error) => (serversEl.textContent = `Couldn't look for language servers: ${err.message}`),
+      );
+    };
+    const levelSel = h(
+      "select",
+      {
+        class: "text-input ide-level",
+        onchange: () => {
+          this.device.setIdeLevel(levelSel.value as IdeLevel);
+          showServers();
+        },
+      },
+      ...this.device.ideLevels.map((l) => h("option", { value: l }, IDE_LEVEL_NAMES[l])),
+    ) as HTMLSelectElement;
+    levelSel.value = this.device.ideLevel();
+    showServers();
+
     const pwInput = input({ type: "password", placeholder: s.hasPassword ? "New password" : "At least 8 characters", autocomplete: "new-password" });
 
     this.body.replaceChildren(
@@ -224,6 +261,10 @@ export class SettingsDialog {
           " Enhanced bullet points",
         ),
         h("p", { class: "field-hint" }, "Tab on a line that starts with “-” or “.” (also “*”, “+” or a number like “1.”) indents the whole bullet by one Tab, wherever the cursor is. Off: Tab puts spaces at the cursor there too. Both apply at once."),
+      ),
+      h("section", {}, h("h3", {}, "IDE mode (this device)"),
+        row("Level", levelSel, "Basic keeps code editing as light as it can be: the file tree, find in files, the outline, go to symbol, word completions and change marks. Comprehensive adds what a language server knows about C, C++ and Python: problems as you type and in a Problems panel (Ctrl+Alt+P), completions with documentation, parameter hints, go to definition (F12 or Ctrl+click), find references (Shift+F12), rename (F2), formatting (Shift+Alt+F), quick fixes (Ctrl+.) and header ↔ source (Alt+O). It needs clangd (C, C++) or Pyright (Python) installed on this computer. Nothing of it is loaded or run in Basic or in notes mode, and performance mode switches it off. Applies at once."),
+        serversEl,
       ),
       h("section", {}, h("h3", {}, "Performance (this device)"),
         h("label", { class: "check-row" },

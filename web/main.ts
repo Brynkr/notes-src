@@ -17,7 +17,8 @@ import { Workspace } from "./state/workspace.ts";
 import { NavHistory } from "./state/navhistory.ts";
 import { h, icons, isMac, toast } from "./ui/dom.ts";
 import { PaneGrid } from "./ui/panes.ts";
-import { editorForTarget, pathOfView, refreshGitMarks, setObsidianHost, type EditorPrefs } from "./editor/cm.ts";
+import { editorForTarget, pathOfView, refreshGitMarks, setObsidianHost, setProExtension, type EditorPrefs } from "./editor/cm.ts";
+import { proHooks } from "./editor/prohooks.ts";
 import { imagesAround } from "./editor/images.ts";
 import type { ObsidianEditorOpts } from "./editor/obsidian.ts";
 import type { ObsidianApp } from "./obsidianapp.ts";
@@ -34,7 +35,7 @@ import { setJamaPreview, setJamaUrl } from "./editor/jama.ts";
 import { Sidebar } from "./ui/sidebar.ts";
 import { ConflictBanner, originalOf, StatusBar } from "./ui/statusbar.ts";
 import { QuickSwitcher } from "./ui/switcher.ts";
-import { APP_ICONS, AppearanceStore, iconFile, obsidianOn, TAB_SIZES, type Appearance } from "./appearance/prefs.ts";
+import { APP_ICONS, AppearanceStore, iconFile, IDE_LEVELS, obsidianOn, TAB_SIZES, type Appearance } from "./appearance/prefs.ts";
 import { setWindowIcon } from "./native.ts";
 import { explainGitProblem } from "../shared/gitproblems.ts";
 import { setAudiobooksAvailable, setMusicAvailable, setPodcastsAvailable, TopBar } from "./ui/appearance.ts";
@@ -145,6 +146,7 @@ async function addOutside(absPath: string): Promise<void> {
     const f = await api.addOutside(absPath);
     toast(`Added ${f.name}. It's on this computer only: Notes doesn't sync it.`, "info");
     await explorer?.refreshOutside();
+    idePro?.foldersChanged();
   } catch (err) {
     toast(`Couldn't add that folder: ${(err as Error).message}`, "error");
   }
@@ -466,6 +468,58 @@ async function applyView(focus = true): Promise<void> {
 }
 view.onChange(() => void applyView());
 
+// IDE mode's Comprehensive level (language servers: web/idepro.ts). Loaded only when IDE
+// mode is on with that level chosen, on the computer running Notes. Notes mode and the
+// Basic level never fetch it; leaving it stops its servers and takes its parts away again.
+let idePro: import("./idepro.ts").IdePro | null = null;
+/** Its Problems panel goes here, under the editors (empty and hidden in notes mode and Basic). */
+const ideBottom = h("section", { class: "ide-bottom", hidden: true, "aria-label": "Problems" });
+let ideProLoading: Promise<void> | null = null;
+let lspAvailable = false;
+let appBuild = "";
+const ideProWanted = () => ide.value && lspAvailable && appearance.value.ideLevel === "comprehensive" && !appearance.value.performance;
+function applyIdePro(): void {
+  if (!ideProWanted()) {
+    idePro?.stop();
+    idePro = null;
+    proHooks.run = null;
+    return;
+  }
+  if (idePro || ideProLoading) return;
+  ideProLoading = Promise.all([import("./idepro.ts"), loadIde()])
+    .then(
+      ([m]) => {
+        if (!ideProWanted() || !explorer || idePro) return;
+        idePro = m.createIdePro({
+          appVersion: appBuild,
+          openAt: (path, line, col, len) => {
+            openNote(path, false);
+            void grid.selectInActive(path, line, col, len);
+          },
+          openPath: (path) => openNote(path, false),
+          viewFor: (path) => grid.viewFor(path),
+          activeView: () => grid.activeView(),
+          activePath: () => workspace.active.notePath,
+          flush: () => buffers.flushAll(),
+          files: () => [...files.map((f) => f.path), ...(explorer?.outsideFiles() ?? []).map((f) => f.path)],
+          label: (path) => {
+            if (!path.startsWith("@")) return path;
+            const cut = path.indexOf("/");
+            return `${explorer?.outsideName(path.slice(1, cut)) ?? "Outside"}/${path.slice(cut + 1)}`;
+          },
+          setEditorExtension: setProExtension,
+          bottomSlot: ideBottom,
+          statusSlot: statusbar.ideSlot,
+        });
+        proHooks.run = idePro.run;
+      },
+      () => undefined, // offline before it was ever loaded: Basic until it can be fetched
+    )
+    .finally(() => {
+      ideProLoading = null;
+    });
+}
+
 /**
  * IDE → Add folder: the OS folder chooser in Notes' own windows, or Notes'
  * own folder browser in a plain browser tab (which can't reveal real paths).
@@ -562,6 +616,7 @@ async function applyIde(): Promise<void> {
   workspace.tabsEnabled = ide.value; // IDE mode: opening a file adds a tab
   sidebar.setIde(ide.value);
   grid.applyEditorPrefs(editorPrefs()); // minimap on/off with IDE mode
+  applyIdePro();
   if (!ide.value) return;
   if (!explorer) {
     explorerSlot.replaceChildren(h("p", { class: "list-empty" }, "Loading…"));
@@ -923,6 +978,10 @@ const makeSettings = (SettingsDialog: typeof import("./ui/settings.ts").Settings
     setTabSize: (n) => appearance.set({ tabSize: n }),
     bulletTab: () => appearance.value.bulletTab,
     setBulletTab: (on) => appearance.set({ bulletTab: on }),
+    ideLevels: IDE_LEVELS,
+    ideLevel: () => appearance.value.ideLevel,
+    setIdeLevel: (level) => appearance.set({ ideLevel: level }),
+    languageServersHere: () => lspAvailable,
     openDiagnostics: () => void openDiagnostics(),
   },
 });
@@ -1415,6 +1474,7 @@ appearance.onChange((a, changed) => {
   if (changed.includes("audiobooks")) applyBooks();
   else if (bookAddon && changed.some((k) => k.startsWith("audiobook"))) bookAddon.applyPrefs(a);
   if (changed.includes("imageViewer")) applyImageViewer();
+  if (changed.includes("ideLevel") || changed.includes("performance")) applyIdePro();
   if (changed.includes("dictation")) {
     if (!a.dictation) void dictationLoading?.then((d) => d.stop());
     grid.redrawHeaders();
@@ -1432,7 +1492,7 @@ appearance.onChange((a, changed) => {
 });
 applyObsidian();
 applyImageViewer();
-const main = h("main", { class: "main" }, topbar.el, banner.el, grid.el, viewerHost, terminalHost, musicSlots.bottom, podcastSlots.bottom, bookSlots.bottom, statusbar.el);
+const main = h("main", { class: "main" }, topbar.el, banner.el, grid.el, ideBottom, viewerHost, terminalHost, musicSlots.bottom, podcastSlots.bottom, bookSlots.bottom, statusbar.el);
 sidebar.el.querySelector(".sidebar-foot")?.before(musicSlots.sidebar, podcastSlots.sidebar, bookSlots.sidebar);
 const root = h("div", { class: "app" }, sidebar.el, resizer, scrim, main, switcher.el);
 
@@ -1482,6 +1542,7 @@ workspace.onChange((s, structural) => {
     grid.render();
     sidebar.setActivePath(workspace.active.notePath);
     explorer?.setActivePath(workspace.active.notePath);
+    idePro?.activeChanged();
   }
 });
 
@@ -1606,6 +1667,11 @@ registerCommands([
   app("toggleIde", "Switch IDE mode on or off", [], () => topbar.ideBtn.click()),
   app("toggleImages", "Switch image viewer mode on or off", [], () => (viewersAvailable ? view.set(view.value === "images" ? "editor" : "images") : false)),
   app("togglePdf", "Switch PDF viewer mode on or off", [], () => (viewersAvailable ? view.set(view.value === "pdf" ? "editor" : "pdf") : false)),
+  // IDE mode's Comprehensive level; without it these do nothing and the keys pass through.
+  app("goToProjectSymbol", "Go to symbol in the project (IDE Comprehensive)", ["Mod-Shift-r"], () => proHooks.run?.("symbols", null) ?? false),
+  app("showProblems", "Show or hide the Problems panel (IDE Comprehensive)", ["Mod-Alt-p"], () => proHooks.run?.("problems", null) ?? false),
+  app("restartLanguageServers", "Restart language servers (IDE Comprehensive)", [], () => proHooks.run?.("restart", null) ?? false),
+  app("languageServerLog", "Show the language server's log (IDE Comprehensive)", [], () => proHooks.run?.("log", null) ?? false),
   app("dailyNote", "Today's note", ["Alt-d"], () => openDailyNote()),
   app("newFromTemplate", "New note from template", [], () => withObsidian("obsTemplates", "Templates", (o) => void o.newFromTemplate())),
   app("newTemplate", "New template", [], () => withObsidian("obsTemplates", "Templates", (o) => void o.newTemplate())),
@@ -1749,6 +1815,7 @@ const connectEvents = () => subscribe(
       case "notes-changed":
         if (!ev.changed || !patchNotes(ev.changed)) refreshNotesSoon();
         if (ide.value && explorer?.showingChanges) refreshChangesSoon(ev.changed?.map((m) => m.path));
+        if (ev.changed) idePro?.filesChanged(ev.changed.map((m) => m.path));
         warmSoon();
         break;
       case "order-changed":
@@ -1920,6 +1987,9 @@ async function boot(): Promise<void> {
   registerOffline();
   terminalAvailable = info.terminal === true;
   terminalBtn.hidden = !terminalAvailable;
+  lspAvailable = info.lsp === true;
+  appBuild = info.build;
+  applyIdePro();
   musicAvailable = info.music === true;
   whisperHere = info.dictation === true;
   globalKeysAvailable = musicAvailable && info.globalKeys === true;

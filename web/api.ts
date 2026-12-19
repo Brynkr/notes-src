@@ -40,6 +40,9 @@ import type {
   TerminalListDto,
   TerminalSessionDto,
   TrashItem,
+  LspInfoDto,
+  LspKind,
+  LspSessionDto,
 } from "../shared/types.ts";
 import type { Mode } from "../shared/modes.ts";
 
@@ -183,6 +186,13 @@ export const api = {
     call<ViewerListing>("GET", `/api/viewer/list?kind=${kind}${path ? `&path=${q(path)}` : ""}${dirsOnly ? "&only=dirs" : ""}`),
   /** Where a picture or PDF is fetched from. It needs the app's header (VIEWER_HEADERS), so an <img> can't load it directly: see web/viewer/files.ts. */
   viewerFileUrl: (path: string) => `/api/viewer/file?path=${q(path)}`,
+  /** Language servers for IDE mode's Comprehensive level (on this computer only; 403 over the network). */
+  lspInfo: () => call<LspInfoDto>("GET", "/api/lsp"),
+  lspStart: (kind: LspKind, path: string) => call<LspSessionDto>("POST", "/api/lsp", { kind, path }),
+  lspStop: (id: string) => call<{ ok: true }>("DELETE", `/api/lsp?id=${q(id)}`),
+  lspLog: (id: string) => call<{ lines: string[] }>("GET", `/api/lsp/log?id=${q(id)}`),
+  lspFile: (id: string, uri: string) => call<{ path: string; text: string }>("GET", `/api/lsp/file?id=${q(id)}&uri=${q(uri)}`),
+  lspLines: (id: string, items: { uri: string; line: number }[]) => call<{ lines: string[] }>("POST", "/api/lsp/lines", { id, items }),
   /** IDE mode's outside folders (on this computer only; 403 over the network). */
   outside: () => call<OutsideFolder[]>("GET", "/api/outside"),
   grep: <T>(scope: string, params: Record<string, string>) => call<T>("GET", `/api/grep?in=${q(scope)}&${new URLSearchParams(params).toString()}`),

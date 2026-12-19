@@ -8,7 +8,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import puppeteer from "puppeteer-core";
-import { CHROME } from "./chrome.mjs";
+import { launchOptions } from "./chrome.mjs";
 
 const SHOTS = process.env.SHOTS ?? path.resolve("tests/ui/screenshots");
 const PORT = 4794;
@@ -46,13 +46,21 @@ server.stdout.on("data", (d) => (log += d));
 server.stderr.on("data", (d) => (log += d));
 for (let i = 0; i < 50 && !log.includes("open:"); i++) await sleep(100);
 
-const browser = await puppeteer.launch({ executablePath: CHROME, headless: true, args: ["--no-sandbox", "--disable-gpu", "--no-proxy-server"] });
+const browser = await puppeteer.launch(launchOptions());
 const page = await browser.newPage();
 await page.setViewport({ width: 1280, height: 800 });
 const errors = [];
 page.on("pageerror", (e) => errors.push(String(e)));
 const posts = [];
-page.on("request", (r) => r.method() === "POST" && posts.push(`${new URL(r.url()).pathname} ${r.postData() ?? ""}`));
+/** A request's body, where the browser gives it (Firefox doesn't: its requests are still listed). */
+const bodyOf = (r) => {
+  try {
+    return r.postData() ?? "";
+  } catch {
+    return "";
+  }
+};
+page.on("request", (r) => r.method() === "POST" && posts.push(`${new URL(r.url()).pathname} ${bodyOf(r)}`));
 page.on("console", (m) => m.type() === "error" && !m.text().startsWith("Failed to load resource") && errors.push(m.text()));
 const step = async (name, fn) => {
   process.stdout.write(`- ${name} … `);
@@ -288,6 +296,27 @@ try {
     assert.ok(fs.existsSync(path.join(repo, "Work/hw/config.json")), "not overwritten");
     assert.equal(fs.readFileSync(path.join(repo, "Work/hw/bus.c"), "utf8"), "", "bus.c untouched");
     await page.waitForSelector('.tree-file[data-path="Work/hw/config.json"] .tree-name');
+  });
+
+  await step("a rename in the tree survives the folder changing while the name is typed", async () => {
+    // A sync, a save or another program can change the folder at any moment: the tree's redraw used to take the text box away.
+    put("Work/keep.txt", "one\n");
+    await page.waitForSelector('.tree-file[data-path="Work/keep.txt"]');
+    await page.focus('.tree-file[data-path="Work/keep.txt"]');
+    await page.keyboard.press("F2");
+    await page.waitForSelector(".tree-rename");
+    await page.keyboard.type("kept");
+    put("Work/arrived.txt", "two\n"); // the watcher sees it, the page asks for the list again
+    await sleep(2500);
+    assert.equal(await page.evaluate(() => document.querySelector(".tree-rename")?.value ?? null), "kept.txt", "the text box is still there, with what was typed");
+    await page.keyboard.press("Enter");
+    await page.waitForSelector('.tree-file[data-path="Work/kept.txt"]');
+    await page.waitForSelector('.tree-file[data-path="Work/arrived.txt"]'); // the redraw that waited
+    assert.ok(fs.existsSync(path.join(repo, "Work/kept.txt")) && !fs.existsSync(path.join(repo, "Work/keep.txt")));
+    // Tidy up, so later steps see the files they expect.
+    fs.rmSync(path.join(repo, "Work/kept.txt"));
+    fs.rmSync(path.join(repo, "Work/arrived.txt"));
+    await waitFor(async () => !(await page.$('.tree-file[data-path="Work/kept.txt"]')) && !(await page.$('.tree-file[data-path="Work/arrived.txt"]')), "the test's files gone from the tree");
   });
 
   await step("find in files: results by file, a click opens the match, replace all (after a confirm)", async () => {

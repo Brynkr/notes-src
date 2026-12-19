@@ -2,7 +2,7 @@
 // options. Every change applies immediately and is remembered on this device.
 // Its own chunk: the top bar loads it the first time the panel opens.
 
-import { PODCAST_BACK, PODCAST_FORWARD, APP_ICON_NAMES, APP_ICONS, CARTOON_ICONS, ICON_HUE_STEP, iconFile, cleanFontName, CURSORS, DEFAULTS, FONTS, LOOK_KEYS, PLAIN_LOOK, HOVERS, type HoverLevel, type Appearance, type CursorStyle, type AppearanceStore, type EditorFont } from "../appearance/prefs.ts";
+import { PODCAST_BACK, PODCAST_FORWARD, APP_ICONS, CARTOON_ICONS, ICON_HUE_STEP, iconFile, cleanFontName, CURSORS, DEFAULTS, FONTS, LOOK_KEYS, PLAIN_LOOK, HOVERS, type HoverLevel, type Appearance, type CursorStyle, type AppearanceStore, type EditorFont } from "../appearance/prefs.ts";
 import { SYNTAX_PALETTES, syntaxColors, SYSTEM_THEME, THEMES, type SyntaxPalette, type Theme } from "../appearance/themes.ts";
 import { h, icons, isMac, modKey } from "./dom.ts";
 import type { Available } from "./appearance.ts";
@@ -214,9 +214,9 @@ export class AppearancePanel {
           ...APP_ICONS.map((icon) =>
             h(
               "button",
-              { class: "ap-icon-choice", role: "radio", "aria-checked": String(a.appIcon === icon), "aria-pressed": String(a.appIcon === icon), "data-icon": icon, onclick: () => this.store.set({ appIcon: icon }) },
+              { class: "ap-icon-choice", role: "radio", "aria-checked": String(a.appIcon === icon), "aria-pressed": String(a.appIcon === icon), "data-icon": icon, title: APP_ICON_NAMES[icon][1], onclick: () => this.store.set({ appIcon: icon }) },
               h("img", { src: iconPicture(icon, a.iconHue), alt: "", width: "40", height: "40", loading: "lazy" }),
-              APP_ICON_NAMES[icon],
+              APP_ICON_NAMES[icon][0],
             ),
           ),
         ),
@@ -515,6 +515,41 @@ export class AppearancePanel {
     return h("label", { class: "ap-toggle" }, box, label);
   }
 }
+
+/** Each app icon's name under its picture, and what the pointer says over it (the English name, where the name is te reo Māori). */
+const APP_ICON_NAMES: Record<(typeof APP_ICONS)[number], [string, string]> = {
+  violet: ["Violet", "Kererū, drawn"],
+  indigo: ["Indigo", "Kererū, drawn"],
+  green: ["Green", "Kererū, drawn"],
+  photo: ["Photo", "Kererū"],
+  fantail: ["Pīwakawaka", "Fantail"],
+  tui: ["Tūī", "Tūī"],
+  kiwi: ["Kiwi", "North Island brown kiwi"],
+  kea: ["Kea", "Kea"],
+  kaka: ["Kākā", "Kākā"],
+  kakapo: ["Kākāpō", "Kākāpō"],
+  kakariki: ["Kākāriki", "Red-crowned parakeet"],
+  kokako: ["Kōkako", "North Island kōkako"],
+  tieke: ["Tīeke", "Saddleback"],
+  hihi: ["Hihi", "Stitchbird"],
+  korimako: ["Korimako", "Bellbird"],
+  tauhou: ["Tauhou", "Silvereye"],
+  toutouwai: ["Toutouwai", "North Island robin"],
+  miromiro: ["Miromiro", "Tomtit"],
+  riroriro: ["Riroriro", "Grey warbler"],
+  titipounamu: ["Titipounamu", "Rifleman"],
+  ruru: ["Ruru", "Morepork"],
+  karearea: ["Kārearea", "New Zealand falcon"],
+  kotare: ["Kōtare", "Sacred kingfisher"],
+  pukeko: ["Pūkeko", "Pūkeko"],
+  takahe: ["Takahē", "South Island takahē"],
+  weka: ["Weka", "Weka"],
+  whio: ["Whio", "Blue duck"],
+  korora: ["Kororā", "Little penguin"],
+  hoiho: ["Hoiho", "Yellow-eyed penguin"],
+  takapu: ["Tākapu", "Australasian gannet"],
+  toroa: ["Toroa", "Southern royal albatross"],
+};
 
 /** An app icon's picture for its choice button; a recoloured drawing only comes as PNG. */
 function iconPicture(icon: string, hue: number): string {

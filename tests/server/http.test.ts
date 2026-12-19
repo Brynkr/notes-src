@@ -155,6 +155,23 @@ describe("HTTP API", () => {
     const home = (await (await fetch(`${s.base}/api/notes?mode=home`)).json()) as { path: string }[];
     assert.ok(home.some((n) => n.path === hm.path) && !home.some((n) => n.path === w.path));
     assert.equal((await fetch(`${s.base}/api/notes?mode=play`)).status, 400);
+    // The list can be kept and asked about: unchanged, it isn't sent again (400 KB for 2,000 notes).
+    const first = await fetch(`${s.base}/api/notes`);
+    const etag = first.headers.get("etag") ?? "";
+    assert.match(etag, /^"[\w-]{20,}"$/);
+    assert.equal(first.headers.get("cache-control"), "private, no-cache", "kept, but checked with the server every time");
+    const again = await fetch(`${s.base}/api/notes`, { headers: { "If-None-Match": etag } });
+    assert.equal(again.status, 304);
+    assert.equal(await again.text(), "");
+    assert.equal((await fetch(`${s.base}/api/notes`, { headers: { "If-None-Match": `W/${etag}, "other"` } })).status, 304, "a weak tag from a compressing proxy, in a list");
+    const byMode = await fetch(`${s.base}/api/notes?mode=work`, { headers: { "If-None-Match": etag } });
+    assert.equal(byMode.status, 200, "another list has another tag");
+    assert.notEqual(byMode.headers.get("etag"), etag);
+    await post({ title: "One more", mode: "work" });
+    const changed = await fetch(`${s.base}/api/notes`, { headers: { "If-None-Match": etag } });
+    assert.equal(changed.status, 200, "the list changed: sent in full");
+    assert.notEqual(changed.headers.get("etag"), etag);
+    assert.equal((await fetch(`${s.base}/api/status`)).headers.get("cache-control"), "no-store", "everything else is as before");
     assert.equal((await fetch(`${s.base}/api/search?q=x&mode=play`)).status, 400);
   });
 

@@ -31,6 +31,7 @@ import { NotesRuntime } from "./runtime.ts";
 import { OutsideFolders } from "./folders.ts";
 import { ViewerFiles } from "./viewer.ts";
 import { Terminals } from "./terminal.ts";
+import { LanguageServers } from "./lsp.ts";
 import { MusicLibrary } from "./music.ts";
 import { MusicGenres } from "./musicgenres.ts";
 import { Podcasts } from "./podcasts.ts";
@@ -204,6 +205,7 @@ async function serve(cli: Cli, initialFileCfg: Partial<Config>): Promise<void> {
       platform: process.platform,
       local: !exposed(),
       terminal: !exposed(),
+      lsp: !exposed(),
       music: !exposed(),
       podcasts: !exposed(),
       audiobooks: !exposed(),
@@ -215,7 +217,7 @@ async function serve(cli: Cli, initialFileCfg: Partial<Config>): Promise<void> {
       jamaPreview: Boolean(cfg.jamaUrl && cfg.jamaClientId && cfg.jamaSecretUrl === cfg.jamaUrl && jamaSecret !== null),
       confluence: Boolean(cfg.confluenceUrl && cfg.confluenceTokenUrl === cfg.confluenceUrl && confluenceToken !== null),
       dictation: !exposed(),
-      whisperReady: !exposed() && dictation.problem() === null,
+      whisperReady: !exposed() && whisperReady(),
     };
   }
 
@@ -392,6 +394,10 @@ async function serve(cli: Cli, initialFileCfg: Partial<Config>): Promise<void> {
   const ptyHelper = process.platform === "win32" ? path.join(SEA ? dataDir() : APP_DIR, "window", "notes-pty.exe") : null;
   const terminals = new Terminals({ ptyHelper: ptyHelper && fs.existsSync(ptyHelper) ? ptyHelper : null });
 
+  // Language servers (IDE mode's Comprehensive level; desktop only). Made the first time a page
+  // asks, so nothing of it runs in notes mode or IDE mode's Basic level.
+  let languageServers: LanguageServers | null = null;
+
   // Jama hover previews. The client secret lives only in the OS credential store
   // (NOTES_APP_SECRETS=memory keeps it in memory instead: tests). Read once, then cached.
   const secrets = process.env.NOTES_APP_SECRETS === "memory" ? new MemorySecrets() : systemSecrets();
@@ -452,6 +458,14 @@ async function serve(cli: Cli, initialFileCfg: Partial<Config>): Promise<void> {
   // Dictation through a local Whisper (desktop only, like the players).
   const dictationConfig = (): DictationConfigDto => ({ whisperPath: cfg.whisperPath || findOnPath(), whisperModel: cfg.whisperModel ?? "", language: cfg.dictationLanguage || "auto" });
   const dictation = new Dictation({ config: dictationConfig });
+  // For GET /api/info, asked at every start and on reconnecting: looking for Whisper walks
+  // PATH (two dozen file checks), so the answer is kept for a while, and forgotten when the
+  // dictation settings change.
+  let whisperKnown = { at: 0, ready: false };
+  const whisperReady = (): boolean => {
+    if (Date.now() - whisperKnown.at > 30_000) whisperKnown = { at: Date.now(), ready: dictation.problem() === null };
+    return whisperKnown.ready;
+  };
   const dictationSettings = {
     get: dictationConfig,
     set(patch: Partial<DictationConfigDto>): DictationConfigDto {
@@ -462,6 +476,7 @@ async function serve(cli: Cli, initialFileCfg: Partial<Config>): Promise<void> {
         return s;
       };
       const saved: Partial<Config> = {};
+      whisperKnown = { at: 0, ready: false };
       if (patch.whisperPath !== undefined) saved.whisperPath = file(patch.whisperPath, "Program");
       if (patch.whisperModel !== undefined) saved.whisperModel = file(patch.whisperModel, "Model");
       if (patch.language !== undefined) saved.dictationLanguage = String(patch.language).trim().toLowerCase().replace(/[^a-z-]/g, "").slice(0, 10);
@@ -551,6 +566,7 @@ async function serve(cli: Cli, initialFileCfg: Partial<Config>): Promise<void> {
   const app = createApp({
     controlToken,
     terminals: () => (exposed() ? null : terminals),
+    lsp: () => (exposed() ? null : (languageServers ??= new LanguageServers())),
     music: () => (exposed() ? null : music),
     musicGenres: () => (exposed() ? null : musicGenres),
     podcasts: () => (exposed() ? null : podcasts),
@@ -630,6 +646,7 @@ async function serve(cli: Cli, initialFileCfg: Partial<Config>): Promise<void> {
     app.closeClients();
     outside.stopAll();
     terminals.stopAll();
+    languageServers?.stopAll();
     globalKeys.stop();
     systemVolume.stop();
     await podcasts.stop().catch(() => undefined);

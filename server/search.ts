@@ -55,7 +55,7 @@ export class SearchIndex {
     db.exec("PRAGMA synchronous = NORMAL");
     const v = (db.prepare("PRAGMA user_version").get() as { user_version: number }).user_version;
     if (v !== SCHEMA_VERSION) {
-      db.exec("DROP TABLE IF EXISTS files; DROP TABLE IF EXISTS fts; DROP TABLE IF EXISTS links;");
+      db.exec("DROP TABLE IF EXISTS fts_terms; DROP TABLE IF EXISTS files; DROP TABLE IF EXISTS fts; DROP TABLE IF EXISTS links;");
       db.exec(`
         CREATE TABLE files (id INTEGER PRIMARY KEY, path TEXT UNIQUE NOT NULL, hash TEXT NOT NULL);
         CREATE VIRTUAL TABLE fts USING fts5(title, body, tokenize = 'unicode61 remove_diacritics 2');
@@ -65,6 +65,8 @@ export class SearchIndex {
         PRAGMA user_version = ${SCHEMA_VERSION};
       `);
     }
+    // The index's own list of words (a view of `fts`, nothing stored): see `spelledOut`.
+    db.exec("CREATE VIRTUAL TABLE IF NOT EXISTS fts_terms USING fts5vocab(fts, 'row')");
     // Fail now (and trigger a rebuild) if the file is unreadable.
     db.prepare("SELECT count(*) FROM files").get();
     db.prepare("SELECT count(*) FROM fts").get();
@@ -151,14 +153,27 @@ export class SearchIndex {
     if (!top.length) return [];
     // SQLite's snippet() gets very slow on a long note with many matches (1.4 s for
     // an 8,000-line note), so long notes get a simpler one made here instead.
-    const rows = this.db
-      .prepare(
-        `SELECT rowid AS id, title,
-                CASE WHEN length(body) <= ${LONG_BODY} THEN snippet(fts, 1, ?, ?, '…', 12) END AS snippet,
-                CASE WHEN length(body) > ${LONG_BODY} THEN body END AS body
-         FROM fts WHERE fts MATCH ? AND rowid IN (${top.map(() => "?").join(",")})`,
-      )
-      .all(MARK_START, MARK_END, match, ...top.map((r) => r.id)) as { id: number; title: string; snippet: string | null; body: string | null }[];
+    type Row = { id: number; title: string; snippet: string | null; body: string | null };
+    const snippets = (query: string, ids: number[]): Row[] =>
+      this.db
+        .prepare(
+          `SELECT rowid AS id, title,
+                  CASE WHEN length(body) <= ${LONG_BODY} THEN snippet(fts, 1, ?, ?, '…', 12) END AS snippet,
+                  CASE WHEN length(body) > ${LONG_BODY} THEN body END AS body
+           FROM fts WHERE fts MATCH ? AND rowid IN (${ids.map(() => "?").join(",")})`,
+        )
+        .all(MARK_START, MARK_END, query, ...ids) as Row[];
+    // With the last word as a prefix, SQLite works the prefix out again for every one of
+    // these rows (19 ms for 50 snippets in an index of 40,000 words). Asked for by the words
+    // the prefix stands for, the same rows take 3 ms.
+    const spelled = this.spelledOut(query);
+    const ids = top.map((r) => r.id);
+    const rows = snippets(spelled ?? match, ids);
+    if (spelled && rows.length < ids.length) {
+      // A word the index folds differently than `fold` does: those rows the slow, sure way.
+      const have = new Set(rows.map((r) => r.id));
+      rows.push(...snippets(match, ids.filter((id) => !have.has(id))));
+    }
     const byId = new Map(rows.map((r) => [r.id, r]));
     return top.flatMap((r) => {
       const row = byId.get(r.id);
@@ -166,6 +181,30 @@ export class SearchIndex {
       const snippet = row.snippet ?? quickSnippet(row.body ?? "", queryWords(query));
       return [{ path: r.path, title: row.title, snippet: cleanSnippet(snippet) }];
     });
+  }
+
+  /**
+   * The query with its last word (a prefix, for search-as-you-type) replaced by the
+   * words in the index that start with it: `"merge" OR "merged"` for `"merg"*`. It
+   * matches the same notes. Null when it can't be done simply: too many such words
+   * (a one- or two-letter prefix), or a word the tokenizer would split.
+   */
+  private spelledOut(query: string): string | null {
+    const words = queryWords(query);
+    const last = words[words.length - 1];
+    if (!last || last.includes("_")) return null;
+    const prefix = fold(last);
+    if (prefix.length < 2) return null;
+    let terms: { term: string }[];
+    try {
+      terms = this.db.prepare("SELECT term FROM fts_terms WHERE term >= ? AND term < ? LIMIT ?").all(prefix, `${prefix}\u{10FFFF}`, MAX_SPELLED + 1) as { term: string }[];
+    } catch {
+      return null;
+    }
+    if (!terms.length || terms.length > MAX_SPELLED) return null;
+    const quote = (w: string) => `"${w.replace(/"/g, '""')}"`;
+    const alternatives = `(${terms.map((t) => quote(t.term)).join(" OR ")})`;
+    return [...words.slice(0, -1).map(quote), alternatives].join(" AND ");
   }
 
   /** Notes containing a wiki link to any of `keys` (see keysForNote), with the linking line. */
@@ -224,6 +263,14 @@ export function toFtsQuery(input: string): string {
   const words = queryWords(input);
   if (!words.length) return "";
   return words.map((w, i) => `"${w.replace(/"/g, '""')}"${i === words.length - 1 ? "*" : ""}`).join(" ");
+}
+
+/** The most words a prefix is spelled out into (`spelledOut`); more than this and the prefix is asked for as it is. */
+const MAX_SPELLED = 32;
+
+/** A word as the index keeps it (unicode61 with remove_diacritics): lower case, accents off. Near enough: `search` checks. */
+function fold(word: string): string {
+  return word.normalize("NFD").replace(/\p{M}+/gu, "").toLowerCase();
 }
 
 /** Notes longer than this (characters) get quickSnippet instead of SQLite's snippet(). */
