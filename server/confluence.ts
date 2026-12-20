@@ -228,7 +228,28 @@ function sha(s: string): string {
  */
 function noteHash(text: string, pageTitle: string): string {
   const n = splitNote(text);
-  return sha(canonical(n.title || pageTitle, n.body));
+  return canonicalHash("note", n.title || pageTitle, n.body, () => n.body);
+}
+
+/** The page's content as compared with the note's. */
+function pageHash(title: string, storage: string): string {
+  return canonicalHash("page", title, storage, () => storageToMarkdown(storage));
+}
+
+/**
+ * Hashes of canonical() kept by a quick hash of what went in: a linked note is synced every two
+ * minutes per window, on focus and after saves, and mostly nothing has changed, but canonical() of
+ * a big note is slow (a 163 KB note: 171 ms on the server's event loop, twice a sync).
+ */
+const canonicalMemo = new Map<string, string>();
+function canonicalHash(kind: "note" | "page", title: string, content: string, body: () => string): string {
+  const key = crypto.createHash("sha256").update(`${kind}\u0000${title}\u0000`).update(content).digest("hex");
+  const known = canonicalMemo.get(key);
+  if (known !== undefined) return known;
+  const hash = sha(canonical(title, body()));
+  canonicalMemo.set(key, hash);
+  if (canonicalMemo.size > 256) canonicalMemo.delete(canonicalMemo.keys().next().value!);
+  return hash;
 }
 
 /** The linked notes and their syncing. One per notes folder's lifetime is fine: the store is asked for each time. */
@@ -277,6 +298,37 @@ export class ConfluenceSync {
     }
   }
 
+  /**
+   * Where a note's link state is kept: by its notes folder and path, so after Settings switches
+   * folders a note at the same path in the other folder isn't compared with this one's last sync
+   * (that could send older text to the page). State from before is under the path alone, and is
+   * taken over by the first folder that asks for it.
+   */
+  private linkKey(p: string): string {
+    const root = this.store()?.root;
+    return root ? `${root}\u0000${p}` : p;
+  }
+
+  private getLink(p: string): LinkState | undefined {
+    const k = this.linkKey(p);
+    const v = this.state.get(k);
+    if (v || k === p) return v;
+    const old = this.state.get(p);
+    if (!old) return undefined;
+    this.state.delete(p);
+    this.state.set(k, old);
+    this.save();
+    return old;
+  }
+
+  /** Settings is switching notes folders: what was waiting or shown for the old one is let go. */
+  reset(): void {
+    for (const t of this.timers.values()) clearTimeout(t);
+    this.timers.clear();
+    this.statuses.clear();
+    this.ownWrites.clear();
+  }
+
   private notes(): NoteStore {
     const s = this.store();
     if (!s) throw new ConfluenceError("No notes folder is open.", 409);
@@ -284,7 +336,8 @@ export class ConfluenceSync {
   }
 
   status(p: string): ConfluenceStatusDto | null {
-    return this.statuses.get(p) ?? (this.state.has(p) ? { path: p, state: "idle", message: "", webUrl: this.state.get(p)!.webUrl, at: 0 } : null);
+    const link = this.statuses.get(p) ? undefined : this.getLink(p);
+    return this.statuses.get(p) ?? (link ? { path: p, state: "idle", message: "", webUrl: link.webUrl, at: 0 } : null);
   }
 
   private set(p: string, s: Omit<ConfluenceStatusDto, "path" | "at">): ConfluenceStatusDto {
@@ -344,7 +397,7 @@ export class ConfluenceSync {
         if (err instanceof Changed) throw new ConfluenceError("The note changed while it was being linked. Try again.", 409);
         throw err;
       }
-      this.state.set(p, { url: page.webUrl, pageId: id, version, hash: noteHash(text, page.title), webUrl: page.webUrl });
+      this.state.set(this.linkKey(p), { url: page.webUrl, pageId: id, version, hash: noteHash(text, page.title), webUrl: page.webUrl });
       this.save();
       log("confluence", `linked ${p} to page ${id} (${start === "page" ? "from the page" : "from the note"})${kept ? `; its old text is in the Trash as ${kept}` : ""}`);
       const message = start === "note" ? "Linked: the page now shows this note." : kept ? "Linked: the note now shows the page. Its old text is in the Trash." : "Linked: the note now shows the page.";
@@ -366,7 +419,8 @@ export class ConfluenceSync {
   private forget(p: string): void {
     clearTimeout(this.timers.get(p));
     this.timers.delete(p);
-    if (this.state.delete(p)) this.save();
+    const gone = this.state.delete(this.linkKey(p));
+    if (this.state.delete(p) || gone) this.save();
     this.statuses.delete(p);
     this.changed({ path: p, state: "unlinked", message: "", webUrl: "", at: Date.now() });
   }
@@ -397,7 +451,7 @@ export class ConfluenceSync {
         this.forget(p);
         return { path: p, state: "unlinked", message: "", webUrl: "", at: Date.now() } as ConfluenceStatusDto;
       }
-      const prev = this.state.get(p);
+      const prev = this.getLink(p);
       try {
         this.set(p, { state: "syncing", message: "", webUrl: prev?.webUrl ?? url });
         return await this.reconcile(p, url, note.text, note.hash, prev, resolve, 0);
@@ -414,9 +468,9 @@ export class ConfluenceSync {
     const page = await this.client.getPage(id);
     const n = splitNote(text);
     const local = noteHash(text, page.title);
-    const remote = sha(canonical(page.title, storageToMarkdown(page.storage)));
+    const remote = pageHash(page.title, page.storage);
     const record = (version: number, hash: string) => {
-      this.state.set(p, { url, pageId: id, version, hash, webUrl: page.webUrl });
+      this.state.set(this.linkKey(p), { url, pageId: id, version, hash, webUrl: page.webUrl });
       this.save();
     };
     const pull = async () => {
@@ -438,7 +492,7 @@ export class ConfluenceSync {
         return this.set(p, { state: "synced", message: "Saved to Confluence.", webUrl: page.webUrl });
       } catch (err) {
         // Someone saved the page in between: look again (once).
-        if ((err as ConfluenceError).status === 409 && attempt < 1) return this.reconcile(p, url, text, fileHash, this.state.get(p), resolve, attempt + 1);
+        if ((err as ConfluenceError).status === 409 && attempt < 1) return this.reconcile(p, url, text, fileHash, this.getLink(p), resolve, attempt + 1);
         throw err;
       }
     };

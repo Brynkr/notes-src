@@ -183,6 +183,7 @@ async function serve(cli: Cli, initialFileCfg: Partial<Config>): Promise<void> {
       runtime = null;
       await podcasts.setRepo(null).catch(() => undefined); // what's waiting goes to the old folder first
       await musicGenres.setRepo(null).catch(() => undefined);
+      confluence.reset(); // its link state is kept per notes folder; timers and statuses are for the old one
       if (old) await old.stop(8_000);
       cfg = next;
       await startRuntime();

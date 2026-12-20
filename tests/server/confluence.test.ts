@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import fs from "node:fs";
 import path from "node:path";
 import { after, before, test } from "node:test";
 import { Queue } from "../../server/git.ts";
@@ -219,4 +220,45 @@ test("confluence: linking from the page keeps the note's own text in the Trash (
   const st2 = await w.sync.link(empty.path, `${fake.url}/pages/viewpage.action?pageId=204`, "page");
   assert.doesNotMatch(st2.message, /Trash/);
   assert.equal((await w.store.listTrash()).length, 1);
+});
+
+test("confluence: link state is per notes folder: the same path in another folder isn't sent to the page as a change", async () => {
+  fake.pages.set("205", { id: "205", title: "Shared", version: 1, space: "ENG", storage: "<p>page</p>" } as never);
+  const a = await world();
+  const note = await a.store.create("Shared", null, "# Shared\n\nmine\n");
+  await a.sync.link(note.path, `${fake.url}/pages/viewpage.action?pageId=205`, "note");
+  // Settings switches to another notes folder that has a note at the same path, linked to the same page, with other text.
+  const otherDir = await tempDir("notes-confluence-other-");
+  const other = new NoteStore({ root: otherDir, worktreeLock: new Queue(), machineName: "t" });
+  const linked = (await a.store.read(note.path)).text.replace("mine", "an older copy");
+  fs.mkdirSync(path.dirname(path.join(otherDir, note.path)), { recursive: true });
+  fs.writeFileSync(path.join(otherDir, note.path), linked);
+  let current: NoteStore = a.store;
+  const sync = new ConfluenceSync({ client: a.client, store: () => current, stateFile: path.join(a.dir, ".state", "confluence.json"), written: () => undefined, changed: () => undefined });
+  current = other;
+  sync.reset();
+  const puts = fake.stats.puts;
+  const st = await sync.sync(note.path);
+  assert.equal(st.state, "conflict", "never synced here: pick which to keep");
+  assert.equal(fake.stats.puts, puts, "nothing sent");
+  assert.ok(fake.pages.get("205")!.storage.includes("mine"));
+  // Back in the first folder, its state is as it was.
+  current = a.store;
+  assert.equal((await sync.sync(note.path)).state, "synced");
+});
+
+test("confluence: link state saved before it was per folder is still used (taken over by the folder that asks)", async () => {
+  fake.pages.set("206", { id: "206", title: "Kept", version: 1, space: "ENG", storage: "<p>page</p>" } as never);
+  const w = await world();
+  const note = await w.store.create("Kept", null, "# Kept\n\nmine\n");
+  await w.sync.link(note.path, `${fake.url}/pages/viewpage.action?pageId=206`, "note");
+  // The state file as an older Notes wrote it: by path alone.
+  const file = path.join(w.dir, ".state", "confluence.json");
+  const saved = JSON.parse(fs.readFileSync(file, "utf8")) as Record<string, unknown>;
+  fs.writeFileSync(file, JSON.stringify(Object.fromEntries(Object.entries(saved).map(([k, v]) => [k.split("\u0000").pop(), v]))));
+  const again = new ConfluenceSync({ client: w.client, store: () => w.store, stateFile: file, written: () => undefined, changed: () => undefined });
+  const puts = fake.stats.puts;
+  assert.equal((await again.sync(note.path)).state, "synced");
+  assert.equal(fake.stats.puts, puts);
+  assert.ok(Object.keys(JSON.parse(fs.readFileSync(file, "utf8"))).every((k) => k.includes("\u0000")), "kept by folder from now on");
 });
