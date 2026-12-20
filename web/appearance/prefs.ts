@@ -2,7 +2,7 @@
 // density, editor options and text zoom. Saved per device (localStorage),
 // applied as CSS variables and data attributes on <html>.
 
-import { colorblindColors, DARK_DEFAULT, LIGHT_DEFAULT, SYNTAX_PALETTES, SYNTAX_ROLES, syntaxColors, SYSTEM_THEME, themeById, type SyntaxPalette, type Theme } from "./themes.ts";
+import { colorblindColors, DARK_DEFAULT, LIGHT_DEFAULT, scrimOf, SYNTAX_PALETTES, SYNTAX_ROLES, syntaxColors, SYSTEM_THEME, themeById, type SyntaxPalette, type Theme } from "./themes.ts";
 
 export const FONTS = {
   serif: { name: "Book serif", stack: 'Charter, "Bitstream Charter", "Iowan Old Style", "Sitka Text", Cambria, Georgia, serif' },
@@ -534,6 +534,8 @@ export class AppearanceStore {
       "--bad": c.bad,
       "--warn-bg": c.warnBg,
       "--shadow": t.dark ? "0 8px 30px rgba(0, 0, 0, 0.5)" : "0 6px 24px rgba(30, 25, 15, 0.14)",
+      "--scrim": scrimOf(t).scrim,
+      "--scrim-soft": scrimOf(t).soft,
       "--editor-font": a.customFont ? `"${a.customFont}", ${FONTS[a.editorFont].stack}` : FONTS[a.editorFont].stack,
       "--mono": a.customMono ? `"${a.customMono}", ${MONO_STACK}` : MONO_STACK,
       "--h-scale": String(a.headingScale),

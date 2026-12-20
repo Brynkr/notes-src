@@ -28,6 +28,16 @@ export interface Theme {
   colors: ThemeColors;
 }
 
+/**
+ * What dims the page behind a dialog or the phone's sidebar: the theme's ink on light themes; black,
+ * and more of it, on dark ones (a light theme's dim barely showed on a dark page).
+ */
+export function scrimOf(t: Theme): { scrim: string; soft: string } {
+  return t.dark
+    ? { scrim: "color-mix(in srgb, #000000 50%, transparent)", soft: "color-mix(in srgb, #000000 38%, transparent)" }
+    : { scrim: `color-mix(in srgb, ${t.colors.ink} 25%, transparent)`, soft: `color-mix(in srgb, ${t.colors.ink} 18%, transparent)` };
+}
+
 export const THEMES: Theme[] = [
   // --- light ---------------------------------------------------------------
   {

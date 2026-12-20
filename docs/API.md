@@ -82,6 +82,7 @@ Raspberry Pi (web UI + API) ──────git───┘
 | `GET /api/links/count?title=T[&except=P]` | | `{ count }`: notes (other than P) with a `[[link]]` to title T |
 | `POST /api/links/rename` | `{ from, to }` | `{ notes, links }`: rewrites every `[[from…]]` link to `[[to…]]`, keeping `#heading` and `\|alias` (after a note's title changed) |
 | `POST /api/sync` | `{}` | runs a git sync now (waits for it), returns sync status |
+| `POST /api/focus` | `{}` | `{ ok: true }`: a window came to the front; the server syncs soon if the last sync was a while ago (it doesn't wait for it). Sent by the app's pages; other clients needn't |
 | `GET /api/events` | | Server-Sent Events stream (see below) |
 | `GET /api/terminal` | | `{ shells: [{ id, label }], sessions: [{ id, label, exited }] }`: the terminal panel's shells and its running terminals (desktop only, see below) |
 | `POST /api/terminal` | `{ shell?, path?, cols?, rows? }` | `201 { id, label, exited: null }`: start a shell (default: the first in `shells`) in the folder of `path` (a note, file, folder or `@I/…`; default the notes folder) |

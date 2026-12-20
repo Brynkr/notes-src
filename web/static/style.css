@@ -24,7 +24,7 @@
   --warn-bg: #fbf1dc;
   --shadow: 0 6px 24px rgba(30, 25, 15, 0.14);
   --on-accent: #ffffff;
-  /* What dims the page behind a dialog or the phone sidebar: the same in every theme. */
+  /* What dims the page behind a dialog or the phone sidebar (per theme: scrimOf in themes.ts; these are Paper's). */
   --scrim: rgba(20, 16, 10, 0.25);
   --scrim-soft: rgba(20, 16, 10, 0.18);
   --sidebar-w: 280px;

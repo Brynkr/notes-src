@@ -520,6 +520,17 @@ export class DictationUi {
     const doc = Text.of(text.split("\n"));
     for (const view of buf.views) view.replaceDoc(doc);
     this.deps.buffers.localChange(buf, doc);
+    // A note no pane shows (a project log refreshed from its menu): saved now, then let go, so the
+    // page doesn't keep it and read it again on every change from elsewhere until a reload.
+    if (!buf.views.size) {
+      await this.deps.buffers.flush(buf);
+      if (!buf.views.size && !buf.dirty && !buf.saving) this.deps.buffers.forget(path);
+    }
+  }
+
+  /** A note's text: its buffer's if it has one, else read (no buffer is made just to read it). */
+  private async textOf(path: string): Promise<string> {
+    return this.deps.buffers.get(path)?.doc.toString() ?? (await api.read(path)).text;
   }
 
   private markDecision(): void {
@@ -723,8 +734,7 @@ export class DictationUi {
   }
 
   private async makeLog(path: string, on: boolean): Promise<void> {
-    const b = await this.deps.buffers.open(path);
-    await this.setDoc(path, setProjectLog(b.doc.toString(), on));
+    await this.setDoc(path, setProjectLog(await this.textOf(path), on));
     if (on) {
       await this.refreshLog(path, true);
       this.deps.openNote(path);
@@ -734,7 +744,7 @@ export class DictationUi {
 
   /** A new meeting note for a log, opened, and recording (or a recording from a file transcribed into it). */
   async recordMeeting(logPath: string, fromFile = false): Promise<void> {
-    const logText = (await this.deps.buffers.open(logPath)).doc.toString();
+    const logText = await this.textOf(logPath);
     const m = meetingNote(extractTitle(logText, logPath), logPath, new Date(), fromFile ? "Recording" : "Meeting");
     const note = await api.create(m.title, modeOf(logPath), m.text);
     this.deps.openNote(note.path);
@@ -763,8 +773,7 @@ export class DictationUi {
         }
         if (meetingOf(text) === logPath) meetings.push(parseMeeting(l.path, extractTitle(text, l.path), text));
       }
-      const b = await this.deps.buffers.open(logPath);
-      await this.setDoc(logPath, applyLog(b.doc.toString(), renderLog(meetings, new Date())));
+      await this.setDoc(logPath, applyLog(await this.textOf(logPath), renderLog(meetings, new Date())));
       if (!quiet) toast(`Project log updated: ${meetings.length} meeting${meetings.length === 1 ? "" : "s"}.`, "info", [], 2500);
     } catch (err) {
       if (!quiet || !(err instanceof ApiError)) toast(`Couldn't update the project log: ${(err as Error).message}`, "error");
