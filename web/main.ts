@@ -816,7 +816,7 @@ function dictationUi(): Promise<import("./ui/dictation.ts").DictationUi> {
       viewFor: (path) => grid.viewFor(path),
       pathOf: (view) => pathOfView(view),
       openNote: (path) => openNote(path, false),
-      whisperHere,
+      whisperHere: () => whisperHere, // asked when used: the panel can be made before /api/info has answered
     });
     d.onActive((on) => grid.setDictating(on));
     return d;

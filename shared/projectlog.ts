@@ -163,10 +163,26 @@ export function renderLog(meetings: MeetingInfo[], now: Date): string {
   return out.join("\n");
 }
 
-/** Put the rendered part into the log: in place of the old one, or at the end. */
+/**
+ * Put the rendered part into the log: in place of the old one, or at the end. The old one is the
+ * last start marker with an end marker after it and no other start between them, so markers the
+ * owner deleted or doubled never make the refresh take in their text (it once paired the first
+ * start with the first end: delete the end line, write below it, and two refreshes later that
+ * writing was replaced).
+ */
 export function applyLog(logText: string, rendered: string): string {
-  const a = logText.indexOf(LOG_START);
-  const b = logText.indexOf(LOG_END);
-  if (a >= 0 && b > a) return logText.slice(0, a) + rendered + logText.slice(b + LOG_END.length);
+  let at = -1;
+  let end = -1;
+  for (let a = logText.indexOf(LOG_START); a >= 0; ) {
+    const b = logText.indexOf(LOG_END, a + LOG_START.length);
+    if (b < 0) break;
+    const next = logText.indexOf(LOG_START, a + LOG_START.length);
+    if (next < 0 || next > b) {
+      at = a;
+      end = b;
+    }
+    a = next;
+  }
+  if (at >= 0) return logText.slice(0, at) + rendered + logText.slice(end + LOG_END.length);
   return `${logText.replace(/\s*$/, "")}\n\n${rendered}\n`;
 }

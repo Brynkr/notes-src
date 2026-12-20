@@ -46,3 +46,22 @@ test("project log: the log's own part is rewritten in place", () => {
   assert.match(twice, /Goals changed\./);
   assert.match(twice, /Meetings \(1\)/);
 });
+
+test("project log: a deleted or doubled marker never makes a refresh replace the owner's own text", () => {
+  const part = (n: number) => `${LOG_START}\n\nrendered ${n}\n\n${LOG_END}`;
+  const head = "# Apollo\n\nGoals.\n\n";
+  // The owner deleted the end line and wrote below the old part.
+  const noEnd = `${head}${LOG_START}\n\nrendered 1\n\nMY OWN TEXT\n`;
+  const first = applyLog(noEnd, part(2)); // no whole part: a new one goes at the end
+  assert.ok(first.includes("MY OWN TEXT") && first.endsWith(`${part(2)}\n`));
+  const second = applyLog(first, part(3)); // only the new, whole part is replaced
+  assert.ok(second.includes("MY OWN TEXT"), "the owner's text stays");
+  assert.ok(second.includes("rendered 3") && !second.includes("rendered 2"));
+  // The start line deleted instead: the lone end stays; a new part goes at the end, then is the one replaced.
+  const noStart = `${head}rendered 1\n\n${LOG_END}\n\nNOTES AFTER\n`;
+  const a = applyLog(applyLog(noStart, part(2)), part(3));
+  assert.ok(a.includes("NOTES AFTER") && a.includes("rendered 3") && !a.includes("rendered 2"));
+  // An ordinary log: replaced in place, text after it kept.
+  const ok = `${head}${part(1)}\n\nAFTER\n`;
+  assert.equal(applyLog(ok, part(2)), `${head}${part(2)}\n\nAFTER\n`);
+});

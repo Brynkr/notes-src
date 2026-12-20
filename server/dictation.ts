@@ -21,13 +21,17 @@ export class DictationError extends Error {
   }
 }
 
-/** Names whisper.cpp's program has had (newest first). */
-const PROGRAMS = process.platform === "win32" ? ["whisper-cli.exe", "main.exe", "whisper.exe"] : ["whisper-cli", "whisper-cpp", "whisper"];
+/**
+ * whisper.cpp's program as found on the PATH (newest name first; `whisper-cpp` is what some Linux
+ * packages call it). Not `main` (too common a name), and not a bare `whisper`: that is usually
+ * OpenAI's Python program, whose arguments differ, so every piece would fail.
+ */
+const ON_PATH = process.platform === "win32" ? ["whisper-cli.exe"] : ["whisper-cli", "whisper-cpp"];
 
 /** whisper-cli on the PATH, if it's there. */
-export function findOnPath(env = process.env): string {
+export function findOnPath(env = process.env, names = ON_PATH): string {
   const dirs = (env.PATH ?? env.Path ?? "").split(path.delimiter).filter(Boolean);
-  for (const name of PROGRAMS.slice(0, 1).concat(PROGRAMS.slice(2))) {
+  for (const name of names) {
     for (const d of dirs) {
       const p = path.join(d, name);
       try {
@@ -80,14 +84,19 @@ export class Dictation {
     return null;
   }
 
-  /** One piece of audio (16-bit WAV) to text. Pieces wait their turn: one Whisper at a time. */
-  transcribe(wav: Buffer, language?: string): Promise<TranscriptDto> {
-    const run = this.queue.then(() => this.run(wav, language));
+  /**
+   * One piece of audio (16-bit WAV) to text. Pieces wait their turn: one Whisper at a time.
+   * `signal`: the window that asked has gone (its request closed): the piece is skipped if it
+   * hasn't started, and its Whisper stopped if it has, instead of using every core for nobody.
+   */
+  transcribe(wav: Buffer, language?: string, signal?: AbortSignal): Promise<TranscriptDto> {
+    const run = this.queue.then(() => this.run(wav, language, signal));
     this.queue = run.catch(() => undefined);
     return run;
   }
 
-  private async run(wav: Buffer, language?: string): Promise<TranscriptDto> {
+  private async run(wav: Buffer, language?: string, signal?: AbortSignal): Promise<TranscriptDto> {
+    if (signal?.aborted) throw new DictationError("The window that sent this piece has gone.", 499);
     const c = this.config();
     const why = this.problem(c);
     if (why) throw new DictationError(why, 409);
@@ -107,13 +116,18 @@ export class Dictation {
         child.stdout.setEncoding("utf8").on("data", (d: string) => (stdout += d));
         child.stderr.setEncoding("utf8").on("data", (d: string) => (stderr = (stderr + d).slice(-4000)));
         const timer = setTimeout(() => child.kill(), 30 * 60_000);
+        const gone = () => child.kill();
+        signal?.addEventListener("abort", gone, { once: true });
         child.on("error", (err) => {
           clearTimeout(timer);
+          signal?.removeEventListener("abort", gone);
           reject(new DictationError(`Couldn't start Whisper: ${err.message}`));
         });
         child.on("close", (code) => {
           clearTimeout(timer);
-          if (code === 0) resolve(stdout);
+          signal?.removeEventListener("abort", gone);
+          if (signal?.aborted) reject(new DictationError("The window that sent this piece has gone.", 499));
+          else if (code === 0) resolve(stdout);
           else reject(new DictationError(`Whisper stopped with an error (${code}): ${stderr.trim().split(/\r?\n/).slice(-2).join(" ") || "no message"}`));
         });
       });

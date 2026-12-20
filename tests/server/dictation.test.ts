@@ -3,7 +3,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
-import { Dictation, parseWhisperOutput } from "../../server/dictation.ts";
+import { Dictation, findOnPath, parseWhisperOutput } from "../../server/dictation.ts";
 import { tempDir } from "../helpers.ts";
 
 const FAKE = path.join(path.dirname(fileURLToPath(import.meta.url)), "..", "fakewhisper.mjs");
@@ -49,4 +49,42 @@ test("dictation: audio goes through the program; problems are explained", async 
   await assert.rejects(d.transcribe(Buffer.from("not audio")), /isn't WAV/);
   cfg = { ...cfg, whisperModel: path.join(dir, "gone.bin") };
   await assert.rejects(d.transcribe(wav(1)), /model isn't at/);
+});
+
+test("dictation: a piece whose window has gone isn't transcribed; one being transcribed is stopped", async () => {
+  const dir = await tempDir("notes-dictation-gone-");
+  const model = path.join(dir, "ggml-tiny.bin");
+  fs.writeFileSync(model, "model");
+  let started = 0;
+  // A Whisper that never finishes.
+  const d = new Dictation({
+    config: () => ({ whisperPath: FAKE, whisperModel: model, language: "en" }),
+    command: () => {
+      started++;
+      return [process.execPath, ["-e", "setTimeout(() => {}, 120000)"]];
+    },
+  });
+  const first = new AbortController();
+  const second = new AbortController();
+  const a = d.transcribe(wav(1), undefined, first.signal);
+  const b = d.transcribe(wav(1), undefined, second.signal);
+  await new Promise((r) => setTimeout(r, 300));
+  assert.equal(started, 1, "one at a time");
+  second.abort(); // its window closed while it waited
+  const t = Date.now();
+  first.abort(); // and the one running
+  await assert.rejects(a, /has gone/);
+  await assert.rejects(b, /has gone/);
+  assert.ok(Date.now() - t < 5000, "stopped at once");
+  assert.equal(started, 1, "the waiting one never started");
+});
+
+test("dictation: whisper.cpp is found on the PATH by its own names, not OpenAI's whisper", async () => {
+  const dir = await tempDir("notes-dictation-path-");
+  const env = { PATH: dir };
+  const names = process.platform === "win32" ? { own: "whisper-cli.exe", other: "whisper.exe" } : { own: "whisper-cpp", other: "whisper" };
+  fs.writeFileSync(path.join(dir, names.other), "");
+  assert.equal(findOnPath(env), "", "a bare whisper (OpenAI's Python program) isn't taken");
+  fs.writeFileSync(path.join(dir, names.own), "");
+  assert.equal(findOnPath(env), path.join(dir, names.own));
 });

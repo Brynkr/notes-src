@@ -202,3 +202,21 @@ test("confluence: a pull never overwrites text typed while the page was being re
   assert.equal((await sync.sync(note.path, "page")).state, "synced");
   assert.ok((await w.store.read(note.path)).text.includes("edited on the page"));
 });
+
+test("confluence: linking from the page keeps the note's own text in the Trash (an empty note has nothing to keep)", async () => {
+  fake.pages.set("203", { id: "203", title: "Team page", version: 1, space: "ENG", storage: "<p>the page</p>" } as never);
+  const w = await world();
+  const note = await w.store.create("My draft", null, "# My draft\n\nWeeks of my own notes.\n");
+  const st = await w.sync.link(note.path, `${fake.url}/pages/viewpage.action?pageId=203`, "page");
+  assert.match(st.message, /old text is in the Trash/);
+  assert.ok((await w.store.read(note.path)).text.includes("the page"), "the note shows the page");
+  const trash = await w.store.listTrash();
+  assert.equal(trash.length, 1);
+  assert.ok((await w.store.readTrash(trash[0].path)).text.includes("Weeks of my own notes."), "the old text is in the Trash");
+  // A note with nothing but its title: nothing to keep.
+  fake.pages.set("204", { id: "204", title: "Other page", version: 1, space: "ENG", storage: "<p>other</p>" } as never);
+  const empty = await w.store.create("Empty", null);
+  const st2 = await w.sync.link(empty.path, `${fake.url}/pages/viewpage.action?pageId=204`, "page");
+  assert.doesNotMatch(st2.message, /Trash/);
+  assert.equal((await w.store.listTrash()).length, 1);
+});

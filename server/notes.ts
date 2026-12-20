@@ -687,6 +687,22 @@ export class NoteStore extends EventEmitter<NoteStoreEvents> {
   }
 
   /**
+   * Keep a copy of a note's text in the Trash, under its path, while the note stays where it is:
+   * for text about to be replaced by something other than the person typing (linking a note to a
+   * Confluence page replaces it with the page). Returns its path inside the Trash.
+   */
+  async copyToTrash(rel: string, text: string): Promise<string> {
+    this.resolve(rel); // validate
+    return this.lock.run(async () => {
+      const dest = await uniquePath(this.trashRoot, rel, (i) => `-${i}`);
+      const destAbs = this.resolveTrash(dest);
+      await fs.mkdir(path.dirname(destAbs), { recursive: true });
+      await atomicWrite(destAbs, Buffer.from(text, "utf8"));
+      return dest;
+    });
+  }
+
+  /**
    * Rename or move a file or a folder inside this store (IDE mode's tree).
    * Never overwrites: refused if the target exists. Returns each moved file as
    * [old path, new path].

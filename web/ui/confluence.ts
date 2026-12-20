@@ -18,6 +18,9 @@ export const STATE_LABEL: Record<ConfluenceStatusDto["state"], string> = {
 };
 
 function openOutside(url: string): void {
+  // Only web addresses: the address comes from the note's front matter (synced from any computer)
+  // or from Confluence, and a javascript: one would run in this page in a plain browser.
+  if (!/^https?:\/\//i.test(url)) return void toast("That isn't a web address.", "error");
   // The app window opens other sites in the default browser.
   window.open(url, "_blank", "noopener,noreferrer");
 }
@@ -227,9 +230,9 @@ export class ConfluenceUi {
     const address = h("input", { class: "text-input", type: "url", placeholder: "https://your-site.atlassian.net/wiki/spaces/…/pages/123456/…", spellcheck: "false", "aria-label": "Page address" }) as HTMLInputElement;
     const fromPage = h("input", { type: "radio", name: "confluence-start", value: "page" }) as HTMLInputElement;
     const fromNote = h("input", { type: "radio", name: "confluence-start", value: "note" }) as HTMLInputElement;
-    // The page is the shared, live document: starting from it is the safe default (the note's old text stays in its history).
+    // The page is the shared, live document: starting from it is the default. A note with text of its
+    // own keeps that text in the Trash when it's replaced (git has it only if a sync committed it).
     fromPage.checked = true;
-    void bodyEmpty;
     const accountSection = h("section", { hidden: true }, h("h3", {}, "Your Confluence account"), form.el);
     const linkBtn = h("button", { type: "submit", class: "btn btn-primary" }, "Link") as HTMLButtonElement;
     const submit = async () => {
@@ -289,7 +292,7 @@ export class ConfluenceUi {
             "fieldset",
             { class: "confluence-start" },
             h("legend", { class: "field-label" }, "Start from"),
-            h("label", {}, fromPage, " The page", h("span", { class: "field-help" }, " — this note's text is replaced by the page")),
+            h("label", {}, fromPage, " The page", h("span", { class: "field-help" }, bodyEmpty ? " — this note shows the page" : " — this note's text is replaced by the page (its old text goes to the Trash)")),
             h("label", {}, fromNote, " This note", h("span", { class: "field-help" }, " — the page's content is replaced by this note (Confluence keeps the old version in its history)")),
           ),
         ),

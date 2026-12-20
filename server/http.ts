@@ -1026,8 +1026,13 @@ export function createApp(ctx: AppContext) {
           if (size <= LIMIT) chunks.push(chunk as Buffer);
         }
         if (size > LIMIT) throw new HttpError(413, "That piece of audio is too long.");
+        // The window closed (or gave up) before its answer: don't transcribe for nobody.
+        const gone = new AbortController();
+        res.on("close", () => {
+          if (!res.writableEnded) gone.abort();
+        });
         try {
-          return send(res, 200, await d.transcribe(Buffer.concat(chunks), url.searchParams.get("lang") ?? undefined));
+          return send(res, 200, await d.transcribe(Buffer.concat(chunks), url.searchParams.get("lang") ?? undefined, gone.signal));
         } catch (err) {
           if (err instanceof DictationError) throw new HttpError(err.status, err.message);
           throw err;

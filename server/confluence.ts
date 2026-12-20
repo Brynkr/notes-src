@@ -327,8 +327,12 @@ export class ConfluenceSync {
       const page = await this.client.getPage(id);
       let text = setConfluenceLink(note.text, page.webUrl);
       let version = page.version;
+      let kept = "";
       if (start === "page") {
         text = pageToNote(splitNote(text).frontMatter, page.title, page.storage);
+        // The note's own text is replaced: keep it in the Trash first (git has it only if a sync
+        // committed it, and never with sync off).
+        if (splitNote(note.text).body.trim() && text !== note.text) kept = await store.copyToTrash(p, note.text);
       } else {
         const n = splitNote(text);
         const saved = await this.client.updatePage(id, n.title || page.title, markdownToStorage(n.body), page.version);
@@ -342,8 +346,9 @@ export class ConfluenceSync {
       }
       this.state.set(p, { url: page.webUrl, pageId: id, version, hash: noteHash(text, page.title), webUrl: page.webUrl });
       this.save();
-      log("confluence", `linked ${p} to page ${id} (${start === "page" ? "from the page" : "from the note"})`);
-      return this.set(p, { state: "synced", message: start === "page" ? "Linked: the note now shows the page." : "Linked: the page now shows this note.", webUrl: page.webUrl });
+      log("confluence", `linked ${p} to page ${id} (${start === "page" ? "from the page" : "from the note"})${kept ? `; its old text is in the Trash as ${kept}` : ""}`);
+      const message = start === "note" ? "Linked: the page now shows this note." : kept ? "Linked: the note now shows the page. Its old text is in the Trash." : "Linked: the note now shows the page.";
+      return this.set(p, { state: "synced", message, webUrl: page.webUrl });
     });
   }
 

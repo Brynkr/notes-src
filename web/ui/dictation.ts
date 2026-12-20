@@ -30,7 +30,7 @@ export interface DictationDeps {
   pathOf: (view: EditorView) => string;
   openNote: (path: string) => void;
   /** This server can run a Whisper (desktop). */
-  whisperHere: boolean;
+  whisperHere: () => boolean;
 }
 
 type Engine = "whisper" | "browser";
@@ -143,8 +143,17 @@ class Mic {
   async start(onSamples: (s: Float32Array) => number): Promise<void> {
     if (!navigator.mediaDevices?.getUserMedia) throw new Error("This window can't use the microphone (it needs https or localhost).");
     this.stream = await navigator.mediaDevices.getUserMedia({ audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true, autoGainControl: true } });
+    try {
+      this.listen(onSamples);
+    } catch (err) {
+      this.stop(); // the microphone isn't left on when the rest can't start
+      throw err;
+    }
+  }
+
+  private listen(onSamples: (s: Float32Array) => number): void {
     const ctx = (this.ctx = new AudioContext());
-    const src = ctx.createMediaStreamSource(this.stream);
+    const src = ctx.createMediaStreamSource(this.stream!);
     // ScriptProcessor works in every window Notes runs in (WebView2, WebKitGTK, WKWebView); worklets don't everywhere.
     const node = (this.node = ctx.createScriptProcessor(4096, 1, 1));
     const ratio = ctx.sampleRate / RATE;
@@ -183,17 +192,24 @@ class Mic {
   }
 }
 
-/** A sound file as 16 kHz mono samples. */
+/**
+ * A sound file as 16 kHz mono samples. The browser decodes the whole file at once (an hour of
+ * stereo is about 460 MB at 16 kHz): the channels are mixed into the first one where it is, not
+ * into a copy (another 230 MB an hour), so only that one is kept once the rest are let go.
+ */
 async function decodeFile(file: File): Promise<Float32Array> {
-  const bytes = await file.arrayBuffer();
   const Offline = window.OfflineAudioContext ?? (window as unknown as { webkitOfflineAudioContext: typeof OfflineAudioContext }).webkitOfflineAudioContext;
-  // decodeAudioData resamples to the context's rate.
+  // decodeAudioData resamples to the context's rate (and takes the file's bytes over: they aren't kept).
   const ctx = new Offline(1, 1, RATE);
-  const buf = await ctx.decodeAudioData(bytes);
-  const mono = new Float32Array(buf.length);
-  for (let c = 0; c < buf.numberOfChannels; c++) {
-    const d = buf.getChannelData(c);
-    for (let i = 0; i < d.length; i++) mono[i] += d[i] / buf.numberOfChannels;
+  const buf = await ctx.decodeAudioData(await file.arrayBuffer());
+  const mono = buf.getChannelData(0);
+  const n = buf.numberOfChannels;
+  if (n > 1) {
+    for (let c = 1; c < n; c++) {
+      const d = buf.getChannelData(c);
+      for (let i = 0; i < mono.length; i++) mono[i] += d[i];
+    }
+    for (let i = 0; i < mono.length; i++) mono[i] /= n;
   }
   return mono;
 }
@@ -232,7 +248,11 @@ interface Session {
   meeting: boolean;
   engine: Engine;
   started: number;
+  /** Pieces cut and not yet transcribed (waiting or being sent). */
   pending: number;
+  /** Pieces waiting to be sent: one is sent at a time, so the window's other requests (saves) never queue behind transcriptions. */
+  waiting?: { pcm: Int16Array; start: number }[];
+  sending?: boolean;
   stop: () => void;
   /** The log to refresh afterwards (meetings). */
   log: string | null;
@@ -291,7 +311,7 @@ export class DictationUi {
     const stored = localStorage.getItem(ENGINE_KEY) as Engine | null;
     const browser = Boolean(speechRecognition());
     let whisper = false;
-    if (this.deps.whisperHere) {
+    if (this.deps.whisperHere()) {
       try {
         whisper = (await this.loadConfig()).problem === null;
       } catch {
@@ -405,7 +425,7 @@ export class DictationUi {
 
   private async startWhisper(s: Session): Promise<void> {
     const mic = new Mic();
-    const chunker = new Chunker((pcm, start) => void this.transcribe(s, pcm, start));
+    const chunker = new Chunker((pcm, start) => this.transcribe(s, pcm, start));
     await mic.start((samples) => chunker.push(samples));
     const meter = window.setInterval(() => {
       (this.barLevel.firstChild as HTMLElement).style.width = `${Math.min(100, Math.round(Math.sqrt(mic.level) * 260))}%`;
@@ -417,17 +437,34 @@ export class DictationUi {
     };
   }
 
-  private async transcribe(s: Session, pcm: Int16Array, startSec: number): Promise<void> {
+  /**
+   * A piece cut from the microphone: queued, and sent when the one before has come back. Sending
+   * each at once filled the browser's few connections to the server when Whisper is slower than
+   * speech, and autosaves waited behind them.
+   */
+  private transcribe(s: Session, pcm: Int16Array, startSec: number): void {
+    (s.waiting ??= []).push({ pcm, start: startSec });
     s.pending++;
     this.showPending(s);
+    if (!s.sending) void this.sendWaiting(s);
+  }
+
+  private async sendWaiting(s: Session): Promise<void> {
+    s.sending = true;
     try {
-      const r = await api.transcribe(wavOf(pcm));
-      if (r.text) await this.put(s, r.text, startSec, r);
-    } catch (err) {
-      toast(`A piece of the recording couldn't be transcribed: ${(err as Error).message}`, "error");
+      for (let next = s.waiting?.shift(); next; next = s.waiting?.shift()) {
+        try {
+          const r = await api.transcribe(wavOf(next.pcm));
+          if (r.text) await this.put(s, r.text, next.start, r);
+        } catch (err) {
+          toast(`A piece of the recording couldn't be transcribed: ${(err as Error).message}`, "error");
+        } finally {
+          s.pending--;
+          this.showPending(s);
+        }
+      }
     } finally {
-      s.pending--;
-      this.showPending(s);
+      s.sending = false;
     }
   }
 
@@ -503,7 +540,7 @@ export class DictationUi {
 
   /** Transcribe a recording into `view` at its cursor (or, for a project log, into a new meeting note). */
   async transcribeFile(view: EditorView | null, path: string, meeting: boolean): Promise<void> {
-    if (!this.deps.whisperHere) {
+    if (!this.deps.whisperHere()) {
       toast("Recordings are transcribed by a Whisper on the computer running Notes. Use Notes on that computer.", "warn");
       return;
     }
@@ -533,27 +570,39 @@ export class DictationUi {
       toast("Notes can't read that file's sound. Try an MP3, M4A, WAV or WebM file.", "error");
       return;
     }
-    const pieces: { pcm: Int16Array; start: number }[] = [];
-    const chunker = new Chunker((pcm, start) => pieces.push({ pcm, start }), 20, 30);
-    for (let i = 0; i < samples.length; i += 4096) chunker.push(samples.subarray(i, i + 4096));
-    chunker.flush();
+    // Pieces are cut as they're sent, one at a time (cutting them all first kept another copy of the recording).
+    let piece: { pcm: Int16Array; start: number } | null = null;
+    const chunker = new Chunker((pcm, start) => (piece = { pcm, start }), 20, 30);
     let cancelled = false;
+    let failed = false;
     this.session = { ...s, stop: () => (cancelled = true) };
     this.barState.textContent = `Transcribing ${file.name}`;
-    for (let i = 0; i < pieces.length && !cancelled; i++) {
-      this.barTime.textContent = `${clock(pieces[i].start)} of ${clock(samples.length / RATE)}`;
-      this.barText.textContent = `${Math.round((i / pieces.length) * 100)}%`;
+    const total = samples.length;
+    const send = async (p: { pcm: Int16Array; start: number }, done: number): Promise<void> => {
+      this.barTime.textContent = `${clock(p.start)} of ${clock(total / RATE)}`;
+      this.barText.textContent = `${Math.round((done / total) * 100)}%`;
       try {
-        const r = await api.transcribe(wavOf(pieces[i].pcm));
-        if (r.text) await this.put(s, r.text, meeting ? pieces[i].start : null, r);
+        const r = await api.transcribe(wavOf(p.pcm));
+        if (r.text) await this.put(s, r.text, meeting ? p.start : null, r);
       } catch (err) {
         toast(`Stopped: ${(err as Error).message}`, "error");
-        break;
+        failed = true;
       }
+    };
+    for (let i = 0; i < total && !cancelled && !failed; i += 4096) {
+      chunker.push(samples.subarray(i, i + 4096));
+      const p = piece as { pcm: Int16Array; start: number } | null;
+      piece = null;
+      if (p) await send(p, i);
+    }
+    if (!cancelled && !failed) {
+      chunker.flush();
+      const p = piece as { pcm: Int16Array; start: number } | null;
+      if (p) await send(p, total);
     }
     this.session = null;
     this.bar.hidden = true;
-    toast(cancelled ? "Stopped transcribing." : "Recording transcribed.", "info", [], 2500);
+    if (!failed) toast(cancelled ? "Stopped transcribing." : "Recording transcribed.", "info", [], 2500);
     if (s.log) void this.refreshLog(s.log, true);
   }
 
@@ -573,7 +622,7 @@ export class DictationUi {
           if (useBrowser.checked) localStorage.setItem(ENGINE_KEY, "browser");
           else localStorage.removeItem(ENGINE_KEY);
         }
-        if (this.deps.whisperHere) {
+        if (this.deps.whisperHere()) {
           status.textContent = "Saving…";
           const c = await api.setDictationConfig({ whisperPath: prog.value, whisperModel: model.value, language: lang.value });
           this.config = c;
@@ -591,7 +640,7 @@ export class DictationUi {
     const body = h(
       "div",
       { class: "dialog-body" },
-      this.deps.whisperHere
+      this.deps.whisperHere()
         ? h(
             "section",
             {},
@@ -645,7 +694,7 @@ export class DictationUi {
       }
     });
     document.body.append(backdrop);
-    if (this.deps.whisperHere)
+    if (this.deps.whisperHere())
       void this.loadConfig().then(
         (c) => {
           prog.value = c.whisperPath;
