@@ -19,6 +19,7 @@ import path from "node:path";
 import zlib from "node:zlib";
 import { keysForNote, linkFirstMention, linkKey, renameLinks } from "../shared/links.ts";
 import { hasTag } from "../shared/markdown.ts";
+import { splitQuery } from "../shared/searchquery.ts";
 import { inMode, isMode, MODE_FOLDER, MODES, modeOf, type Mode } from "../shared/modes.ts";
 import { isNotePath } from "../shared/files.ts";
 import { indentFor } from "./editorconfig.ts";
@@ -42,6 +43,8 @@ import type {
   SetupRequest,
   SyncStatusDto,
   MusicTagEdit,
+  LspInfoDto,
+  LspRootDto,
 } from "../shared/types.ts";
 import { isLoopback, verifyPassword } from "./config.ts";
 import { BadPath, Changed, Exists, NotFound, TooLarge, type NoteStore } from "./notes.ts";
@@ -52,6 +55,7 @@ import { ProjectGitError } from "./projectgit.ts";
 import type { SearchIndex } from "./search.ts";
 import { SettingsError } from "./settings.ts";
 import { terminalCwd, type Terminals } from "./terminal.ts";
+import { folderUri, isLspKind, LspError, type LanguageServers } from "./lsp.ts";
 import { audioType, type MusicLibrary } from "./music.ts";
 import { PodcastError, type Podcasts } from "./podcasts.ts";
 import { AudiobookError, type Audiobooks } from "./audiobooks.ts";
@@ -108,6 +112,8 @@ export interface AppContext {
   viewer?(): ViewerFiles | null;
   /** The terminal panel's shells, or null when other machines can reach this server (refused, like outside folders). */
   terminals?(): Terminals | null;
+  /** Language servers for IDE mode's Comprehensive level, or null when other machines can reach this server. */
+  lsp?(): LanguageServers | null;
   /** The music library, or null when other machines can reach this server. */
   music?(): MusicLibrary | null;
   /** The genres given to artists in the music player (playlists), or null when other machines can reach this server. */
@@ -279,9 +285,27 @@ export function createApp(ctx: AppContext) {
     return ["127.0.0.1", "::1", "::ffff:127.0.0.1"].includes(req.socket.remoteAddress ?? "") && !req.headers["x-forwarded-for"];
   }
 
-  function send(res: http.ServerResponse, status: number, body: unknown): void {
+  /**
+   * `revalidate`: the answer carries an ETag and may be kept by the browser, which then
+   * asks "still this?" and gets `304` with no body when it is (the note list: 400 KB for
+   * 2,000 notes, asked for at every start, and gzipped for the phone by a Pi). Always
+   * checked with the server, so never stale.
+   */
+  function send(res: http.ServerResponse, status: number, body: unknown, opts: { revalidate?: boolean } = {}): void {
     const json = JSON.stringify(body);
     const req = res.req as http.IncomingMessage | undefined;
+    let caching: Record<string, string> = { "Cache-Control": "no-store" };
+    if (opts.revalidate && status === 200 && req) {
+      const etag = `"${createHash("sha1").update(json).digest("base64url")}"`;
+      caching = { "Cache-Control": "private, no-cache", ETag: etag };
+      // A proxy that compresses may hand the tag back marked weak (W/"…"), or several at once.
+      const have = String(req.headers["if-none-match"] ?? "").split(",").map((t) => t.trim().replace(/^W\//, ""));
+      if (have.includes(etag)) {
+        res.writeHead(304, { ...caching, Vary: "Accept-Encoding" });
+        res.end();
+        return;
+      }
+    }
     // Big answers to another machine (the phone through the Pi) go gzipped: the note
     // list for 2,000 notes is about 400 KB, about 60 KB gzipped. On this computer the
     // network costs nothing, so compressing would only add time.
@@ -289,16 +313,16 @@ export function createApp(ctx: AppContext) {
       zlib.gzip(json, { level: 4 }, (err, gz) => {
         if (res.writableEnded || res.destroyed) return;
         if (err) {
-          res.writeHead(status, { "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store" });
+          res.writeHead(status, { "Content-Type": "application/json; charset=utf-8", ...caching });
           res.end(json);
           return;
         }
-        res.writeHead(status, { "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store", "Content-Encoding": "gzip", Vary: "Accept-Encoding" });
+        res.writeHead(status, { "Content-Type": "application/json; charset=utf-8", ...caching, "Content-Encoding": "gzip", Vary: "Accept-Encoding" });
         res.end(gz);
       });
       return;
     }
-    res.writeHead(status, { "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store" });
+    res.writeHead(status, { "Content-Type": "application/json; charset=utf-8", ...caching, ...(opts.revalidate ? { Vary: "Accept-Encoding" } : {}) });
     res.end(json);
   }
 
@@ -317,6 +341,12 @@ export function createApp(ctx: AppContext) {
     const t = ctx.terminals?.();
     if (!t) throw new HttpError(403, "The terminal is only available in Notes on your own computer, not over the network.");
     return t;
+  }
+
+  function lsp(): LanguageServers {
+    const l = ctx.lsp?.();
+    if (!l) throw new HttpError(403, "Language servers are only available in Notes on your own computer, not over the network.");
+    return l;
   }
 
   function music(): MusicLibrary {
@@ -521,7 +551,7 @@ export function createApp(ctx: AppContext) {
       case "GET /api/notes": {
         const mode = modeParam(url);
         const all = await rt().store.list();
-        return send(res, 200, mode ? all.filter((n) => inMode(n.path, mode)) : all);
+        return send(res, 200, mode ? all.filter((n) => inMode(n.path, mode)) : all, { revalidate: true });
       }
       case "GET /api/files": {
         // Notes plus text/code files (IDE mode), sorted by path.
@@ -589,6 +619,45 @@ export function createApp(ctx: AppContext) {
       case "DELETE /api/terminal": {
         terminals().close(url.searchParams.get("id") ?? "");
         return send(res, 200, { ok: true });
+      }
+      case "GET /api/lsp": {
+        // IDE mode's Comprehensive level: which languages have a server on this computer,
+        // and the folders they can work in (so the page can turn file: addresses into its paths).
+        const l = lsp();
+        const o = parseOutsidePath(url.searchParams.get("path") ?? "");
+        const r = ctx.runtime();
+        const roots: LspRootDto[] = [];
+        if (r) roots.push({ prefix: "", uri: folderUri(r.store.root) });
+        for (const f of ctx.outside?.()?.list() ?? []) roots.push({ prefix: `@${f.id}/`, uri: folderUri(f.path) });
+        const body: LspInfoDto = { servers: l.servers(o ? outside().store(o.id).root : (r?.store.root ?? null)), roots };
+        return send(res, 200, body);
+      }
+      case "POST /api/lsp": {
+        const l = lsp();
+        const body = await readJson<{ kind?: unknown; path?: unknown }>(req);
+        if (!isLspKind(body.kind)) throw new HttpError(400, "Unknown language.");
+        const o = parseOutsidePath(typeof body.path === "string" ? body.path : "");
+        // An outside folder is the owner's own project: clangd may keep its index there.
+        // In the notes folder it may not (sync would commit it).
+        const root = o ? outside().store(o.id).root : rt().store.root;
+        return send(res, 201, l.create({ kind: body.kind, root, prefix: o ? `@${o.id}/` : "", indexInProject: !!o }));
+      }
+      case "DELETE /api/lsp":
+        lsp().close(url.searchParams.get("id") ?? "");
+        return send(res, 200, { ok: true });
+      case "GET /api/lsp/log":
+        needAppHeader(req);
+        return send(res, 200, { lines: lsp().logOf(url.searchParams.get("id") ?? "") });
+      case "GET /api/lsp/file":
+        // A file a language server pointed at (a system header, an installed package), read-only.
+        needAppHeader(req);
+        return send(res, 200, await lsp().readFile(url.searchParams.get("id") ?? "", url.searchParams.get("uri") ?? ""));
+      case "POST /api/lsp/lines": {
+        const body = await readJson<{ id?: unknown; items?: unknown }>(req);
+        const items = (Array.isArray(body.items) ? body.items : [])
+          .filter((i): i is { uri: string; line: number } => !!i && typeof (i as { uri?: unknown }).uri === "string" && Number.isInteger((i as { line?: unknown }).line))
+          .map((i) => ({ uri: i.uri, line: Math.max(0, i.line) }));
+        return send(res, 200, { lines: await lsp().lines(String(body.id ?? ""), items) });
       }
       case "GET /api/music": {
         // Made once per version; unchanged since the page's copy: 304, nothing sent.
@@ -1315,10 +1384,10 @@ export function createApp(ctx: AppContext) {
         const q = url.searchParams.get("q") ?? "";
         const mode = modeParam(url);
         const r = rt();
-        r.flushIndex?.();
         // "tag:x" (or "#x") words narrow the results to notes with that tag; on their own they list those notes.
-        const tags: string[] = [];
-        const words = q.replace(/(^|\s)(?:tag:|#)([^\s#]+)/gi, (_m, sp: string, t: string) => (tags.push(t), sp)).trim();
+        const { tags, words } = splitQuery(q);
+        // Tags are read when a note is written (NoteStore), so a search for tags alone doesn't wait for the index.
+        if (words || !tags.length) r.flushIndex?.();
         const inScope = (p: string) => !mode || inMode(p, mode);
         if (!tags.length) return send(res, 200, r.search.search(q, mode ? (p) => inMode(p, mode) : undefined));
         const tagged = (p: string) => {
@@ -1623,7 +1692,7 @@ export function createApp(ctx: AppContext) {
         res.end();
         return;
       }
-      if (err instanceof HttpError || err instanceof PodcastError || err instanceof AudiobookError || err instanceof GenreError || err instanceof ViewerError) return send(res, err.status, { error: err.message });
+      if (err instanceof HttpError || err instanceof PodcastError || err instanceof AudiobookError || err instanceof GenreError || err instanceof ViewerError || err instanceof LspError) return send(res, err.status, { error: err.message });
       if (err instanceof BadPath || err instanceof SettingsError || err instanceof FolderError || err instanceof ProjectGitError) return send(res, 400, { error: err.message });
       if (err instanceof NotFound) return send(res, 404, { error: err.message });
       if (err instanceof Changed || err instanceof Exists) return send(res, 409, { error: err.message });
@@ -1642,6 +1711,13 @@ export function createApp(ctx: AppContext) {
     socket.on("error", () => undefined);
     if (!hostAllowed(req)) return refuse("421 Misdirected Request");
     if (ctx.passwordHash() && (lockedFor(clientKey(req)) || !checkAuth(req))) return refuse("401 Unauthorized");
+    if (url.pathname === "/api/lsp/socket") {
+      // A language server's messages: the ticket comes from POST /api/lsp, which needs the X-Notes-App header.
+      const l = ctx.lsp?.();
+      if (!l) return refuse("403 Forbidden");
+      if (!l.attach(url.searchParams.get("id") ?? "", url.searchParams.get("ticket") ?? "", () => acceptWebSocket(req, socket, head))) refuse("403 Forbidden");
+      return;
+    }
     if (url.pathname !== "/api/terminal/socket") return refuse("404 Not Found");
     const t = ctx.terminals?.();
     if (!t) return refuse("403 Forbidden");

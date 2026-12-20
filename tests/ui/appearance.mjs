@@ -8,7 +8,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import puppeteer from "puppeteer-core";
-import { CHROME } from "./chrome.mjs";
+import { launchOptions } from "./chrome.mjs";
 
 const SHOTS = process.env.SHOTS ?? path.resolve("tests/ui/screenshots");
 const PORT = 4795;
@@ -34,7 +34,7 @@ let log = "";
 server.stdout.on("data", (d) => (log += d));
 for (let i = 0; i < 50 && !log.includes("open:"); i++) await sleep(100);
 
-const browser = await puppeteer.launch({ executablePath: CHROME, headless: true, args: ["--no-sandbox", "--disable-gpu", "--no-proxy-server"] });
+const browser = await puppeteer.launch(launchOptions());
 const page = await browser.newPage();
 await page.setViewport({ width: 1280, height: 800 });
 const errors = [];
@@ -325,7 +325,7 @@ try {
     await page.screenshot({ path: path.join(SHOTS, "38-obsidian-extras.png") });
     // The eye at the start of the tag chips collapses them to itself (remembered), and shows them again.
     await page.keyboard.press("Escape");
-    fs.writeFileSync(path.join(repo, "20261208-120000-tagged.md"), "# Tagged\n\nSome #alpha and #beta here.\n");
+    fs.writeFileSync(path.join(repo, "20261208-120000-tagged.md"), `# Tagged\n\n${"A line of words.\n\n".repeat(150)}One zebra, then some #alpha and #beta here, and #beta again.\n`);
     const chips = () => page.$$eval(".tag-chips:not([hidden]) .tag-chip:not(.tag-eye)", (els) => els.map((e) => e.textContent));
     await waitFor(async () => (await chips()).join() === "#alpha,#beta", "tag chips shown");
     await page.click(".tag-eye");
@@ -335,6 +335,48 @@ try {
     assert.equal(await page.evaluate(() => JSON.parse(localStorage.getItem("notes-app:appearance:v1")).obsTagChipsHidden), true, "remembered on this device");
     await page.click(".tag-eye");
     await waitFor(async () => (await chips()).length === 2, "and shows them again");
+    // A tag button lists the notes with the tag. Picking one opens it at the tag (the first one, selected and in view), not at its top.
+    const was = await page.evaluate(() => document.querySelector(".note-item.active")?.dataset.path ?? null);
+    // What the editor shows selected: the text under CodeMirror's drawn selection (the browser's own
+    // selection isn't kept in step with it in every browser when the note was already showing).
+    const found = () =>
+      page.evaluate(() => {
+        const pane = document.querySelector(".pane.active");
+        const box = pane?.querySelector(".cm-scroller")?.getBoundingClientRect();
+        const drawn = pane?.querySelector(".cm-selectionBackground")?.getBoundingClientRect();
+        let selected = "";
+        const walker = document.createTreeWalker(pane?.querySelector(".cm-content") ?? document.createElement("div"), NodeFilter.SHOW_TEXT);
+        for (let n = drawn && walker.nextNode(); n; n = walker.nextNode()) {
+          for (let i = 0; i < n.length; i++) {
+            const r = document.createRange();
+            r.setStart(n, i);
+            r.setEnd(n, i + 1);
+            const c = r.getBoundingClientRect();
+            const mid = c.top + c.height / 2;
+            if (c.width && c.left >= drawn.left - 1 && c.right <= drawn.right + 1 && mid > drawn.top && mid < drawn.bottom) selected += n.data[i];
+          }
+        }
+        return { title: pane?.querySelector(".pane-title")?.textContent, selected, inView: !!box && !!drawn && drawn.top >= box.top && drawn.bottom <= box.bottom, scrolled: (pane?.querySelector(".cm-scroller")?.scrollTop ?? 0) > 0 };
+      });
+    const results = () => page.$$eval(".note-list .note-item", (els) => els.map((e) => e.querySelector(".note-title").firstChild.textContent));
+    await page.$$eval(".tag-chip", (els) => els.find((e) => e.textContent === "#beta").click());
+    await waitFor(async () => (await results()).join() === "Tagged", "the tag's notes listed");
+    await page.click(".note-list .note-item");
+    await waitFor(async () => JSON.stringify(await found()) === JSON.stringify({ title: "Tagged", selected: "#beta", inView: true, scrolled: true }), "the note opens at the tag");
+    await page.screenshot({ path: path.join(SHOTS, "38c-tag-opens-at-tag.png") });
+    // The same from a search for words: the first of them, with Enter in the search box (the note is showing already).
+    await page.click(".search-input");
+    await page.keyboard.press("Escape");
+    await page.type(".search-input", "zebra");
+    await waitFor(async () => (await results()).join() === "Tagged" && (await page.$(".note-sub mark")) !== null, "found by a word");
+    await page.keyboard.press("Enter");
+    await waitFor(async () => JSON.stringify(await found()) === JSON.stringify({ title: "Tagged", selected: "zebra", inView: true, scrolled: true }), "the note opens at the word");
+    await page.click(".search-input");
+    await page.keyboard.press("Escape");
+    if (was) {
+      await page.click(`.note-item[data-path="${was}"]`);
+      await waitFor(() => page.evaluate((p) => document.querySelector(".note-item.active")?.dataset.path === p, was), "back to the note that was open");
+    }
     fs.rmSync(path.join(repo, "20261208-120000-tagged.md"));
     await openPanel();
     await page.click("input.ap-obsidian");

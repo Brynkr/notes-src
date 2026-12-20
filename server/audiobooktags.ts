@@ -48,7 +48,7 @@ function tidy(list: BookChapter[]): BookChapter[] | undefined {
 // --- MP4 -------------------------------------------------------------------------------------
 
 async function mp4Extras(src: Source): Promise<BookExtras> {
-  const moov = await readMoov(src);
+  const moov = await readMoov(src, false); // narrator and chapters: the cover's bytes aren't needed
   if (!moov) return {};
   const out: BookExtras = {};
   const top = atoms(moov, 0, moov.length);

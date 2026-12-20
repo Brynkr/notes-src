@@ -1,0 +1,40 @@
+/* IDE mode, Comprehensive level (web/idepro.ts). Loaded with it, so notes mode
+   and the Basic level never fetch or parse this. Colours are the theme's. */
+
+/* The Problems panel, under the editors. */
+.ide-bottom { display: flex; flex-direction: column; height: min(32vh, 230px); min-height: 0; border-top: 1px solid var(--divider); background: var(--bg); contain: layout paint style; }
+.ide-bottom[hidden] { display: none; }
+.problems-head { display: flex; align-items: center; gap: 8px; padding: 2px 6px 2px 12px; border-bottom: 1px solid var(--divider); }
+.problems-head h2 { margin: 0; font-size: 12.5px; font-weight: 600; }
+.problems-summary { color: var(--muted); font-size: 12px; }
+.problems-head .spacer { flex: 1; }
+.problems { flex: 1; min-height: 0; overflow-y: auto; padding: 2px 6px 8px; }
+.problems-file { display: flex; align-items: baseline; gap: 6px; padding: 6px 4px 2px; font-size: 13px; font-weight: 600; }
+.problems-name { white-space: nowrap; }
+.problems-dir { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--faint); font-weight: 400; font-size: 12px; }
+.problems-count { color: var(--muted); font-weight: 400; font-size: 11px; background: var(--panel-2); border-radius: 8px; padding: 0 6px; }
+.problems-row { display: flex; align-items: baseline; gap: 6px; width: 100%; padding: 2px 4px 2px 8px; border: 0; background: none; text-align: left; font: inherit; font-size: 12.5px; color: var(--ink); cursor: pointer; border-radius: var(--r-sm); }
+.problems-row:hover { background: var(--panel-2); }
+.problems-row:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+.problems-dot { flex: none; width: 7px; height: 7px; border-radius: 50%; background: var(--bad); transform: translateY(-1px); }
+.problems-dot.problems-warning { background: var(--warn); }
+.problems-dot.problems-info, .problems-dot.problems-hint { background: var(--accent); }
+.problems-msg { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.problems-at { color: var(--faint); font-size: 11px; font-variant-numeric: tabular-nums; }
+
+/* The language server's state, in the status bar. */
+.lsp-status { border: 0; background: none; padding: 0 8px; font: inherit; color: var(--muted); white-space: nowrap; cursor: pointer; border-radius: var(--r-sm); max-width: 38ch; overflow: hidden; text-overflow: ellipsis; }
+.lsp-status:hover { color: var(--ink); background: var(--panel-2); }
+.lsp-status[hidden] { display: none; }
+.lsp-problems[aria-pressed="true"] { color: var(--ink); background: var(--panel-2); }
+.lsp-status[data-state="missing"], .lsp-status[data-state="stopped"], .lsp-problems[data-worst="warning"] { color: var(--warn); }
+.lsp-problems[data-worst="error"] { color: var(--bad); }
+.lsp-hint { padding: 0 8px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 60ch; }
+.lsp-hint[hidden] { display: none; }
+
+/* A file outside the open folders, read-only. */
+.peek-titles { display: grid; gap: 1px; min-width: 0; }
+.peek-title { font-size: 14px; font-family: var(--mono); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; direction: rtl; text-align: left; }
+.peek-body { flex: 1; min-height: 0; overflow: hidden; }
+.peek-body .cm-editor { height: 100%; }
+.peek-error { padding: 16px; }

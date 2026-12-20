@@ -9,6 +9,7 @@ A Git-backed Markdown notes app for one owner on Windows, Linux, macOS and a Ras
 - Notes are `.md` files in a git repo. The server syncs them by running the system `git` binary.
 - The desktop opens a small native window (`desktop/`: WebView2, WebKitGTK, WKWebView). The phone uses the Pi's web UI over Tailscale. KindleHub (a KOReader plugin) talks to `docs/API.md`.
 - Two modes: notes in `Home/` and `Work/`. IDE mode turns the sidebar into a file tree for code, including "outside folders" that aren't in the repo.
+- IDE mode has two levels (Settings → IDE mode, per device): **Basic**, the fast editor, and **Comprehensive**, which adds language servers (clangd, Pyright) for C, C++ and Python: problems, completions, go to definition, references, rename, formatting, quick fixes. Desktop only. Nothing of Comprehensive is loaded or run in Basic or in notes mode.
 - Two viewer modes beside IDE mode in the top bar (desktop only, read-only): an image viewer in the spirit of FastStone (folders, thumbnails, one picture over the window) and a PDF viewer in the spirit of SumatraPDF (tabs, bookmarks, find; pdf.js). They browse any folder on this computer.
 - Optional add-ons, all desktop only: terminal, music player, podcast player, audiobook player.
 - Jama reader add-on (per device, off by default, Work mode only): Ctrl+click a Jama ID to read the whole item in a panel beside the note (text, fields, path, children, trace links); read-only, through Jama's REST API with the API client the hover previews use.
@@ -53,10 +54,11 @@ The biggest files are marked ⚠. Search them with Grep and read line ranges rat
 - `notes.ts` ⚠: `NoteStore`, the single write path. Worktree lock, `baseHash` conflict check, `.trash`, images, order file, podcast files, folder list.
 - `git.ts`: the only place git is spawned (`Git.run` / `Git.exclusive` queue; `log`, `show`, `cat-file` and `ls-tree` have a second lane so history doesn't wait behind a fetch). A timeout kills git and its transport. Classifies errors.
 - `sync.ts`: `SyncEngine` (commit, fetch, merge, conflict copies, merges `.notes-order` and podcast files, push and retry) and `SyncScheduler` (idle, interval, focus, shutdown).
-- `watcher.ts` (fs.watch and rescans), `search.ts` (FTS5), `settings.ts` (validate, clone or adopt, remote), `config.ts` (config, flags, dirs, password hash).
+- `watcher.ts` (file watching and rescans: on Linux `TreeWatcher`, one watch per folder, because Node's own recursive watch there lists a folder again on every change; elsewhere the system's recursive watch), `search.ts` (FTS5; snippets for a typed prefix are asked for by the words it stands for, `spelledOut`), `settings.ts` (validate, clone or adopt, remote), `config.ts` (config, flags, dirs, password hash).
 - `log.ts` (event log), `diagnostics.ts` (route timings), `appwindow.ts` (opening the native window), `sea.ts` (single-executable mode).
 - `confluence.ts`: `ConfluenceClient` (Cloud v2 / Data Center v1 REST, Basic or Bearer) and `ConfluenceSync` (link, pull/push/conflict per note, 3 s after a save; state in `confluence.json`). `dictation.ts`: runs whisper.cpp on posted WAV, one at a time.
 - IDE mode: `folders.ts` (outside folders), `projectgit.ts` (git for those: commit, pull, push; never destructive), `editorconfig.ts`.
+- IDE mode, Comprehensive level: `lsp.ts` (`LanguageServers`: finds clangd / Pyright / pylsp on this computer, starts one per session when a page connects, and relays the Language Server Protocol between a WebSocket and the server's stdio; which files the page may read through it; made only when a page first asks).
 - Viewer modes: `viewer.ts` (`ViewerFiles`: list a folder on this computer, name a picture or PDF for `sendFile`; nothing else is ever sent, nothing is written).
 - Add-ons: `terminal.ts` and `ws.ts` (PTY helper and WebSocket), `music.ts`, `musictags.ts` (library and tag readers) and `musicwrite.ts` (writes edited tags into the owner's files; loaded on first edit), `musicgenres.ts` (artists' genres, kept in the notes repo; read only when a page asks), `podcasts.ts` ⚠ and `feeds.ts` (podcast library, Apple directory, RSS/Atom/OPML parser), `audiobooks.ts` and `audiobooktags.ts` (audiobook library: files grouped into books, positions, cache; chapters and narrator from M4B and MP3; nothing read until a page asks), `hotkeys.ts` (system-wide keys via `notes-hotkeys.exe`), `sysvolume.ts` (watches the computer's volume while a window plays, for pause at 0: `notes-volume.exe`, `wpctl`/`pactl`/`amixer` (read when `pactl subscribe` says the output changed, else once a second), `osascript`), `jama.ts` (`JamaClient`: Jama's REST API for the hover previews and the reader; every request to Jama goes through it: four at a time, ten at once and then four a second, one sign-in shared, the wait Jama asks for on a 429), `jamareader.ts` (`JamaReader`: whole items, the lists around them, search and pictures for the Jama reader; what it has read is kept in memory and in `jama-cache/`, given at once and marked `stale` when old; each part Jama refuses is left out and named rather than failing the item), `secrets.ts`.
 
@@ -66,6 +68,7 @@ The biggest files are marked ⚠. Search them with Grep and read line ranges rat
 - `viewer.ts` (which files the viewer modes open, file-manager order, joining and splitting paths with either separator).
 - `jamarich.ts` (Jama's rich-text HTML parsed into a small safe tree, which is all the page ever gets of it).
 - `confluence.ts` (Confluence storage XHTML ↔ Markdown; unknown blocks pass through as ```` ```confluence ```` fences), `projectlog.ts` (project log front matter, meeting notes, the generated log section), `calc.ts` (the calculator's BigInt expression parser).
+- `searchquery.ts` (how a search box query is read: its `tag:` words, its plain words, and where the words are in a text; the server runs the search with it, the page uses it to open a note picked from the results at the match).
 - `order.ts` (sidebar order file and its merge), `podcastsync.ts` (podcast file and its merge), `musicgenres.ts` (the genres file and its merge), `musicdupes.ts` (finding duplicate songs), `conflicts.ts`, `diff.ts`, `grep.ts`, `gitproblems.ts`, `podcasts.ts` (genres, countries), `version.ts`.
 
 **web/**
@@ -79,6 +82,7 @@ The biggest files are marked ⚠. Search them with Grep and read line ranges rat
 - `appearance/prefs.ts` (every per-device pref, with validation) and `themes.ts` (colours, contrast-checked). `keys/keys.ts` is the rebindable key table.
 - Obsidian extras (Appearance switch; both load on demand): `editor/obsidian.ts` (hover preview, heading completion, #tags, callouts, folding) and `obsidianapp.ts` (word count, link-rename offer, templates, random note). Pure helpers in `shared/markdown.ts` (tags, headings, templates) and `shared/links.ts` (`renameLinks`, `findMentions`).
 - `pauseatzero.ts`: pause at volume 0 for the players (music, podcasts, audiobooks) (their own volume, and the computer's from `system-volume` events; wired in `main.ts`).
+- IDE mode's Comprehensive level, all on demand: `idepro.ts` (the chunk's entry: `createIdePro(deps)` gives `IdePro`, with `stop()` undoing everything; going to places, edits across files, the Problems panel, the status bar) and `pro/`: `lsp/client.ts` (JSON-RPC over the WebSocket), `lsp/manager.ts` (one server per language per folder, documents kept in step, restarts, problems by file), `lsp/editor.ts` (the CodeMirror extension and the commands), `lsp/convert.ts` (pure: positions, edits, addresses, snippets, Markdown; unit-tested), `lsp/protocol.ts` (types), `problems.ts`, `peek.ts` (a read-only file). It plugs into start-up code in three places only: `proSlot` / `setProExtension` in `editor/cm.ts`, `editor/prohooks.ts` (the key table's commands call `proHooks.run`, null until loaded), and `applyIdePro()` in `main.ts`. `static/idepro.css` loads with it.
 - `native.ts` (requests to the desktop window: folder pickers, the window icon, and the clipboard's image for pastes in the Linux window, whose WebKitGTK hides it from the page), `perfmon.ts`, `errorlog.ts`, `ide.ts` (the IDE chunk's entry).
 
 **Elsewhere**
@@ -90,6 +94,7 @@ The biggest files are marked ⚠. Search them with Grep and read line ranges rat
 
 - **Typing → disk → GitHub:** the page's buffer autosaves through `PUT /api/note` with `baseHash`. `NoteStore.write` takes the worktree lock and checks the hash (409 if the file changed underneath). Then `runtime.saved()` queues indexing and `scheduler.noteSaved()`. The scheduler commits, fetches, merges and pushes after an idle gap. Fetch and push never hold the worktree lock.
 - **Changes from elsewhere:** a merge emits `merged(paths)`. The runtime pokes the watcher, which emits `note-changed` and `notes-changed`. A changed `.notes-order` emits `order-changed`; changed `.podcasts/` files make Podcasts re-read the repo.
+- **Picking a search result:** the sidebar passes the search along with the path; `showFound` (`web/main.ts`) finds the first of the words (`findWords`), else the tag (`findTag` in `shared/markdown.ts`), and `PaneGrid.selectInActive` selects it. `Pane.selectAt` is the one way to open at a place (find in files, go to definition and heading links use it too).
 - **Conflicts:** a conflict copy `name (conflict YYYY-MM-DD host).md` is kept beside the note, never with markers. Order and podcast files are merged instead.
 - **Add-on pattern** (music, podcasts and audiobooks; copy it for a new one):
   - A pref switch in `prefs.ts`, plus its row in `ui/appearance.ts`.
@@ -107,6 +112,7 @@ The biggest files are marked ⚠. Search them with Grep and read line ranges rat
   - a wrapper in `web/api.ts`
   - a row in `docs/API.md` (other clients depend on it)
   - a test in `tests/server/http.test.ts`.
+- **Something new in IDE mode's Comprehensive level:** it goes in `web/pro/` (or `web/idepro.ts`), never in a module start-up loads; a command gets a `runPro("name")` entry in `editor/commands.ts` and a `case` in `idepro.ts`'s `run`. After a change, check start-up didn't grow: `tests/ui/idepro.mjs`'s first step fails if Basic fetches any of it.
 - **A new command or key:** an `app("id", "Label", ["Ctrl-…"], fn)` entry in `web/main.ts`'s command table (it then shows in the palette and Settings → Keyboard).
 
 ## Tests: which, and reading them cheaply
@@ -116,13 +122,15 @@ The biggest files are marked ⚠. Search them with Grep and read line ranges rat
 | `npm run typecheck` | everything (tsc) | ~20 s |
 | `npm test` | `tests/{shared,server,sync,web}` with node:test; real git in temp repos | ~1–2 min |
 | `node --test tests/server/podcasts.test.ts` | one file (add `--test-name-pattern=…` for one test) | seconds |
-| `npm run test:ui` | build, then headless Chrome: smoke, features, offline, appearance, ide, extras, viewers, jama, perf | ~18 min |
+| `npm run test:ui` | build, then headless Chrome: smoke, features, offline, appearance, ide, idepro, extras, viewers, jama, perf | ~18 min |
 | `node tests/ui/extras.mjs` (after `node scripts/build.mjs`) | one UI suite (`viewers.mjs`: the two viewer modes) | 2–5 min |
+| `FIREFOX=/snap/firefox/current/usr/lib/firefox/firefox node tests/ui/idepro.mjs` | a suite in headless Firefox, on a PC without Chrome (every suite but `perf.mjs` starts its browser with `launchOptions()` from `tests/ui/chrome.mjs`; `ide.mjs`, `idepro.mjs`, `appearance.mjs` and `features.mjs` pass; `smoke.mjs` stops at its dark-mode step, which needs Chrome; `offline.mjs`, `extras.mjs` and `viewers.mjs` stop for reasons in HANDOVER's 20 Dec merge entry) | 1–2 min |
 | `npm run test:perf` | budgets (2,000 notes, an 8,000-line note, 10k songs) | ~5 min |
 
 - **Keep output small.** For example, `npm test 2>&1 | grep -E "^ℹ (tests|pass|fail)|^not ok|✖"`. UI suites print one line per step: grep for `FAILED|All .* passed`. Run long suites in the background and write the log to a file.
 - **Fakes, nothing online:**
   - `tests/fakejama.mjs` (token, lookups, items, children, relationships, item types, pick lists, files; it can be made slow, busy or unwilling), `tests/fakeconfluence.mjs` (Cloud and Data Center page API), `tests/fakewhisper.mjs` (stands in for whisper-cli)
+  - `tests/fakelsp.mjs`: a language server (what it answers is in its header). `NOTES_LSP_COMMANDS` points the app at it.
   - `tests/fakepodcasts.mjs`: feeds, audio, the directory. `NOTES_PODCAST_DIRECTORY` points the app at it.
   - `tests/musicfiles.ts`, `tests/audiobookfiles.ts` (M4B with either kind of chapters, MP3 with CHAP frames)
   - `tests/viewerfiles.mjs`: PNGs of any size, an SVG, and a PDF with text, bookmarks and a link

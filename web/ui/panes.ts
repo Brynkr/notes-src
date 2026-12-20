@@ -71,6 +71,15 @@ function storeOpen(key: string, open: boolean): void {
   }
 }
 
+/** A range for Pane.selectAt to select: 1-based line, 0-based column. `done` once it has been. */
+interface SelectWanted {
+  path: string;
+  line: number;
+  col: number;
+  len: number;
+  done: boolean;
+}
+
 class Pane {
   readonly id: string;
   readonly el: HTMLElement;
@@ -531,6 +540,8 @@ class Pane {
   async show(state: PaneState): Promise<void> {
     const seq = ++this.loadSeq;
     this.notePath = state.notePath;
+    // A place wanted in the note this pane has just left is no longer wanted.
+    if (this.selectWanted && this.selectWanted.path !== state.notePath) this.selectWanted = null;
     this.teardown();
     void this.loadBacklinks();
     this.renderConflictStrip();
@@ -566,28 +577,42 @@ class Pane {
       prefs: this.deps.editorPrefs(),
     });
     const view = this.editor.view;
+    // A place asked for before the note showed (selectAt): gone to now, so the note's first frame is already there.
+    if (this.selectWanted) this.selectNow(this.selectWanted);
     requestAnimationFrame(() => {
-      view.scrollDOM.scrollTop = state.scrollTop;
+      // Back where this tab was left, unless selectAt has put it somewhere since (this would undo its scroll).
+      if (this.selectedIn !== view) view.scrollDOM.scrollTop = state.scrollTop;
       if (this.deps.workspace.state.activePaneId === this.id) view.focus();
     });
     this.refreshHeader();
   }
 
+  /** What selectAt is waiting to select, and the editor it last selected in. */
+  private selectWanted: SelectWanted | null = null;
+  private selectedIn: EditorView | null = null;
+
   /** Select a range (1-based line, 0-based column) once `path` is showing here; false if it never shows. */
   async selectAt(path: string, line: number, col: number, len: number): Promise<boolean> {
-    for (let i = 0; i < 60; i++) {
-      const view = this.editor?.view;
-      if (view && this.notePath === path && this.buffer?.path === path) {
-        const doc = view.state.doc;
-        const l = doc.line(Math.max(1, Math.min(line, doc.lines)));
-        const from = Math.min(l.from + col, l.to);
-        view.dispatch({ selection: { anchor: from, head: Math.min(from + len, l.to) }, effects: EditorView.scrollIntoView(from, { y: "center" }) });
-        view.focus();
-        return true;
-      }
-      await new Promise((r) => setTimeout(r, 50));
-    }
-    return false;
+    const want: SelectWanted = { path, line, col, len, done: false };
+    this.selectWanted = want;
+    // show() does it the moment the note's editor is made; this loop is for a note that is slow to come, or never does.
+    for (let i = 0; i < 60 && this.selectWanted === want && !this.selectNow(want); i++) await new Promise((r) => setTimeout(r, 50));
+    if (this.selectWanted === want) this.selectWanted = null;
+    return want.done;
+  }
+
+  private selectNow(want: SelectWanted): boolean {
+    const view = this.editor?.view;
+    if (!view || this.notePath !== want.path || this.buffer?.path !== want.path) return false;
+    const doc = view.state.doc;
+    const l = doc.line(Math.max(1, Math.min(want.line, doc.lines)));
+    const from = Math.min(l.from + want.col, l.to);
+    view.dispatch({ selection: { anchor: from, head: Math.min(from + want.len, l.to) }, effects: EditorView.scrollIntoView(from, { y: "center" }) });
+    view.focus();
+    this.selectedIn = view;
+    want.done = true;
+    if (this.selectWanted === want) this.selectWanted = null;
+    return true;
   }
 
   focus(): void {
@@ -772,6 +797,7 @@ class Pane {
     this.editor?.destroy();
     this.editor = null;
     this.buffer = null;
+    this.selectedIn = null;
   }
 
   destroy(): void {
