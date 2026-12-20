@@ -47,6 +47,15 @@ interface CacheEntry {
 interface CacheFile {
   version: 2;
   roots: Record<string, Record<string, CacheEntry>>;
+  /** Each folder's pictures (cover.jpg…) as last seen: names, times and sizes, hashed. A change renews the covers' token. */
+  pictures?: Record<string, string>;
+}
+
+/** cover.jpg, Folder.png…: a picture that stands for the songs beside it. */
+function isFolderPicture(name: string): boolean {
+  const lower = name.toLowerCase();
+  const dot = lower.lastIndexOf(".");
+  return dot > 0 && COVER_EXTS.includes(lower.slice(dot)) && COVER_NAMES.includes(lower.slice(0, dot));
 }
 
 /** Run `fn` over `items`, `limit` at a time. */
@@ -229,6 +238,21 @@ export class MusicLibrary {
 
   private editing: Promise<unknown> = Promise.resolve();
 
+  /**
+   * A scan found what tag edits that never finished left behind (a song stepped aside under another
+   * name is missing from the library until it's back): cleared up in turn with edits, so never during
+   * one, and the folders read again if a song was put back. It used to wait for the next edit there.
+   */
+  private recoverLeftovers(dirs: string[]): void {
+    const run = this.editing.then(async () => {
+      const { recoverTagEdits } = await import("./musicwrite.ts");
+      let restored = 0;
+      for (const dir of dirs) restored += (await recoverTagEdits(dir).catch(() => ({ restored: [] as string[] }))).restored.length;
+      if (restored) void this.rescan();
+    });
+    this.editing = run.catch(() => undefined);
+  }
+
   private async applyEdits(edits: { id: string; tags: MusicTagEdit }[]): Promise<MusicTagResultDto> {
     const { validPatch, writeTags, TagWriteError } = await import("./musicwrite.ts");
     const changed = new Map<string, MusicTrackDto>();
@@ -294,6 +318,16 @@ export class MusicLibrary {
     return null;
   }
 
+  /** The pictures' signatures as last written (see CacheFile.pictures). */
+  private readPictures(): Record<string, string> {
+    try {
+      const c = JSON.parse(fs.readFileSync(this.cacheFile, "utf8")) as Partial<CacheFile>;
+      return c.pictures && typeof c.pictures === "object" ? c.pictures : {};
+    } catch {
+      return {};
+    }
+  }
+
   private readCache(): Record<string, Record<string, CacheEntry>> {
     try {
       const c = JSON.parse(fs.readFileSync(this.cacheFile, "utf8")) as Partial<CacheFile> & { folder?: unknown; entries?: unknown };
@@ -306,20 +340,23 @@ export class MusicLibrary {
     return {};
   }
 
-  private writeCache(roots: Record<string, Record<string, CacheEntry>>): void {
+  private writeCache(roots: Record<string, Record<string, CacheEntry>>, pictures: Record<string, string>): void {
     try {
       fs.mkdirSync(path.dirname(this.cacheFile), { recursive: true });
       const tmp = this.cacheFile + ".tmp";
-      fs.writeFileSync(tmp, JSON.stringify({ version: 2, roots } satisfies CacheFile));
+      fs.writeFileSync(tmp, JSON.stringify({ version: 2, roots, pictures } satisfies CacheFile));
       fs.renameSync(tmp, this.cacheFile);
     } catch {
       /* only a cache */
     }
   }
 
-  /** The audio files under `root` ("/"-separated, sorted, at most `room`), reading folders in parallel. */
-  private async walk(root: string, gen: number, room: number): Promise<string[]> {
+  /** The audio files under `root` ("/"-separated, sorted, at most `room`), reading folders in parallel; and the folders' pictures (cover.jpg…). */
+  private async walk(root: string, gen: number, room: number): Promise<{ files: string[]; pictures: string[]; leftovers: string[] }> {
     const files: string[] = [];
+    const pictures: string[] = [];
+    /** Folders with files a tag edit left behind (it never finished: a crash, a power cut). */
+    const leftovers = new Set<string>();
     const queue: string[] = [""];
     let active = 0;
     await new Promise<void>((resolve) => {
@@ -333,10 +370,12 @@ export class MusicLibrary {
             .then(
               (entries) => {
                 for (const e of entries) {
+                  if (e.name.startsWith(".notes-tags-") && e.isFile()) leftovers.add(rel);
                   if (e.name.startsWith(".")) continue;
                   const r = rel ? `${rel}/${e.name}` : e.name;
                   if (e.isDirectory()) queue.push(r);
                   else if (e.isFile() && audioType(e.name)) files.push(r);
+                  else if (e.isFile() && isFolderPicture(e.name)) pictures.push(r);
                 }
               },
               () => undefined, // unreadable folder: skip it
@@ -351,7 +390,17 @@ export class MusicLibrary {
       pump();
     });
     // Folders finish in any order: sort, so the same files always come out the same way.
-    return files.sort().slice(0, room);
+    return { files: files.sort().slice(0, room), pictures: pictures.sort(), leftovers: [...leftovers].map((rel) => (rel ? path.join(root, ...rel.split("/")) : root)) };
+  }
+
+  /** A folder's pictures as names, times and sizes, hashed: a cover.jpg swapped in shows as a change. */
+  private async picturesSig(root: string, pictures: string[]): Promise<string> {
+    const parts: string[] = new Array(pictures.length);
+    await eachLimited(pictures, PARALLEL, async (rel, i) => {
+      const st = await fsp.stat(path.join(root, ...rel.split("/"))).catch(() => null);
+      parts[i] = st ? `${rel}\u0000${Math.round(st.mtimeMs)}\u0000${st.size}` : "";
+    });
+    return createHash("sha1").update(parts.join("\n")).digest("hex").slice(0, 16);
   }
 
   private async scan(gen: number): Promise<void> {
@@ -359,6 +408,10 @@ export class MusicLibrary {
     if (!roots.length) return;
     const cache = this.readCache();
     const nextCache: Record<string, Record<string, CacheEntry>> = {};
+    const pictures = this.readPictures();
+    const nextPictures: Record<string, string> = {};
+    let picturesChanged = false;
+    const leftovers: string[] = [];
     const missing: string[] = [];
     const found: (MusicTrackDto | undefined)[] = [];
     const seen = new Set<string>();
@@ -374,9 +427,16 @@ export class MusicLibrary {
         // Gone, maybe for now (a drive unplugged): its songs aren't listed, but its tags stay cached for when it's back.
         missing.push(root);
         if (cache[root]) nextCache[root] = cache[root];
+        if (pictures[root]) nextPictures[root] = pictures[root];
         continue;
       }
-      const files = await this.walk(root, gen, MAX_FILES - found.length);
+      const walked = await this.walk(root, gen, MAX_FILES - found.length);
+      const files = walked.files;
+      leftovers.push(...walked.leftovers);
+      if (this.generation !== gen) return;
+      // Folder pictures are no song's tags: watched here, so a replaced cover.jpg shows (covers are kept by the browser for good).
+      nextPictures[root] = await this.picturesSig(root, walked.pictures);
+      if (nextPictures[root] !== pictures[root]) picturesChanged = true;
       if (this.generation !== gen) return;
       const before = cache[root] ?? {};
       const entries: Record<string, CacheEntry> = {};
@@ -425,9 +485,10 @@ export class MusicLibrary {
     if (this.generation !== gen) return;
     this.missing = missing;
     this.publish(found);
-    if (dirty || this.freshCovers || Object.keys(cache).some((k) => !(k in nextCache))) {
+    if (leftovers.length) this.recoverLeftovers(leftovers);
+    if (dirty || picturesChanged || this.freshCovers || Object.keys(cache).some((k) => !(k in nextCache))) {
       this.freshCovers = false;
-      this.writeCache(nextCache);
+      this.writeCache(nextCache, nextPictures);
       this.covers = this.cacheTime() ?? Date.now();
     }
   }
@@ -444,8 +505,8 @@ export class MusicLibrary {
   /**
    * A token for cover addresses (`GET /api/music/cover?id=…&v=<token>`, then kept by the browser for
    * good): it changes when a picture may have, which is when a scan finds a song added, changed or
-   * gone, and when a rescan is asked for (a cover.jpg swapped shows in no song's file). It is the
-   * tag cache's time, so a restart with nothing changed keeps it.
+   * gone, or a folder picture (cover.jpg…) added, changed or gone, and when a rescan is asked for.
+   * It is the tag cache's time, so a restart with nothing changed keeps it.
    */
   get coverVersion(): number {
     return this.covers;

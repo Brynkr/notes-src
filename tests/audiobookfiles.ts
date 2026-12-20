@@ -111,8 +111,11 @@ export function m4b(seconds: number, o: M4bOptions = {}): Buffer {
   return Buffer.concat([ftyp, atom("mdat", mdatBody), atom("moov", atom("mvhd", mvhd), ...traks, atom("udta", ...udta))]);
 }
 
-/** MP3 with an ID3v2.3 (or 2.4) tag: text frames and CHAP frames ([seconds, title]), then `frames` MPEG frames (38 to a second). */
-export function mp3Book(textFrames: [string, string][], chapters: [number, string][], frames = 38, version: 3 | 4 = 3): Buffer {
+/**
+ * MP3 with an ID3v2.3 (or 2.4) tag: text frames and CHAP frames ([seconds, title]), then `frames` MPEG frames (38 to a second).
+ * "4plain": a 2.4 tag with plain frame sizes, as old iTunes wrote them.
+ */
+export function mp3Book(textFrames: [string, string][], chapters: [number, string][], frames = 38, version: 3 | 4 | "4plain" = 3): Buffer {
   const size = (n: number) => (version === 4 ? syncsafe(n) : u32be(n));
   const frame = (id: string, body: Buffer) => Buffer.concat([Buffer.from(id, "latin1"), size(body.length), Buffer.alloc(2), body]);
   const textFrame = (id: string, value: string) => frame(id, Buffer.concat([Buffer.from([3]), Buffer.from(value, "utf8")]));
@@ -122,5 +125,5 @@ export function mp3Book(textFrames: [string, string][], chapters: [number, strin
     parts.push(frame("CHAP", Buffer.concat([Buffer.from(`ch${i}\0`, "latin1"), u32be(ms), u32be(ms + 1000), u32be(0xffffffff), u32be(0xffffffff), ...(title ? [textFrame("TIT2", title)] : [])])));
   });
   const body = Buffer.concat([...parts, Buffer.alloc(16)]); // some padding
-  return Buffer.concat([Buffer.from("ID3"), Buffer.from([version, 0, 0]), syncsafe(body.length), body, mp3Frames(frames)]);
+  return Buffer.concat([Buffer.from("ID3"), Buffer.from([version === 3 ? 3 : 4, 0, 0]), syncsafe(body.length), body, mp3Frames(frames)]);
 }

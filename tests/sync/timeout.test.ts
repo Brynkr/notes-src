@@ -158,7 +158,7 @@ describe("a hung connection", () => {
 });
 
 describe("the scheduler after it's stopped (a late request after Settings changed the notes folder)", () => {
-  test("noteSaved() and focus() ask for nothing", async () => {
+  test("noteSaved(), focus() and now() ask for nothing", async () => {
     const A = world.machine("A");
     A.write("a.md", "# A\n");
     assert.equal((await A.sync()).state, "synced");
@@ -171,6 +171,8 @@ describe("the scheduler after it's stopped (a late request after Settings change
     A.write("a.md", "# A\n\nsaved through a request that was still on its way\n");
     sched.noteSaved();
     sched.focus();
+    const st = await sched.now(); // "Sync now" from a page that hasn't heard yet
+    assert.equal(st, A.engine.status, "answers with the status as it is");
     await wait(200);
     assert.equal(asked, 0, "no sync on the old folder");
     assert.equal(sh(A.dir, "status", "--porcelain").trim(), "M a.md", "left as it was: not committed by a stopped scheduler");

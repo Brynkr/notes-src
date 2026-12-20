@@ -64,6 +64,23 @@ describe("audiobook chapters and narrator", () => {
     );
   });
 
+  test("MP3: chapters after a big frame in a 2.4 tag with plain sizes (old iTunes), and in a proper one", async () => {
+    const big: [string, string][] = [["TXXX", "x".repeat(600)]]; // over 127 bytes: the two size readings differ
+    await withFiles(
+      {
+        "plain.mp3": mp3Book([...big, ["TCOM", "Old iTunes"]], [[0, "One"], [42, "Two"]], 38, "4plain"),
+        "proper.mp3": mp3Book([...big, ["TCOM", "New tagger"]], [[0, "One"], [42, "Two"]], 38, 4),
+      },
+      async (dir) => {
+        for (const [f, narrator] of [["plain.mp3", "Old iTunes"], ["proper.mp3", "New tagger"]]) {
+          const x = await readBookExtras(path.join(dir, f));
+          assert.deepEqual(x.chapters, [{ title: "One", start: 0 }, { title: "Two", start: 42 }], f);
+          assert.equal(x.narrator, narrator, f);
+        }
+      },
+    );
+  });
+
   test("files with no chapters, other formats, cut-short and missing files: nothing, and no error", async () => {
     const whole = m4b(600, { nero: [[0, "A"], [10, "B"]], track: [[0, "A"], [10, "B"]] });
     await withFiles(

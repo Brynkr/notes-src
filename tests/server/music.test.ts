@@ -3,6 +3,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { describe, test } from "node:test";
 import { MusicLibrary, trackDto } from "../../server/music.ts";
+import { tagEditNames } from "../../server/musicwrite.ts";
 import { readCover, readTags } from "../../server/musictags.ts";
 import { tempDir } from "../helpers.ts";
 import { flac, id3Tag, id3Text, id3v1, id3v23, m4a, mp3Frames, opus, PNG, wav } from "../musicfiles.ts";
@@ -239,6 +240,32 @@ describe("music library", () => {
     );
   });
 
+  test("a song a crashed tag edit left stepped aside is put back by the next scan, and listed", async () => {
+    await withFiles({ "Lab/01 - Beep.wav": wav(1, { title: "Beep" }) }, async (dir) => {
+      const cacheFile = path.join(dir, "..", path.basename(dir) + "-aside-cache.json");
+      try {
+        // An edit of Boop stepped its original aside (Windows), then the app died before the swap.
+        const boop = path.join(dir, "Lab", "02 - Boop.wav");
+        const { aside } = tagEditNames(boop, Date.now() - 60 * 60_000);
+        fs.writeFileSync(aside!, wav(1, { title: "Boop" }));
+        const lib = new MusicLibrary({ cacheFile });
+        lib.setFolder(path.join(dir, "Lab"));
+        await lib.idle();
+        const t0 = Date.now();
+        while (!lib.list().tracks.some((t) => t.title === "Boop") && Date.now() - t0 < 5000) {
+          await new Promise((r) => setTimeout(r, 50));
+          await lib.idle();
+        }
+        assert.deepEqual(lib.list().tracks.map((t) => t.title).sort(), ["Beep", "Boop"], "put back and listed, with no edit in that folder");
+        assert.ok(fs.existsSync(boop));
+        assert.deepEqual(fs.readdirSync(path.join(dir, "Lab")).sort(), ["01 - Beep.wav", "02 - Boop.wav"]);
+      } finally {
+        fs.rmSync(cacheFile, { force: true });
+        fs.rmSync(cacheFile.replace(/\.json$/, ".hidden.json"), { force: true });
+      }
+    });
+  });
+
   test("the covers' token (for addresses a page may keep for good): the same until pictures may have changed, and across a restart", async () => {
     await withFiles({ "Lab/01 - Beep.wav": wav(1, { title: "Beep" }), "Lab/cover.png": PNG }, async (dir) => {
       const cacheFile = path.join(dir, "..", path.basename(dir) + "-cache.json");
@@ -269,6 +296,21 @@ describe("music library", () => {
         assert.ok(v3 > v2);
         const third = new MusicLibrary({ cacheFile });
         assert.equal(third.coverVersion, v3, "known straight from the cache file, before any scan");
+        // A folder picture replaced, then one added: the app's own scan finds each (no song changed, no Rescan asked for).
+        await new Promise((r) => setTimeout(r, 20));
+        fs.writeFileSync(path.join(dir, "Lab", "cover.png"), Buffer.concat([PNG, Buffer.from("changed")]));
+        await again.rescan();
+        const v4 = again.coverVersion;
+        assert.ok(v4 > v3, "cover.png replaced");
+        await new Promise((r) => setTimeout(r, 20));
+        fs.writeFileSync(path.join(dir, "Lab", "Folder.JPG"), PNG);
+        fs.writeFileSync(path.join(dir, "Lab", "notes.txt"), "not a picture");
+        await again.rescan();
+        const v5 = again.coverVersion;
+        assert.ok(v5 > v4, "a picture added");
+        // Nothing else changed: the same again.
+        await again.rescan();
+        assert.equal(again.coverVersion, v5);
       } finally {
         fs.rmSync(cacheFile, { force: true });
         fs.rmSync(cacheFile.replace(/\.json$/, ".hidden.json"), { force: true });

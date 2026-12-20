@@ -589,7 +589,9 @@ export class SyncScheduler {
     this.auto();
   }
 
+  /** "Sync now". Once stopped (the final sync has run, or Settings is swapping folders) it starts no other: the status as it is. */
   now(): Promise<SyncStatus> {
+    if (this.stopped) return Promise.resolve(this.engine.status);
     return this.engine.request();
   }
 

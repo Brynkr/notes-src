@@ -194,7 +194,7 @@ function terminator(b: Buffer, from: number, enc: number): [number, number] {
  * Do ID3v2.4 frames run cleanly from `pos` to the tag's end (or to zero
  * padding) when their sizes are read this way? Only frame headers are read.
  */
-async function framesRunToEnd(src: Source, pos: number, limit: number, plain: boolean): Promise<boolean> {
+export async function framesRunToEnd(src: Source, pos: number, limit: number, plain: boolean): Promise<boolean> {
   for (let n = 0; n < 4096; n++) {
     if (pos === limit) return true;
     if (pos + 10 > limit) return restIsZero(src, pos, limit);

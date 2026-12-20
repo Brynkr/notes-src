@@ -5,7 +5,7 @@
 //            from ©nrt, else the composer (©wrt), where audiobook tools put it
 //   MP3      ID3v2.3/2.4 CHAP frames; the narrator from TCOM (composer)
 
-import { atoms, clean, decodeText, readMoov, syncsafe, withFile, type Atom, type Source } from "./musictags.ts";
+import { atoms, clean, decodeText, framesRunToEnd, readMoov, syncsafe, withFile, type Atom, type Source } from "./musictags.ts";
 
 export interface BookChapter {
   title: string;
@@ -205,7 +205,10 @@ async function id3Extras(src: Source): Promise<BookExtras> {
     }
     return win.subarray(pos - winAt, pos - winAt + len);
   };
-  const frameSize = (b: Buffer, at: number) => (ver === 4 ? syncsafe(b, at) : b.readUInt32BE(at));
+  // 2.4 sizes are syncsafe, but old iTunes wrote plain ones: decided at the first frame where the two
+  // readings differ, as the music tag reader does (read the wrong way, CHAP frames after a picture were lost).
+  let plainSizes: boolean | null = null;
+  const frameSize = (b: Buffer, at: number) => (ver === 4 && !plainSizes ? syncsafe(b, at) : b.readUInt32BE(at));
   let pos = 10;
   if (h[5] & 0x40) {
     const e = await get(pos, 4);
@@ -218,6 +221,9 @@ async function id3Extras(src: Source): Promise<BookExtras> {
     const fh = await get(pos, 10);
     if (fh.length < 10 || fh[0] === 0) break; // the end of a cut-short file, or padding
     const id = fh.subarray(0, 4).toString("latin1");
+    if (ver === 4 && plainSizes === null && fh.readUInt32BE(4) !== syncsafe(fh, 4)) {
+      plainSizes = !(await framesRunToEnd(src, pos, limit, false)) && (await framesRunToEnd(src, pos, limit, true));
+    }
     const len = frameSize(fh, 4);
     const body = pos + 10;
     pos = body + len;
