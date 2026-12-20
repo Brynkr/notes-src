@@ -1,0 +1,187 @@
+/* The Jama reader: a panel on the right of the notes (web/ui/jamareader.ts).
+   Loaded with it, never at start-up. Colours, lines and corners come from the
+   theme's variables, like everything else. */
+
+.app.jama-open { grid-template-columns: var(--sidebar-w) 5px minmax(0, 1fr) var(--jama-w, 440px); }
+.app.jama-open.sidebar-collapsed { grid-template-columns: 0 0 minmax(0, 1fr) var(--jama-w, 440px); }
+.jama-btn[aria-pressed="true"] { color: var(--accent); }
+
+/* A window too small for the notes and the panel side by side: the panel lies over the notes' right
+   edge instead of squeezing them to nothing (web/ui/jamareader.ts decides, from the room there is). */
+.app.jama-open.jama-over { grid-template-columns: var(--sidebar-w) 5px 1fr; }
+.app.jama-open.jama-over.sidebar-collapsed { grid-template-columns: 0 0 1fr; }
+.app.jama-over .jama-reader { position: fixed; top: 0; right: 0; bottom: 0; z-index: 35; width: min(var(--jama-w, 440px), 100vw); box-shadow: var(--shadow); }
+
+.jama-reader {
+  grid-column: 4;
+  grid-row: 1;
+  position: relative;
+  /* Laid out and painted by itself, like the panes and the sidebar: reading here doesn't re-lay-out the note. */
+  contain: layout paint style;
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr);
+  min-width: 0;
+  min-height: 0;
+  background: var(--bg);
+  border-left: 1px solid var(--divider);
+  color: var(--ink);
+  font-family: var(--ui-font);
+  font-size: 13.5px;
+}
+
+/* A phone: the reader covers the note instead of squeezing it (over the top bar, which is at 30; under
+   Go to and the dialogs, at 40 and up). */
+.app.narrow.jama-open { grid-template-columns: 1fr; }
+.app.narrow .jama-reader { position: fixed; inset: 0; z-index: 35; width: auto; border-left: 0; box-shadow: none; padding-bottom: env(safe-area-inset-bottom); }
+.app.narrow .jr-grip { display: none; }
+/* Fingers, not a pointer: bigger things to press. */
+.app.narrow .jr-bar { height: 48px; gap: 4px; }
+.app.narrow .jr-bar .icon-btn { min-width: 40px; height: 40px; }
+.app.narrow .jr-find { height: 36px; font-size: 16px; }
+.app.narrow .jr-crumb-link { padding: 8px 2px; }
+.app.narrow .jr-actions .btn-small { padding: 9px 14px; font-size: 13.5px; }
+.app.narrow .jr-row { padding: 10px 8px; }
+
+/* Inside the panel's own edge, so it never lies over the note's scrollbar. */
+.jr-grip { position: absolute; left: 0; top: 0; bottom: 0; width: 5px; cursor: col-resize; z-index: 2; touch-action: none; }
+.jr-grip:hover, .app.resizing .jr-grip { background: var(--accent-soft); }
+.jr-grip:focus-visible { background: var(--accent); outline: none; }
+
+.jr-bar {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  height: 40px;
+  padding: 0 8px;
+  border-bottom: 1px solid var(--divider);
+}
+.jr-bar .icon-btn { flex: none; }
+.jr-open { text-decoration: none; }
+.jr-find {
+  flex: 1;
+  min-width: 0;
+  height: 28px;
+  margin: 0 4px;
+  padding: 0 9px;
+  border: 1px solid var(--line);
+  border-radius: var(--r-sm);
+  background: var(--bg);
+  color: var(--ink);
+  font: inherit;
+}
+.jr-find::placeholder { color: var(--muted); }
+.jr-find:focus-visible { outline: 2px solid var(--accent); outline-offset: -1px; }
+/* Reading from Jama: a line under the bar, only once it has taken a moment. */
+.jr-busy .jr-bar::after {
+  content: "";
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: -1px;
+  height: 2px;
+  background: linear-gradient(90deg, transparent, var(--accent), transparent);
+  animation: jr-busy 1.1s 0.3s ease-in-out infinite backwards;
+}
+@keyframes jr-busy {
+  0% { transform: translateX(-100%); opacity: 0; }
+  15% { opacity: 1; }
+  100% { transform: translateX(100%); opacity: 1; }
+}
+.jr-bar { overflow: hidden; }
+
+/* Room for the scrollbar always, so a long item and a short one are the same width (nothing jumps between them). */
+.jr-body { overflow-y: auto; overscroll-behavior: contain; scrollbar-gutter: stable; padding: 14px 16px 28px; outline: none; }
+.jr-item { min-width: 0; }
+
+.jr-path { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 5px; margin-bottom: 10px; font-size: 12px; color: var(--muted); }
+.jr-crumb-link { padding: 0; border: 0; background: none; color: inherit; font: inherit; text-align: left; cursor: pointer; }
+.jr-crumb-link:hover { color: var(--accent); text-decoration: underline; }
+.jr-crumb-link:focus-visible, .jr-row:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.jr-sep { color: var(--faint); }
+
+.jr-kicker { font-size: 11.5px; color: var(--muted); overflow-wrap: anywhere; }
+.jr-name { margin: 3px 0 8px; font-size: 18px; font-weight: 650; line-height: 1.3; overflow-wrap: anywhere; }
+.jr-meta { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; font-size: 12px; color: var(--muted); }
+.jr-chip { padding: 1px 8px; border-radius: 999px; background: var(--accent-soft); color: var(--accent); font-size: 11.5px; font-weight: 600; }
+.jr-actions { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 10px; }
+.jr-actions .btn-small { padding: 3px 10px; font-size: 12px; }
+
+.jr-text { margin-top: 14px; padding-top: 13px; border-top: 1px solid var(--divider); }
+.jr-rich { font-size: 14px; line-height: 1.55; overflow-wrap: anywhere; }
+.jr-rich > :last-child { margin-bottom: 0; }
+/* A very long item (thousands of paragraphs): the blocks out of sight aren't laid out until they're scrolled to. */
+.jr-rich > .jr-p, .jr-rich > .jr-table, .jr-rich > ul, .jr-rich > ol { content-visibility: auto; contain-intrinsic-size: auto 2.6em; }
+.jr-p { margin: 0 0 0.7em; }
+.jr-rh { margin: 0.9em 0 0.35em; font-weight: 650; }
+.jr-rich ul, .jr-rich ol { margin: 0 0 0.7em; padding-left: 1.4em; }
+.jr-rich li > .jr-p { margin-bottom: 0.2em; }
+.jr-rich blockquote { margin: 0 0 0.7em; padding-left: 10px; border-left: 3px solid var(--line); color: var(--muted); }
+.jr-rich code, .jr-rich pre { font-family: var(--mono); font-size: 0.92em; background: var(--code-bg); border-radius: var(--r-sm); }
+.jr-rich code { padding: 1px 4px; }
+.jr-rich pre { margin: 0 0 0.7em; padding: 8px 10px; overflow-x: auto; white-space: pre; }
+.jr-rich hr { border: 0; border-top: 1px solid var(--line); margin: 0.9em 0; }
+.jr-rich a, .jr-link { color: var(--accent); }
+/* A button that reads as a link in a sentence ("Try again"). */
+.jr-link { padding: 0; border: 0; background: none; font: inherit; text-decoration: underline; cursor: pointer; }
+.jr-id { text-decoration-style: dotted; }
+.jr-table { margin: 0 0 0.8em; overflow-x: auto; }
+.jr-table table { border-collapse: collapse; font-size: 13px; }
+.jr-table th, .jr-table td { min-width: 4em; padding: 4px 8px; border: 1px solid var(--line); text-align: left; vertical-align: top; overflow-wrap: break-word; }
+.jr-table th { background: var(--panel); font-weight: 600; }
+.jr-table .jr-p:last-child { margin-bottom: 0; }
+.jr-img { display: block; max-width: 100%; height: auto; margin: 0.3em 0; border-radius: var(--r-sm); }
+/* Not fetched yet: a little height, so it can be seen coming into view. */
+.jr-img:not([src]) { min-height: 1px; min-width: 1px; }
+.jr-waiting { color: var(--muted); white-space: pre-line; }
+
+.jr-fields { display: grid; grid-template-columns: minmax(84px, max-content) minmax(0, 1fr); gap: 5px 14px; margin: 16px 0 0; font-size: 13px; }
+.jr-fields dt { color: var(--muted); }
+.jr-fields dd { margin: 0; overflow-wrap: anywhere; white-space: pre-line; }
+.jr-fields a { color: var(--accent); }
+
+.jr-h { margin: 20px 0 6px; font-size: 11.5px; font-weight: 650; letter-spacing: 0.05em; text-transform: uppercase; color: var(--muted); }
+.jr-count, .jr-remark { font-weight: 500; }
+.jr-remark { letter-spacing: 0; text-transform: none; color: var(--bad); }
+.jr-rows { display: grid; gap: 1px; }
+.jr-row {
+  display: grid;
+  gap: 1px;
+  width: calc(100% + 16px);
+  margin: 0 -8px;
+  padding: 6px 8px;
+  border: 0;
+  border-radius: var(--r-sm);
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.jr-row:hover { background: var(--panel); }
+.jr-row-top { display: flex; align-items: center; gap: 8px; min-width: 0; font-size: 11.5px; color: var(--muted); }
+.jr-row-icon { display: inline-grid; flex: none; color: var(--faint); }
+.jr-row-icon svg { width: 13px; height: 13px; }
+.jr-row-key { flex: none; font-family: var(--mono); font-size: 11.5px; color: var(--accent); }
+.jr-row-kind { margin-left: auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.jr-row-name { font-size: 13.5px; line-height: 1.35; overflow-wrap: anywhere; }
+.jr-suspect { flex: none; padding: 0 6px; border: 1px solid var(--warn); border-radius: 999px; background: var(--warn-bg); color: var(--ink); font-size: 11px; }
+.jr-more { margin-top: 6px; }
+
+.jr-muted { margin: 0; color: var(--muted); }
+.jr-found { margin-bottom: 8px; }
+/* What's showing couldn't be checked against Jama: said above the text, where it's seen. */
+.jr-unchecked { margin: 12px 0 0; padding: 8px 10px; border: 1px solid var(--warn); border-radius: var(--r-sm); background: var(--warn-bg); font-size: 12.5px; line-height: 1.45; }
+/* Read out, never seen. */
+.jr-sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+.jr-bad { color: var(--bad); }
+.jr-problems { margin: 16px 0 0; padding: 8px 10px; border: 1px solid var(--warn); border-radius: var(--r-sm); background: var(--warn-bg); font-size: 12.5px; line-height: 1.45; }
+.jr-foot { margin-top: 24px; font-size: 11.5px; color: var(--muted); }
+.jr-empty { display: grid; gap: 12px; justify-items: start; color: var(--muted); line-height: 1.5; }
+.jr-empty p { margin: 0; }
+.jr-empty .jr-rows { width: 100%; }
+
+/* The editor's hover card for a Jama ID, while the reader is on: "Read here" beside "Open in Jama". */
+.cm-jama-tip-actions { display: flex; align-items: baseline; gap: 14px; }
+.cm-jama-tip-read { margin-top: 2px; padding: 0; border: 0; background: none; color: var(--accent); font: inherit; font-size: 12.5px; font-weight: 600; cursor: pointer; }
+.cm-jama-tip-read:hover { text-decoration: underline; }

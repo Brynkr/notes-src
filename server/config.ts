@@ -39,6 +39,8 @@ export interface Config {
   jamaClientId: string;
   /** The Jama address the secret was saved for: it's only ever sent there (a changed address needs the secret again). */
   jamaSecretUrl: string;
+  /** The Jama reader keeps what it has read under the data folder (jama-cache/), so items open at once next time. false = memory only. */
+  jamaCacheOnDisk: boolean;
   /** Confluence site (e.g. https://acme.atlassian.net/wiki) for notes linked to pages. "" = not set up. */
   confluenceUrl: string;
   /** Atlassian account email (Cloud); "" with a Data Center personal access token. The token is in the OS credential store. */
@@ -90,6 +92,7 @@ export function defaults(): Config {
     jamaUrl: "",
     jamaClientId: "",
     jamaSecretUrl: "",
+    jamaCacheOnDisk: true,
     confluenceUrl: "",
     confluenceEmail: "",
     confluenceTokenUrl: "",

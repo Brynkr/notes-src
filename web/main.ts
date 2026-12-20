@@ -29,7 +29,7 @@ import { installErrorLog } from "./errorlog.ts";
 
 installErrorLog();
 startPerfMonitor();
-import { setJamaPreview, setJamaUrl } from "./editor/jama.ts";
+import { JAMA_ID, jamaUrl, setJamaPreview, setJamaReader, setJamaUrl } from "./editor/jama.ts";
 import { Sidebar } from "./ui/sidebar.ts";
 import { ConflictBanner, originalOf, StatusBar } from "./ui/statusbar.ts";
 import { QuickSwitcher } from "./ui/switcher.ts";
@@ -204,6 +204,7 @@ async function deleteNote(path: string): Promise<void> {
 
 /** Alt+Left / Alt+Right, and the mouse's back and forward buttons. */
 function goNav(step: 1 | -1): boolean {
+  if (jamaReader?.step(step)) return true; // the keyboard is in the Jama reader: back and forward are its own
   if (!(step < 0 ? nav.back() : nav.forward())) return true; // nothing there: still don't let the window go back a page
   showEditor();
   musicAddon?.view.close();
@@ -527,6 +528,7 @@ async function refreshOrder(): Promise<void> {
 }
 
 mode.onChange(() => {
+  jamaReader?.modeChanged();
   void refreshOrder();
   sidebar.modeChanged();
   sidebar.setNotes(modeNotes());
@@ -888,6 +890,7 @@ const makeSettings = (SettingsDialog: typeof import("./ui/settings.ts").Settings
       setJamaUrl(i.jamaUrl ?? "");
       jamaReady = i.jamaPreview === true;
       applyJamaPreview();
+      jamaReader?.settingsChanged();
       grid.notesChanged(); // redraws links in every pane
     }, () => undefined);
   },
@@ -898,6 +901,8 @@ const makeSettings = (SettingsDialog: typeof import("./ui/settings.ts").Settings
     setPerformance: (on) => appearance.set({ performance: on }),
     jamaPreview: () => appearance.value.jamaPreview,
     setJamaPreview: (on) => appearance.set({ jamaPreview: on }),
+    jamaReader: () => appearance.value.jamaReader,
+    setJamaReader: (on) => appearance.set({ jamaReader: on }),
     tabSizes: TAB_SIZES,
     tabSize: () => appearance.value.tabSize,
     setTabSize: (n) => appearance.set({ tabSize: n }),
@@ -1212,6 +1217,11 @@ function loadImageViewer(): Promise<import("./ui/imageviewer.ts").ImageViewer> {
   imageViewerLoading.catch(() => (imageViewerLoading = null)); // offline before it was ever loaded: try again later
   return imageViewerLoading;
 }
+/** Once the app has nothing better to do (an add-on's code, fetched ahead of its first use). */
+function whenIdle(run: () => void): void {
+  if ("requestIdleCallback" in window) requestIdleCallback(run, { timeout: 3000 });
+  else setTimeout(run, 500);
+}
 /** A plain left click on a picture in a note opens it in the viewer. */
 function imageClicked(e: MouseEvent): void {
   if (e.button !== 0 || e.ctrlKey || e.metaKey || e.shiftKey || e.altKey) return;
@@ -1229,16 +1239,57 @@ function applyImageViewer(): void {
   if (appearance.value.imageViewer) {
     grid.el.addEventListener("click", imageClicked);
     // Fetched once the app is idle, so the first click opens at once (and it works offline later).
-    const warm = (): void => {
-      if (appearance.value.imageViewer) loadImageViewer().catch(() => undefined);
-    };
-    if ("requestIdleCallback" in window) requestIdleCallback(warm, { timeout: 3000 });
-    else setTimeout(warm, 500);
+    whenIdle(() => appearance.value.imageViewer && loadImageViewer().catch(() => undefined));
   } else {
     grid.el.removeEventListener("click", imageClicked);
     imageViewer?.dispose();
     imageViewer = null;
     imageViewerLoading = null;
+  }
+}
+
+// --- Jama reader (an add-on, switched on in Appearance; off = none of its code is loaded). Everything
+// it adds (its panel, its status bar button, what Ctrl+click on an ID does) it adds itself once loaded. ---
+type JamaReaderAddon = import("./ui/jamareader.ts").JamaReaderAddon;
+let jamaReader: JamaReaderAddon | null = null;
+let jamaLoading: Promise<JamaReaderAddon> | null = null;
+function loadJama(): Promise<JamaReaderAddon> {
+  jamaLoading ??= import("./ui/jamareader.ts")
+    .then((m) =>
+      m.createJamaReader({
+        root,
+        bar: statusbar.el,
+        work: () => mode.value === "work",
+        toWork: () => mode.set("work"),
+        jamaUrl,
+        ready: () => jamaReady,
+        performance: () => appearance.value.performance,
+        ids: JAMA_ID,
+        hook: setJamaReader,
+        editor: () => (currentView() === "editor" ? grid.activeView() : null),
+        openSettings: () => void showSettings(),
+        focusEditor: () => grid.focusActive(),
+        relayout: () => requestAnimationFrame(() => grid.remeasure()),
+      }),
+    )
+    .then((a) => {
+      // Switched off again while it loaded.
+      if (appearance.value.jamaReader) return (jamaReader = a);
+      a.dispose();
+      throw new Error("off");
+    });
+  jamaLoading.catch(() => (jamaLoading = null)); // off, or offline before it was ever loaded: try again later
+  return jamaLoading;
+}
+/** The add-on was switched on or off. */
+function applyJamaReader(): void {
+  if (appearance.value.jamaReader) {
+    // Fetched once the app is idle, so the first Ctrl+click on an ID opens at once. Offline: again when the network is back.
+    whenIdle(() => appearance.value.jamaReader && void loadJama().catch(() => window.addEventListener("online", applyJamaReader, { once: true })));
+  } else if (jamaReader) {
+    jamaReader.dispose();
+    jamaReader = null;
+    jamaLoading = null; // (still loading: it finds itself switched off when it arrives, and goes)
   }
 }
 /**
@@ -1395,6 +1446,7 @@ appearance.onChange((a, changed) => {
   if (changed.includes("audiobooks")) applyBooks();
   else if (bookAddon && changed.some((k) => k.startsWith("audiobook"))) bookAddon.applyPrefs(a);
   if (changed.includes("imageViewer")) applyImageViewer();
+  if (changed.includes("jamaReader")) applyJamaReader();
   if (changed.includes("dictation")) {
     if (!a.dictation) void dictationLoading?.then((d) => d.stop());
     grid.redrawHeaders();
@@ -1648,6 +1700,9 @@ registerCommands([
   }),
   app("diagnostics", "Diagnostics", [], () => void openDiagnostics()),
   app("music", "Show or hide the music library", [], () => (musicOn() ? void toggleMusic() : false)),
+  app("jamaReader", "Jama reader: show or hide (Work mode)", ["Alt-j"], () =>
+    appearance.value.jamaReader ? void loadJama().then((a) => a.toggle(), () => toast("The Jama reader couldn't be loaded. Check the connection and try again.", "warn")) : false,
+  ),
   { ...app("musicOpen", "Music: open the library", ["Ctrl-m"], openMusic), beforeEditor: true },
   // Music keys work everywhere but the terminal, editors included (F9 is also Sort lines there,
   // which it still is while the player is off).
@@ -1917,6 +1972,7 @@ async function boot(): Promise<void> {
   void applyView(false); // the mode this window was left in
   // Open last time: bring it back once the notes are showing.
   if (terminalAvailable && terminalWasOpen()) setTimeout(() => void loadTerminal().then((p) => p.show(false)), 300);
+  applyJamaReader();
 }
 
 /**

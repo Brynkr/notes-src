@@ -88,6 +88,8 @@ export interface DeviceOptions {
   setPerformance(on: boolean): void;
   jamaPreview(): boolean;
   setJamaPreview(on: boolean): void;
+  jamaReader(): boolean;
+  setJamaReader(on: boolean): void;
   /** The Tab widths on offer (passed in: this dialog is its own chunk, so it imports types only). */
   tabSizes: readonly TabSize[];
   tabSize(): TabSize;
@@ -245,7 +247,7 @@ export class SettingsDialog {
         ),
       ),
       h("section", {}, h("h3", {}, "Links"),
-        row("Jama address", this.bind("jamaUrl", input({ value: s.jamaUrl, placeholder: "https://yourcompany.jamacloud.com" })), "Jama IDs in your notes (like PROJ-REQ-123 or GID-4567) become links to Jama's search. Ctrl+click to open. Leave empty to turn off."),
+        row("Jama address", this.bind("jamaUrl", input({ value: s.jamaUrl, placeholder: "https://yourcompany.jamacloud.com" })), "Jama IDs in your notes (like PROJ-REQ-123 or GID-4567) become links. Ctrl+click opens Jama's search for the ID, or the item itself in the Jama reader when that's switched on. Leave empty to turn off."),
         this.jamaSection(s),
         h("div", { class: "inline" },
           h("button", { type: "button", class: "btn btn-small confluence-account-btn", onclick: () => void import("./confluence.ts").then((m) => m.accountDialog()) }, "Confluence account…"),
@@ -296,6 +298,8 @@ export class SettingsDialog {
     if (str("jamaUrl") !== s.jamaUrl) p.jamaUrl = str("jamaUrl");
     if (str("jamaClientId") !== s.jamaClientId) p.jamaClientId = str("jamaClientId");
     if (this.jamaSecret && this.jamaSecret.value.trim()) p.jamaClientSecret = this.jamaSecret.value.trim();
+    const keep = val("jamaCacheOnDisk") as HTMLInputElement | undefined;
+    if (keep && keep.checked !== s.jamaCacheOnDisk) p.jamaCacheOnDisk = keep.checked;
     const host = (val("host") as HTMLSelectElement).value;
     if (host !== (s.host === "0.0.0.0" ? "0.0.0.0" : "127.0.0.1")) p.host = host;
     if (Number(str("port")) !== s.port) p.port = Number(str("port"));
@@ -338,6 +342,8 @@ export class SettingsDialog {
       disabled: !store,
     });
     this.jamaSecret = secret;
+    const keepOnDisk = h("input", { type: "checkbox", class: "check jama-cache-toggle" });
+    keepOnDisk.checked = s.jamaCacheOnDisk;
     const result = h("span", { class: "field-hint jama-test-result", "aria-live": "polite" });
     const test = async () => {
       result.textContent = "Testing…";
@@ -380,8 +386,8 @@ export class SettingsDialog {
         "p",
         { class: "field-hint" },
         store
-          ? `For a preview when you hover over a Jama ID. In Jama: your profile → Set API Credentials. The secret is kept only in ${store}, never in the settings file, and only sent to the address it was saved with (change the address and enter it again).`
-          : "Previews need a credential store, and none was found on this machine (on Linux: install secret-tool and a keyring such as GNOME Keyring).",
+          ? `For the preview when you hover over a Jama ID, and for the Jama reader. In Jama: your profile → Set API Credentials. The secret is kept only in ${store}, never in the settings file, and only sent to the address it was saved with (change the address and enter it again).`
+          : "Previews and the Jama reader need a credential store, and none was found on this machine (on Linux: install secret-tool and a keyring such as GNOME Keyring).",
       ),
       h(
         "div",
@@ -400,6 +406,23 @@ export class SettingsDialog {
           onchange: (e: Event) => this.device.setJamaPreview((e.target as HTMLInputElement).checked),
         }),
         " Show a preview when hovering over a Jama ID (this device)",
+      ),
+      h(
+        "label",
+        { class: "check-row jama-reader-row" },
+        h("input", {
+          type: "checkbox",
+          class: "check jama-reader-toggle",
+          checked: this.device.jamaReader(),
+          onchange: (e: Event) => this.device.setJamaReader((e.target as HTMLInputElement).checked),
+        }),
+        " Jama reader: open Jama IDs in a panel beside the note (Work mode, this device)",
+      ),
+      h("label", { class: "check-row jama-cache-row" }, this.bind("jamaCacheOnDisk", keepOnDisk), " Keep the items the reader has read on this computer, so they open at once next time"),
+      h(
+        "p",
+        { class: "field-hint" },
+        `They're kept in Notes' data folder (${s.dataDir}), never in your notes, so they aren't synced or sent to GitHub. Switched off, what was kept is deleted, items are held only in memory while Notes runs, and their pictures aren't kept by the browser. Either way the reader remembers, on this device, the names of the last few items you read.`,
       ),
     );
   }

@@ -59,6 +59,7 @@ import { GenreError, type MusicGenres } from "./musicgenres.ts";
 import { MUSIC_KEY_COMMANDS, type GlobalKeys } from "./hotkeys.ts";
 import type { SystemVolume } from "./sysvolume.ts";
 import { JamaError, type JamaClient } from "./jama.ts";
+import type { JamaReader } from "./jamareader.ts";
 import { ConfluenceError, type ConfluenceSync } from "./confluence.ts";
 import { DictationError, type Dictation } from "./dictation.ts";
 import { validateJamaUrl, validateMusicFolders } from "./settings.ts";
@@ -123,6 +124,8 @@ export interface AppContext {
   jama?(): JamaClient | null;
   /** The saved Jama address (so a test against another address can't be sent the saved secret). */
   jamaUrl?(): string;
+  /** Whole Jama items, for the Jama reader. */
+  jamaReader?(): JamaReader | null;
   /** Dictation through a local Whisper; null when other machines can reach this server. */
   dictation?(): Dictation | null;
   dictationSettings?: { get(): DictationConfigDto; set(patch: Partial<DictationConfigDto>): DictationConfigDto };
@@ -852,6 +855,8 @@ export function createApp(ctx: AppContext) {
         return;
       }
       case "GET /api/jama/item": {
+        // It makes this computer ask Jama for something: only the app's own page may.
+        needAppHeader(req);
         const j = ctx.jama?.();
         if (!j) throw new HttpError(404, "Not found");
         const id = url.searchParams.get("id") ?? "";
@@ -859,6 +864,51 @@ export function createApp(ctx: AppContext) {
           const item = await j.item(id);
           if (!item) throw new HttpError(404, `Jama has no item ${id}.`);
           return send(res, 200, item);
+        } catch (err) {
+          if (err instanceof JamaError) throw new HttpError(err.status, err.message);
+          throw err;
+        }
+      }
+      case "GET /api/jama/view":
+      case "GET /api/jama/list":
+      case "GET /api/jama/search": {
+        // These make this computer ask Jama for something: only the app's own page may.
+        needAppHeader(req);
+        const jr = ctx.jamaReader?.();
+        if (!jr) throw new HttpError(404, "Not found");
+        const fresh = url.searchParams.get("fresh") === "1";
+        try {
+          if (route === "GET /api/jama/view") return send(res, 200, await jr.view(url.searchParams.get("id") ?? "", fresh));
+          if (route === "GET /api/jama/search") return send(res, 200, await jr.search(url.searchParams.get("q") ?? "", fresh));
+          const kind = url.searchParams.get("kind");
+          if (kind !== "path" && kind !== "children" && kind !== "upstream" && kind !== "downstream") throw new HttpError(400, 'kind must be "path", "children", "upstream" or "downstream"');
+          return send(res, 200, await jr.list(Number(url.searchParams.get("id") ?? NaN), kind, Number(url.searchParams.get("startAt") ?? 0), fresh));
+        } catch (err) {
+          if (err instanceof JamaError) throw new HttpError(err.status, err.message);
+          throw err;
+        }
+      }
+      case "GET /api/jama/file": {
+        // A picture in an item's text. Like the routes above it makes this computer ask Jama for something,
+        // so it needs the app's header too: the page fetches the bytes itself and shows them from memory
+        // (an <img> pointed here couldn't carry the header, and nor could another site's). The reader only
+        // ever asks the Jama site itself, and only passes on what really is a picture.
+        needAppHeader(req);
+        const jr = ctx.jamaReader?.();
+        if (!jr) throw new HttpError(404, "Not found");
+        try {
+          const f = await jr.file(url.searchParams.get("u") ?? "");
+          res.writeHead(200, {
+            "Content-Type": f.mime,
+            "Content-Length": f.data.length,
+            // The browser may keep it a day, unless what's read from Jama isn't to be kept on this computer.
+            "Cache-Control": jr.onDisk ? "private, max-age=86400" : "no-store",
+            "X-Content-Type-Options": "nosniff",
+            // An SVG opened by its address mustn't be able to run anything.
+            "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'; sandbox",
+          });
+          res.end(f.data);
+          return;
         } catch (err) {
           if (err instanceof JamaError) throw new HttpError(err.status, err.message);
           throw err;

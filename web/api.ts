@@ -57,7 +57,8 @@ const READ = { "X-Notes-App": "1" };
 /** The same, for code that fetches by itself (pdf.js reading a PDF in ranges). */
 export const VIEWER_HEADERS: Record<string, string> = READ;
 
-async function call<T>(method: string, url: string, body?: unknown, init: RequestInit = {}): Promise<T> {
+/** One request to the server. Exported for add-ons that keep their own routes in their own chunk (the Jama reader), off the start-up path. */
+export async function call<T>(method: string, url: string, body?: unknown, init: RequestInit = {}): Promise<T> {
   let res: Response;
   try {
     res = await fetch(url, {

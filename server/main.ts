@@ -38,6 +38,7 @@ import { Audiobooks } from "./audiobooks.ts";
 import { GlobalKeys } from "./hotkeys.ts";
 import { SystemVolume } from "./sysvolume.ts";
 import { JAMA_SECRET_KEY, JamaClient } from "./jama.ts";
+import { JamaReader } from "./jamareader.ts";
 import { Dictation, DictationError, findOnPath } from "./dictation.ts";
 import { CONFLUENCE_TOKEN_KEY, ConfluenceClient, ConfluenceError, ConfluenceSync, normalizeSiteUrl, type ConfluenceCreds } from "./confluence.ts";
 import { MemorySecrets, systemSecrets } from "./secrets.ts";
@@ -244,6 +245,7 @@ async function serve(cli: Cli, initialFileCfg: Partial<Config>): Promise<void> {
       jamaClientId: cfg.jamaClientId ?? "",
       jamaSecretSet: Boolean(await jamaSecretForUrl()),
       jamaSecretStore: (await secrets.available().catch(() => false)) ? secrets.name : null,
+      jamaCacheOnDisk: cfg.jamaCacheOnDisk !== false,
       musicFolders: cfg.musicFolders,
     };
   }
@@ -276,6 +278,7 @@ async function serve(cli: Cli, initialFileCfg: Partial<Config>): Promise<void> {
         saved.musicFolder = undefined; // the old one-folder setting, now in the list
       }
       if (patch.jamaClientId !== undefined) set("jamaClientId", validateJamaClientId(patch.jamaClientId));
+      if (patch.jamaCacheOnDisk !== undefined) set("jamaCacheOnDisk", patch.jamaCacheOnDisk === true);
       const newSecret = patch.jamaClientSecret === undefined ? undefined : patch.jamaClientSecret === null ? "" : validateJamaSecret(patch.jamaClientSecret);
       if (patch.remoteUrl !== undefined && patch.remoteUrl !== null && patch.remoteUrl !== "") validateRemoteUrl(patch.remoteUrl);
 
@@ -299,9 +302,13 @@ async function serve(cli: Cli, initialFileCfg: Partial<Config>): Promise<void> {
           throw new SettingsError(`Couldn't save the Jama secret in ${secrets.name}: ${(err as Error).message}`);
         }
         jamaSecret = newSecret || null;
+        // It is this address's, from this moment: the settings may take a while to follow (reopening the
+        // notes folder), and until they do it isn't the old address's secret.
+        jamaSecretIsFor = next.jamaUrl;
         set("jamaSecretUrl", newSecret ? next.jamaUrl : "");
       }
-      if (newSecret !== undefined || next.jamaUrl !== cfg.jamaUrl || next.jamaClientId !== cfg.jamaClientId) jama.reset();
+      const jamaCacheChanged = (next.jamaCacheOnDisk !== false) !== (cfg.jamaCacheOnDisk !== false);
+      const jamaChanged = newSecret !== undefined || next.jamaUrl !== cfg.jamaUrl || next.jamaClientId !== cfg.jamaClientId || jamaCacheChanged;
 
       fileCfg = { ...loadConfigFile(), ...saved };
       saveConfigFile(fileCfg);
@@ -316,8 +323,16 @@ async function serve(cli: Cli, initialFileCfg: Partial<Config>): Promise<void> {
         if (patch.remoteUrl !== undefined && runtime) await setRemoteUrl(runtime.repoRoot, next.remote, patch.remoteUrl);
       } else {
         // Settings that apply without reopening the notes folder.
-        cfg = { ...cfg, allowedHosts: next.allowedHosts, jamaUrl: next.jamaUrl, jamaClientId: next.jamaClientId, jamaSecretUrl: next.jamaSecretUrl, musicFolders: next.musicFolders };
+        cfg = { ...cfg, allowedHosts: next.allowedHosts, jamaUrl: next.jamaUrl, jamaClientId: next.jamaClientId, jamaSecretUrl: next.jamaSecretUrl, jamaCacheOnDisk: next.jamaCacheOnDisk, musicFolders: next.musicFolders };
         if (remoteChanged && runtime) void runtime.syncNow();
+      }
+      // Once the new settings are the settings: switched off, what the Jama reader kept on this computer
+      // goes (and stays gone: whatever was reading stops writing first); then the token and everything
+      // read with the old address, client or secret is forgotten.
+      if (jamaCacheChanged && next.jamaCacheOnDisk === false) await jamaReader.clearDisk(jamaCacheDir()).catch((err: Error) => log("jama", `cache not removed: ${err.message}`));
+      if (jamaChanged) {
+        jama.reset();
+        jamaReader.reset();
       }
       if (next.musicFolders.join("\n") !== music.folderPaths.join("\n")) {
         cfg = { ...cfg, musicFolders: next.musicFolders };
@@ -396,6 +411,8 @@ async function serve(cli: Cli, initialFileCfg: Partial<Config>): Promise<void> {
   // (NOTES_APP_SECRETS=memory keeps it in memory instead: tests). Read once, then cached.
   const secrets = process.env.NOTES_APP_SECRETS === "memory" ? new MemorySecrets() : systemSecrets();
   let jamaSecret: string | null | undefined;
+  /** The address a secret typed into Settings was typed for (undefined for the one read from the store at start: the config file says). */
+  let jamaSecretIsFor: string | undefined;
   let jamaSecretLoading: Promise<string | null> | null = null;
   function getJamaSecret(): Promise<string | null> {
     if (jamaSecret !== undefined) return Promise.resolve(jamaSecret);
@@ -411,9 +428,17 @@ async function serve(cli: Cli, initialFileCfg: Partial<Config>): Promise<void> {
   /** The secret, but only for the address it was saved with: a changed address never gets it. */
   async function jamaSecretForUrl(): Promise<string | null> {
     const s = await getJamaSecret();
-    return s && cfg.jamaSecretUrl && cfg.jamaSecretUrl === cfg.jamaUrl ? s : null;
+    return s && cfg.jamaSecretUrl && cfg.jamaSecretUrl === cfg.jamaUrl && (jamaSecretIsFor === undefined || jamaSecretIsFor === cfg.jamaUrl) ? s : null;
   }
   const jama = new JamaClient({ creds: async () => ({ url: cfg.jamaUrl ?? "", clientId: cfg.jamaClientId ?? "", secret: await jamaSecretForUrl() }) });
+  // The Jama reader: whole items, kept in the data folder (never in the notes) unless that's switched off.
+  const jamaCacheDir = (): string => path.join(dataDir(), "jama-cache");
+  // (NOTES_JAMA_FRESH_MS: how long a kept item counts as fresh. A minute; the UI tests make it short.)
+  const jamaReader = new JamaReader({
+    client: jama,
+    cacheDir: () => (cfg.jamaCacheOnDisk !== false ? jamaCacheDir() : null),
+    freshMs: Number(process.env.NOTES_JAMA_FRESH_MS) || undefined,
+  });
   // Read it in the background, so /api/info knows whether previews are set up.
   if (cfg.jamaClientId) void getJamaSecret();
 
@@ -558,6 +583,7 @@ async function serve(cli: Cli, initialFileCfg: Partial<Config>): Promise<void> {
     globalKeys: () => (exposed() ? null : globalKeys),
     systemVolume: () => (exposed() ? null : systemVolume),
     jama: () => jama,
+    jamaReader: () => jamaReader,
     jamaUrl: () => cfg.jamaUrl ?? "",
     confluence: () => confluence,
     confluenceAccount,

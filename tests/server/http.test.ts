@@ -23,6 +23,7 @@ import { SystemVolume } from "../../server/sysvolume.ts";
 import { PNG, wav } from "../musicfiles.ts";
 import { tempDir } from "../helpers.ts";
 import { JamaClient } from "../../server/jama.ts";
+import { JamaReader } from "../../server/jamareader.ts";
 import type { ConfluenceSync } from "../../server/confluence.ts";
 import { Dictation } from "../../server/dictation.ts";
 import { Podcasts } from "../../server/podcasts.ts";
@@ -35,7 +36,7 @@ import { startFakePodcasts } from "../fakepodcasts.mjs";
 
 const status: SyncStatusDto = { state: "synced", lastSyncMs: 0, lastAttemptMs: 0, message: null, conflicts: [], ahead: 0, skipped: [] };
 
-async function start(passwordHash?: string, opts: { allowedHosts?: string[]; noRuntime?: boolean; onShutdown?: () => void; outside?: OutsideFolders | null; viewer?: ViewerFiles | null; starting?: () => boolean; terminals?: Terminals | null; music?: MusicLibrary | null; musicGenres?: MusicGenres | null; podcasts?: Podcasts | null; audiobooks?: Audiobooks | null; jama?: JamaClient; jamaUrl?: string; confluence?: (store: NoteStore, saved: (p: string, hash: string) => void) => ConfluenceSync; dictation?: Dictation; globalKeys?: GlobalKeys | null; systemVolume?: SystemVolume | null; pageError?: (line: string) => void } = {}) {
+async function start(passwordHash?: string, opts: { allowedHosts?: string[]; noRuntime?: boolean; onShutdown?: () => void; outside?: OutsideFolders | null; viewer?: ViewerFiles | null; starting?: () => boolean; terminals?: Terminals | null; music?: MusicLibrary | null; musicGenres?: MusicGenres | null; podcasts?: Podcasts | null; audiobooks?: Audiobooks | null; jama?: JamaClient; jamaReader?: JamaReader; jamaUrl?: string; confluence?: (store: NoteStore, saved: (p: string, hash: string) => void) => ConfluenceSync; dictation?: Dictation; globalKeys?: GlobalKeys | null; systemVolume?: SystemVolume | null; pageError?: (line: string) => void } = {}) {
   const dir = await tempDir("notes-http-");
   const store = new NoteStore({ root: dir, worktreeLock: new Queue(), machineName: "t" });
   const saved: string[][] = [];
@@ -85,6 +86,7 @@ async function start(passwordHash?: string, opts: { allowedHosts?: string[]; noR
     globalKeys: () => opts.globalKeys ?? null,
     systemVolume: () => opts.systemVolume ?? null,
     jama: () => opts.jama ?? null,
+    jamaReader: () => opts.jamaReader ?? null,
     jamaUrl: () => opts.jamaUrl ?? "",
     confluence: () => confluence,
     dictation: () => opts.dictation ?? null,
@@ -917,13 +919,17 @@ describe("HTTP API: Jama previews", () => {
     const jama = new JamaClient({ creds: async () => ({ url: fake.url, clientId: CLIENT_ID, secret }) });
     const s = await start(undefined, { jama, jamaUrl: fake.url });
     try {
-      const ok = await fetch(`${s.base}/api/jama/item?id=PROJ-REQ-123`);
+      const ok = await fetch(`${s.base}/api/jama/item?id=PROJ-REQ-123`, { headers: H });
       assert.equal(ok.status, 200);
       const item = await ok.json();
       assert.equal(item.name, "Brake light turns on within 100 ms");
       assert.equal(item.type, "Requirement");
-      assert.equal((await fetch(`${s.base}/api/jama/item?id=PROJ-REQ-999`)).status, 404);
-      assert.equal((await fetch(`${s.base}/api/jama/item?id=nonsense`)).status, 400);
+      assert.equal((await fetch(`${s.base}/api/jama/item?id=PROJ-REQ-999`, { headers: H })).status, 404);
+      assert.equal((await fetch(`${s.base}/api/jama/item?id=nonsense`, { headers: H })).status, 400);
+      // Another site's page (no header) can't make this computer look things up in Jama.
+      const lookups = fake.stats.items;
+      assert.equal((await fetch(`${s.base}/api/jama/item?id=PROJ-REQ-124`)).status, 403);
+      assert.equal(fake.stats.items, lookups);
 
       const t = await fetch(`${s.base}/api/jama/test`, { method: "POST", headers: H, body: "{}" });
       assert.equal(t.status, 200);
@@ -939,11 +945,99 @@ describe("HTTP API: Jama previews", () => {
 
       secret = null;
       jama.reset();
-      const notSet = await fetch(`${s.base}/api/jama/item?id=PROJ-REQ-123`);
+      const notSet = await fetch(`${s.base}/api/jama/item?id=PROJ-REQ-123`, { headers: H });
       assert.equal(notSet.status, 409);
     } finally {
       await s.close();
       await fake.close();
+      fs.rmSync(s.dir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("HTTP API: Jama reader", () => {
+  const APP = { "X-Notes-App": "1" };
+
+  test("a whole item, its lists, a search and a picture; only for the app's own page", async () => {
+    const fake = await startFakeJama();
+    let secret: string | null = CLIENT_SECRET;
+    const jama = new JamaClient({ creds: async () => ({ url: fake.url, clientId: CLIENT_ID, secret }), rate: 100_000, burst: 100_000 });
+    let keep: string | null = null;
+    const jamaReader = new JamaReader({ client: jama, cacheDir: () => keep });
+    const s = await start(undefined, { jama, jamaReader, jamaUrl: fake.url });
+    const get = (pathAndQuery: string, headers: Record<string, string> = APP) => fetch(`${s.base}${pathAndQuery}`, { headers });
+    try {
+      const view = await get("/api/jama/view?id=PROJ-REQ-123");
+      assert.equal(view.status, 200);
+      const item = await view.json();
+      assert.equal(item.jamaId, 101);
+      assert.equal(item.status, "Approved");
+      assert.equal(item.fields[0].label, "Priority");
+      assert.equal((await (await get("/api/jama/view?id=101")).json()).hash, item.hash);
+      assert.equal((await (await get("/api/jama/view?id=101&fresh=1")).json()).hash, item.hash);
+      assert.equal((await get("/api/jama/view?id=PROJ-REQ-999")).status, 404);
+      assert.equal((await get("/api/jama/view?id=nonsense")).status, 400);
+      assert.equal((await get("/api/jama/view")).status, 400);
+
+      const up = await (await get("/api/jama/list?id=101&kind=upstream")).json();
+      assert.deepEqual(up.items.map((i: { documentKey: string; relation: string }) => [i.documentKey, i.relation]), [["PROJ-SYS-12", "Derived from"]]);
+      const path = await (await get("/api/jama/list?id=101&kind=path")).json();
+      assert.deepEqual(path.items.map((i: { name: string }) => i.name), ["System requirements", "Lighting"]);
+      const page2 = await (await get("/api/jama/list?id=92&kind=children&startAt=50")).json();
+      assert.deepEqual([page2.items.length, page2.total, page2.startAt], [10, 60, 50]);
+      assert.equal((await get("/api/jama/list?id=101&kind=sideways")).status, 400);
+      assert.equal((await get("/api/jama/list?kind=children")).status, 400);
+      assert.equal((await get("/api/jama/list?id=abc&kind=children")).status, 400);
+      assert.equal((await get("/api/jama/list?id=101&kind=children&startAt=x")).status, 400);
+
+      const found = await (await get("/api/jama/search?q=lamp")).json();
+      assert.equal(found.items.length, 2);
+      assert.equal((await get("/api/jama/search?q=a")).status, 400);
+
+      // Another site's page can't make this computer ask Jama for things: no header, no answer.
+      const before = fake.stats.rest;
+      const picture = `/api/jama/file?u=${encodeURIComponent(`${fake.url}/attachment/65/diagram.png`)}`;
+      for (const route of ["/api/jama/view?id=200", "/api/jama/list?id=200&kind=children", "/api/jama/search?q=brake", picture]) {
+        assert.equal((await get(route, {})).status, 403, route);
+      }
+      assert.equal(fake.stats.rest, before);
+
+      // A picture: the page fetches it itself, with the header, and only gets what really is a picture from the Jama site.
+      const pic = await get(picture);
+      assert.equal(pic.status, 200);
+      assert.equal(pic.headers.get("content-type"), "image/png");
+      assert.equal(pic.headers.get("x-content-type-options"), "nosniff");
+      assert.match(pic.headers.get("content-security-policy") ?? "", /sandbox/);
+      assert.equal(pic.headers.get("cache-control"), "no-store", "nothing from Jama is to be kept on this computer: nor by the browser");
+      assert.equal((await pic.arrayBuffer()).byteLength, 70);
+      keep = s.dir;
+      assert.equal((await get(picture)).headers.get("cache-control"), "private, max-age=86400", "kept on this computer: the browser may keep pictures a day");
+      keep = null;
+      assert.equal((await get(`/api/jama/file?u=${encodeURIComponent("https://evil.example.com/x.png")}`)).status, 400);
+      assert.equal((await get(`/api/jama/file?u=${encodeURIComponent(`${fake.url}/attachment/66/notes.txt`)}`)).status, 415);
+      assert.equal((await get("/api/jama/file")).status, 400);
+      assert.equal((await (await get("/api/jama/search?q=lamp&fresh=1")).json()).items.length, 2);
+
+      secret = null;
+      jama.reset();
+      jamaReader.reset();
+      const notSet = await get("/api/jama/view?id=PROJ-REQ-123");
+      assert.equal(notSet.status, 409);
+      assert.match((await notSet.json()).error, /Settings/);
+    } finally {
+      await s.close();
+      await fake.close();
+      fs.rmSync(s.dir, { recursive: true, force: true });
+    }
+  });
+
+  test("without a reader (a build that has none) the routes aren't there", async () => {
+    const s = await start();
+    try {
+      assert.equal((await fetch(`${s.base}/api/jama/view?id=101`, { headers: APP })).status, 404);
+      assert.equal((await fetch(`${s.base}/api/jama/file?u=x`, { headers: APP })).status, 404);
+    } finally {
+      await s.close();
       fs.rmSync(s.dir, { recursive: true, force: true });
     }
   });

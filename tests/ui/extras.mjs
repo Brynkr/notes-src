@@ -318,7 +318,7 @@ try {
     const moved = await put({ jamaUrl: "https://elsewhere.example.com" });
     assert.equal(moved.settings.jamaSecretSet, false);
     assert.equal((await page.evaluate(() => fetch("/api/info").then((r) => r.json()))).jamaPreview, false);
-    const lookup = await page.evaluate(() => fetch("/api/jama/item?id=PROJ-REQ-123").then((r) => r.status));
+    const lookup = await page.evaluate(() => fetch("/api/jama/item?id=PROJ-REQ-123", { headers: { "X-Notes-App": "1" } }).then((r) => r.status));
     assert.equal(lookup, 409, "no secret for this address");
     assert.equal(fakeJama.stats.token, tokens);
     const back = await put({ jamaUrl: fakeJama.url });

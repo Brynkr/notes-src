@@ -1,5 +1,7 @@
 // Types shared by the server and the web UI.
 
+import type { JamaRich } from "./jamarich.ts";
+
 export interface NoteMeta {
   /** Relative to the notes root, POSIX separators, e.g. "20261125-221000-git-notes.md". */
   path: string;
@@ -231,12 +233,14 @@ export interface SettingsDto {
   jamaSecretSet: boolean;
   /** Where secrets are kept on this machine ("Windows Credential Manager", …), or null if there's no usable store. */
   jamaSecretStore: string | null;
+  /** The Jama reader keeps the items it has read in Notes' data folder (never in the notes), so they open at once next time. Off = in memory only. */
+  jamaCacheOnDisk: boolean;
   /** The music player's folders, in the order they were added. Desktop only. */
   musicFolders: string[];
 }
 
 export type SettingsPatch = Partial<
-  Pick<SettingsDto, "repoPath" | "notesDir" | "remote" | "branch" | "machineName" | "sync" | "syncIdleSeconds" | "syncIntervalSeconds" | "remoteUrl" | "host" | "port" | "allowedHosts" | "jamaUrl" | "jamaClientId" | "musicFolders">
+  Pick<SettingsDto, "repoPath" | "notesDir" | "remote" | "branch" | "machineName" | "sync" | "syncIdleSeconds" | "syncIntervalSeconds" | "remoteUrl" | "host" | "port" | "allowedHosts" | "jamaUrl" | "jamaClientId" | "jamaCacheOnDisk" | "musicFolders">
 > & {
   /** One music folder in place of the list ("" = none); from when there could only be one. */
   musicFolder?: string;
@@ -447,6 +451,84 @@ export interface JamaItemDto {
   modified: string | null;
   /** Opens the item itself in Jama. */
   url: string;
+}
+
+// --- the Jama reader (GET /api/jama/view, /list, /search) --------------------------------------
+
+/** An item named in one of the reader's lists: a child, a linked item, a step of the way down to an item, a search result. */
+export interface JamaRowDto {
+  /** Jama's own number for the item: what the reader opens it by. */
+  jamaId: number;
+  documentKey: string;
+  globalId: string;
+  name: string;
+  /** Item type, e.g. "Requirement" ("" if unknown). */
+  type: string;
+  /** A set or a folder: it holds items rather than being one. */
+  container?: boolean;
+  /** Search results: the project it is in. */
+  project?: string;
+  /** Linked items: the relationship's name ("Verified by"; "" if unknown) and whether Jama marks the link suspect. */
+  relation?: string;
+  suspect?: boolean;
+}
+
+/** One of an item's filled-in fields, by the label Jama shows. */
+export interface JamaFieldDto {
+  label: string;
+  /** "rich" has `rich` (formatted text, a table of test steps); "date" is an ISO date; "link" a web address. */
+  kind: "text" | "date" | "link" | "rich";
+  value: string;
+  rich?: JamaRich[];
+}
+
+/** A whole Jama item, for the reader. */
+export interface JamaViewDto {
+  jamaId: number;
+  documentKey: string;
+  globalId: string;
+  name: string;
+  /** Item type, e.g. "Requirement" ("" if unknown). */
+  type: string;
+  container: boolean;
+  project: string;
+  /** Its Status field's value ("" when it has none). */
+  status: string;
+  description: JamaRich[];
+  /** Its other filled-in fields, in the item type's own order. */
+  fields: JamaFieldDto[];
+  /** ISO dates and people's names, when known ("" / null otherwise). */
+  created: string | null;
+  createdBy: string;
+  modified: string | null;
+  modifiedBy: string;
+  /** Someone has it locked for editing in Jama. */
+  locked: boolean;
+  /** The item it sits under (null at the top of a project). */
+  parentId: number | null;
+  /** Opens the item itself in Jama. */
+  url: string;
+  /** Parts Jama wouldn't give (shown under the item, so a half-read item isn't taken for a whole one). */
+  problems: string[];
+  /** When Notes read it from Jama (ms). */
+  fetched: number;
+  /** Changes when anything above changes. */
+  hash: string;
+  /** From Notes' own copy, and old enough to be worth asking again with `fresh=1`. */
+  stale?: boolean;
+}
+
+/** "path": from the top of the project down to the item's parent. The others are pages of up to 50. */
+export type JamaListKind = "path" | "children" | "upstream" | "downstream";
+
+export interface JamaListDto {
+  items: JamaRowDto[];
+  /** How many there are in all (more than `items` when there are further pages). */
+  total: number;
+  startAt: number;
+  fetched: number;
+  hash: string;
+  stale?: boolean;
 }
 
 // --- podcasts (GET /api/podcasts and friends; desktop only) ----------------------------------

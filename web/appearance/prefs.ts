@@ -127,6 +127,8 @@ export interface Appearance {
   smoothScroll: boolean;
   /** Show a Jama preview card when hovering an ID (once an API client is set up in Settings). */
   jamaPreview: boolean;
+  /** The Jama reader add-on (Work mode): Jama items open in a panel beside the note. Off = none of its code is loaded. */
+  jamaReader: boolean;
   /** Obsidian extras: off = none of their code is loaded. Each feature below also has its own switch. */
   obsidian: boolean;
   /** Hovering a [[link]] shows the start of that note. */
@@ -278,6 +280,7 @@ export const DEFAULTS: Appearance = {
   appIcon: "violet",
   iconHue: 0,
   jamaPreview: true,
+  jamaReader: false,
   obsidian: false,
   obsHover: true,
   obsHeadings: true,
@@ -400,6 +403,7 @@ export function validate(raw: unknown): Appearance {
     appIcon: oneOf(r.appIcon, APP_ICONS, d.appIcon),
     iconHue: Math.round(num(r.iconHue, 0, 360 - ICON_HUE_STEP, d.iconHue)),
     jamaPreview: typeof r.jamaPreview === "boolean" ? r.jamaPreview : d.jamaPreview,
+    jamaReader: typeof r.jamaReader === "boolean" ? r.jamaReader : d.jamaReader,
     obsidian: typeof r.obsidian === "boolean" ? r.obsidian : d.obsidian,
     obsHover: typeof r.obsHover === "boolean" ? r.obsHover : d.obsHover,
     obsHeadings: typeof r.obsHeadings === "boolean" ? r.obsHeadings : d.obsHeadings,

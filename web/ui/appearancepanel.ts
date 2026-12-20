@@ -300,6 +300,15 @@ export class AppearancePanel {
         h("p", { class: "ap-hint" }, "Click a picture in a note to see it over the whole window. Hold the left button to zoom in, and move the mouse to look around; let go to zoom back out. Arrow keys or the wheel show the note's other pictures. Esc closes."),
       ),
       this.section(
+        "Jama reader",
+        this.switchRow("Jama reader (add-on, Work mode)", a.jamaReader, (v) => this.store.set({ jamaReader: v }), "ap-jama-reader"),
+        h(
+          "p",
+          { class: "ap-hint" },
+          "Read Jama items in a panel beside your notes instead of in the browser: Ctrl+click an ID in a note (or Alt+Enter on it), then follow its links, parents and children there. Alt+J goes to it; Alt+J again, or Esc, closes it. Read-only. Items you've read are kept on this computer so they open at once next time (Settings → Links can switch that off). It needs your Jama address and an API client, also in Settings → Links.",
+        ),
+      ),
+      this.section(
         "Dictation",
         this.switchRow("Dictation and project logs (add-on)", a.dictation, (v) => this.store.set({ dictation: v }), "ap-dictation"),
         h(
