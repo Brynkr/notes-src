@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { canonical, confluenceLinkOf, markdownToStorage, pageToNote, parseXml, setConfluenceLink, splitNote, storageToMarkdown } from "../../shared/confluence.ts";
+import { canonical, confluenceLinkOf, markdownToStorage, MAX_XML_DEPTH, pageToNote, parseXml, setConfluenceLink, splitNote, storageToMarkdown } from "../../shared/confluence.ts";
 
 const roundTrip = (md: string) => storageToMarkdown(markdownToStorage(md));
 
@@ -120,4 +120,23 @@ test("confluence: notes, front matter and canonical form", () => {
   assert.match(unlinked, /^---\ntags: \[x\]\n---\n# Plan/);
   assert.equal(setConfluenceLink("# A\n", "https://x/pages/1"), "---\nconfluence: https://x/pages/1\n---\n# A\n");
   assert.equal(setConfluenceLink(setConfluenceLink("# A\n", "https://x/pages/1"), null), "# A\n");
+});
+
+test("confluence storage: crafted or very deep pages convert quickly and never throw", () => {
+  const quick = (label: string, fn: () => unknown, ms = 500) => {
+    const t = performance.now();
+    fn();
+    const took = performance.now() - t;
+    assert.ok(took < ms, `${label}: ${took.toFixed(0)} ms`);
+  };
+  // 195 KB of unclosed tags then stray end tags took 26 s (each end tag searched every open one).
+  quick("unclosed and stray", () => storageToMarkdown("<span>".repeat(20000) + "</b>".repeat(20000)));
+  // Thousands deep: past MAX_XML_DEPTH the tags are left out and their text kept (it overflowed the stack).
+  quick("deep divs", () => assert.match(storageToMarkdown("<div>".repeat(5000) + "deep text" + "</div>".repeat(5000)), /deep text/));
+  quick("deep lists", () => assert.match(storageToMarkdown("<ul><li>".repeat(25000) + "x" + "</li></ul>".repeat(25000)), /x/));
+  const depth = (nodes: ReturnType<typeof parseXml>): number => Math.max(0, ...nodes.map((n) => (n.kind === "el" ? 1 + depth(n.children) : 0)));
+  assert.equal(depth(parseXml("<div>".repeat(1000))), MAX_XML_DEPTH);
+  // Ordinary pages are unchanged.
+  assert.equal(storageToMarkdown("<p>Hello <strong>world</strong></p><ul><li>a</li><li>b<ul><li>c</li></ul></li></ul>"), "Hello **world**\n\n- a\n- b\n  - c\n");
+  assert.equal(storageToMarkdown("<p>a</b>b</p>"), "ab\n", "a stray end tag is ignored");
 });

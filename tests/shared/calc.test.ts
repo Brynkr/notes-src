@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { evaluate, formats, plain } from "../../shared/calc.ts";
+import { evaluate, formats, MAX_BITS, plain, shorten } from "../../shared/calc.ts";
 
 const dec = (s: string, ans?: bigint) => formats(evaluate(s, ans)).dec;
 
@@ -39,4 +39,38 @@ test("calc: hex, binary, octal in and out; bitwise", () => {
 
 test("calc: mistakes are errors, not crashes", () => {
   for (const s of ["1 +", "2 $ 3", "1 / 0", "foo(2)", "1.5 & 2", ")"]) assert.throws(() => evaluate(s), Error, s);
+});
+
+test("calc: answers too big to show are refused before they're worked out, and big ones show at once", () => {
+  const quick = (s: string, fn: () => void, ms = 300) => {
+    const t = performance.now();
+    fn();
+    const took = performance.now() - t;
+    assert.ok(took < ms, `${s}: ${took.toFixed(0)} ms`);
+  };
+  // Each took seconds (1<<50000000: 38 s), worked out on every key.
+  for (const s of ["1<<50000000", "1<<10000000", "(2^100000)^100", "2^200000", "3^100000", "(2^70000)*(2^70000)", "1 >> -200000"]) {
+    quick(s, () => assert.throws(() => evaluate(s), /Too big/, s));
+  }
+  // Up to the limit they work, and showing every base is quick now (grouping was quadratic).
+  for (const s of ["2^100000", "5000!", `1 << ${MAX_BITS - 1}`, "10^30000"]) quick(s, () => formats(evaluate(s)));
+  assert.equal(formats(evaluate("2^100000")).dec.replace(/,/g, "").length, 30103);
+  // Shifts both ways, and small bases to huge powers, as before.
+  assert.equal(dec("8 >> 1"), "4");
+  assert.equal(dec("1 >> -3"), "8");
+  assert.equal(dec("-1 >> 3"), "-1");
+  assert.equal(dec("1 << 0"), "1");
+  assert.equal(dec("0 << 999999999"), "0");
+  assert.equal(dec("1^1000000000"), "1");
+  assert.equal(dec("(-1)^1000001"), "-1");
+  assert.equal(dec("0^1000000"), "0");
+});
+
+test("calc: a very long answer is shown shortened (inserting or copying it gives all of it)", () => {
+  assert.equal(shorten("12,345"), "12,345");
+  const long = formats(evaluate("2^10000")).dec;
+  const shown = shorten(long);
+  assert.ok(shown.length < 450, String(shown.length));
+  assert.ok(shown.startsWith(long.slice(0, 100)) && shown.includes(long.slice(-100)));
+  assert.match(shown, /\(3,011 characters\)$/);
 });

@@ -21,7 +21,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { canonical, confluenceLinkOf, markdownToStorage, pageToNote, setConfluenceLink, splitNote, storageToMarkdown } from "../shared/confluence.ts";
 import type { ConfluenceAccountDto, ConfluenceStatusDto } from "../shared/types.ts";
-import type { NoteStore } from "./notes.ts";
+import { Changed, type NoteStore } from "./notes.ts";
 import { log } from "./log.ts";
 
 export const CONFLUENCE_TOKEN_KEY = "confluence-api-token";
@@ -221,9 +221,14 @@ function sha(s: string): string {
   return crypto.createHash("sha256").update(s).digest("hex").slice(0, 32);
 }
 
-function noteHash(text: string): string {
+/**
+ * A note's content as compared with its page's: the title it gives the page (its H1, else the
+ * page's own title, as a push sends it) and its body. Hashing a note without an H1 with no title
+ * made every later sync a "conflict" with nothing changed.
+ */
+function noteHash(text: string, pageTitle: string): string {
   const n = splitNote(text);
-  return sha(canonical(n.title, n.body));
+  return sha(canonical(n.title || pageTitle, n.body));
 }
 
 /** The linked notes and their syncing. One per notes folder's lifetime is fine: the store is asked for each time. */
@@ -329,8 +334,13 @@ export class ConfluenceSync {
         const saved = await this.client.updatePage(id, n.title || page.title, markdownToStorage(n.body), page.version);
         version = saved.version;
       }
-      await this.write(p, text, note.hash);
-      this.state.set(p, { url: page.webUrl, pageId: id, version, hash: noteHash(text), webUrl: page.webUrl });
+      try {
+        await this.write(p, text, note.hash);
+      } catch (err) {
+        if (err instanceof Changed) throw new ConfluenceError("The note changed while it was being linked. Try again.", 409);
+        throw err;
+      }
+      this.state.set(p, { url: page.webUrl, pageId: id, version, hash: noteHash(text, page.title), webUrl: page.webUrl });
       this.save();
       log("confluence", `linked ${p} to page ${id} (${start === "page" ? "from the page" : "from the note"})`);
       return this.set(p, { state: "synced", message: start === "page" ? "Linked: the note now shows the page." : "Linked: the page now shows this note.", webUrl: page.webUrl });
@@ -356,8 +366,9 @@ export class ConfluenceSync {
     this.changed({ path: p, state: "unlinked", message: "", webUrl: "", at: Date.now() });
   }
 
+  /** Write a note, only if it's still as read (`Changed` if not: newer typing is never overwritten). */
   private async write(p: string, text: string, baseHash: string): Promise<void> {
-    const r = await this.notes().write(p, text, baseHash);
+    const r = await this.notes().write(p, text, baseHash, { ifUnchanged: true });
     this.ownWrites.set(p, r.hash);
     this.written(r.path ?? p, r.hash);
   }
@@ -397,7 +408,7 @@ export class ConfluenceSync {
     const id = prev && prev.url === url ? prev.pageId : await this.client.pageIdFor(url);
     const page = await this.client.getPage(id);
     const n = splitNote(text);
-    const local = sha(canonical(n.title, n.body));
+    const local = noteHash(text, page.title);
     const remote = sha(canonical(page.title, storageToMarkdown(page.storage)));
     const record = (version: number, hash: string) => {
       this.state.set(p, { url, pageId: id, version, hash, webUrl: page.webUrl });
@@ -405,8 +416,14 @@ export class ConfluenceSync {
     };
     const pull = async () => {
       const next = pageToNote(n.frontMatter, page.title, page.storage);
-      await this.write(p, next, fileHash);
-      record(page.version, noteHash(next));
+      try {
+        await this.write(p, next, fileHash);
+      } catch (err) {
+        // Typed into while the page was fetched: both changed. The newer typing stays; pick which to keep.
+        if (err instanceof Changed) return this.set(p, { state: "conflict", message: "The note was changed while the page was being read. Pick which to keep.", webUrl: page.webUrl });
+        throw err;
+      }
+      record(page.version, noteHash(next, page.title));
       return this.set(p, { state: "synced", message: "Updated from Confluence.", webUrl: page.webUrl });
     };
     const push = async () => {
@@ -428,6 +445,9 @@ export class ConfluenceSync {
     }
     const noteChanged = !prev || prev.hash !== local;
     const pageChanged = !prev || prev.version !== page.version;
+    // Neither changed since they were last in step, though they read differently (Confluence tidies
+    // what it's sent, e.g. adds ids): still in step.
+    if (!noteChanged && !pageChanged) return this.set(p, { state: "synced", message: "", webUrl: page.webUrl });
     if (pageChanged && !noteChanged) return pull();
     if (noteChanged && !pageChanged) return push();
     return this.set(p, {

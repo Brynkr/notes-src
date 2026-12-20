@@ -44,11 +44,29 @@ export function decodeEntities(s: string): string {
 
 const ATTR_RE = /([^\s=\/>"']+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>"']+)))?/g;
 
-/** Parse storage XHTML into a tree. Never throws: unmatched tags are closed or ignored. */
+/**
+ * Deepest nesting kept (real pages are a few dozen deep at most). Tags deeper than this are
+ * left out and only their text kept, so walking the tree (recursive) can't run out of stack and
+ * a page nested thousands deep stays quick to convert (25,000 nested lists: 2 s before).
+ */
+export const MAX_XML_DEPTH = 128;
+
+/**
+ * Parse storage XHTML into a tree. Never throws: unmatched tags are closed or ignored.
+ * Linear in the size of the page: a stray end tag is known from a count of what's open (it was
+ * a search of the open tags each time: 26 s for 195 KB of unclosed tags and stray ends).
+ */
 export function parseXml(src: string): XNode[] {
   const root: XEl = { kind: "el", name: "#root", attrs: {}, children: [], start: 0, openEnd: 0, end: src.length };
   const stack: XEl[] = [root];
   const top = () => stack[stack.length - 1];
+  /** How many of each tag name are open. */
+  const openCount = new Map<string, number>();
+  const pop = (): XEl => {
+    const el = stack.pop()!;
+    openCount.set(el.name, openCount.get(el.name)! - 1);
+    return el;
+  };
   let i = 0;
   let textStart = 0;
   const flush = (to: number) => {
@@ -80,11 +98,13 @@ export function parseXml(src: string): XNode[] {
     if (close) {
       flush(lt);
       const name = close[1].toLowerCase();
-      const at = stack.map((e) => e.name).lastIndexOf(name);
       const end = lt + close[0].length;
-      if (at > 0) {
+      if (openCount.get(name)) {
+        // It's open: close it and everything opened inside it (each is popped once, so this is linear overall).
+        let at = stack.length - 1;
+        while (stack[at].name !== name) at--;
         while (stack.length > at) {
-          const el = stack.pop()!;
+          const el = pop();
           el.end = stack.length === at ? end : lt;
         }
       }
@@ -115,13 +135,17 @@ export function parseXml(src: string): XNode[] {
     const attrText = selfClosing ? inner.replace(/\/\s*$/, "") : inner;
     for (let m = ATTR_RE.exec(attrText); m; m = ATTR_RE.exec(attrText)) attrs[m[1].toLowerCase()] = decodeEntities(m[2] ?? m[3] ?? m[4] ?? "");
     const name = open[1].toLowerCase();
+    i = textStart = tagEnd;
+    if (stack.length > MAX_XML_DEPTH) continue; // too deep: the tag is left out, its text stays
     const el: XEl = { kind: "el", name, attrs, children: [], start: lt, openEnd: tagEnd, end: tagEnd };
     top().children.push(el);
-    if (!selfClosing && !VOID.has(name)) stack.push(el);
-    i = textStart = tagEnd;
+    if (!selfClosing && !VOID.has(name)) {
+      stack.push(el);
+      openCount.set(name, (openCount.get(name) ?? 0) + 1);
+    }
   }
   flush(src.length);
-  while (stack.length > 1) stack.pop()!.end = src.length;
+  while (stack.length > 1) pop().end = src.length;
   return root.children;
 }
 

@@ -144,3 +144,61 @@ test("confluence: a save of a linked note is sent after a pause; its own writes 
   assert.equal(page.version, before + 1);
   assert.ok(page.storage.includes("<p>More.</p>"));
 });
+
+test("confluence: a note with no title heading stays in step (it was a conflict on every sync), also when Confluence tidies the page", async () => {
+  fake.pages.set("201", { id: "201", title: "Untitled thoughts", version: 1, space: "ENG", storage: "<p>old</p>" } as never);
+  const w = await world();
+  const note = await w.store.create("Just some text", null, "Just some text\n\n- a point\n");
+  assert.equal((await w.sync.link(note.path, `${fake.url}/pages/viewpage.action?pageId=201`, "note")).state, "synced");
+  assert.equal(fake.pages.get("201")!.title, "Untitled thoughts", "the page keeps its title");
+  const puts = fake.stats.puts;
+  for (let i = 0; i < 2; i++) {
+    const st = await w.sync.sync(note.path);
+    assert.equal(st.state, "synced", st.message);
+  }
+  // Confluence tidies what it was sent (ids on elements) without a new version: still in step.
+  const page = fake.pages.get("201")!;
+  page.storage = page.storage.replace(/<(p|li|ul)>/g, '<$1 local-id="x1">').replace("a point", "a point ");
+  const st = await w.sync.sync(note.path);
+  assert.equal(st.state, "synced", st.message);
+  assert.equal(fake.stats.puts, puts, "nothing sent");
+  assert.equal((await w.store.read(note.path)).text.includes("Just some text"), true, "the note wasn't rewritten");
+});
+
+test("confluence: a pull never overwrites text typed while the page was being read: a conflict instead, no copy", async () => {
+  fake.pages.set("202", { id: "202", title: "Plan", version: 1, space: "ENG", storage: "<p>page text</p>" } as never);
+  const w = await world();
+  const note = await w.store.create("Plan", null, "# Plan\n\nmine\n");
+  await w.sync.link(note.path, `${fake.url}/pages/viewpage.action?pageId=202`, "page");
+  const page = fake.pages.get("202")!;
+  page.storage = "<p>edited on the page</p>";
+  page.version++;
+  // The owner's typing is saved just after the sync has read the note (as if while the page loads).
+  let typed = false;
+  const store = new Proxy(w.store, {
+    get(t, k) {
+      if (k === "read") {
+        return async (p: string) => {
+          const r = await t.read(p);
+          if (!typed) {
+            typed = true;
+            await t.write(p, r.text + "\ntyped meanwhile\n", r.hash);
+          }
+          return r;
+        };
+      }
+      const v = Reflect.get(t, k);
+      return typeof v === "function" ? v.bind(t) : v;
+    },
+  });
+  const sync = new ConfluenceSync({ client: w.client, store: () => store, stateFile: path.join(w.dir, ".state", "confluence.json"), written: () => undefined, changed: () => undefined });
+  const st = await sync.sync(note.path);
+  assert.equal(st.state, "conflict", st.message);
+  const text = (await w.store.read(note.path)).text;
+  assert.ok(text.includes("typed meanwhile"), "the typing stays");
+  assert.ok(!text.includes("edited on the page"));
+  assert.ok(!(await w.store.list()).some((m) => m.path.includes("conflict")), "no conflict copy");
+  // Picking the page then takes it.
+  assert.equal((await sync.sync(note.path, "page")).state, "synced");
+  assert.ok((await w.store.read(note.path)).text.includes("edited on the page"));
+});

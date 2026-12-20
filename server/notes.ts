@@ -597,9 +597,11 @@ export class NoteStore extends EventEmitter<NoteStoreEvents> {
    * The single write path. If the file on disk no longer matches `baseHash`
    * (changed by a merge or another editor since the client loaded it), the
    * disk version is saved as a conflict copy first and the client's text wins.
-   * Nothing is ever silently overwritten.
+   * Nothing is ever silently overwritten. `ifUnchanged`: refuse instead (`Changed`), for
+   * writers that aren't the person typing (a Confluence pull), so their text never wins
+   * over newer typing.
    */
-  async write(rel: string, text: string, baseHash: string | null): Promise<SaveResponse> {
+  async write(rel: string, text: string, baseHash: string | null, opts: { ifUnchanged?: boolean } = {}): Promise<SaveResponse> {
     this.resolve(rel); // validate before anything else
     return this.lock.run(async () => {
       const asked = rel;
@@ -625,6 +627,8 @@ export class NoteStore extends EventEmitter<NoteStoreEvents> {
         return { hash: newHash, ...moved };
       }
 
+      // A writer that isn't the person typing (Confluence) doesn't overwrite text it hasn't seen.
+      if (opts.ifUnchanged && currentHash !== baseHash) throw new Changed("The note changed while this was being written.");
       let conflictCopy: string | undefined;
       if (current && currentHash !== baseHash) {
         const date = this.now();

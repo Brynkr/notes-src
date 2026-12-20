@@ -4,7 +4,7 @@
 // in (or its copy button to copy it). Its own chunk, loaded on the first click.
 
 import type { EditorView } from "@codemirror/view";
-import { CalcError, evaluate, formats, plain, type CalcValue } from "../../shared/calc.ts";
+import { CalcError, evaluate, formats, plain, shorten, type CalcValue } from "../../shared/calc.ts";
 import { h, icons, toast } from "./dom.ts";
 
 const HISTORY_KEY = "notes-app:calc-history:v1";
@@ -121,7 +121,7 @@ class Calculator {
         : h(
             "div",
             { class: "calc-row", role: "listitem" },
-            h("button", { type: "button", class: "calc-val", title: `Put ${plain(text)} in the note`, onclick: () => this.insert(plain(text)) }, h("span", { class: "calc-base" }, label), h("span", { class: "calc-num" }, text)),
+            h("button", { type: "button", class: "calc-val", title: `Put ${shorten(plain(text), 80)} in the note`, onclick: () => this.insert(plain(text)) }, h("span", { class: "calc-base" }, label), h("span", { class: "calc-num" }, shorten(text))),
             h("button", { type: "button", class: "icon-btn calc-copy", title: "Copy", "aria-label": `Copy ${label}`, html: icons.copy, onclick: () => void this.copy(plain(text)) }),
           );
     this.rows.replaceChildren(...[row("DEC", f.dec), row("HEX", f.hex), row("BIN", f.bin), row("OCT", f.oct)].filter((x): x is HTMLElement => x !== null));
@@ -131,7 +131,7 @@ class Calculator {
     if (this.value === null) return;
     this.ans = this.value;
     const sum = this.input.value.trim();
-    this.history = [{ sum, answer: formats(this.value).dec }, ...this.history.filter((x) => x.sum !== sum)].slice(0, 8);
+    this.history = [{ sum, answer: shorten(formats(this.value).dec, 120) }, ...this.history.filter((x) => x.sum !== sum)].slice(0, 8);
     try {
       localStorage.setItem(HISTORY_KEY, JSON.stringify(this.history));
     } catch {

@@ -52,6 +52,42 @@ function tokenize(src: string): Tok[] {
   return out;
 }
 
+/**
+ * Largest whole-number answer, in bits (about 39,000 decimal digits; 2^100000 fits). The sum is worked
+ * out on every key, and past this showing one answer takes longer than a key press (1M bits: 200 ms),
+ * so a size is checked before the step that would make it (1<<50000000 took 38 s).
+ */
+export const MAX_BITS = 131_072;
+
+/** How many bits a whole number needs (its size, not its sign). */
+function bitLength(v: bigint): number {
+  if (v < 0n) v = -v;
+  if (v === 0n) return 0;
+  const hex = v.toString(16);
+  return (hex.length - 1) * 4 + (32 - Math.clz32(parseInt(hex[0], 16)));
+}
+/** log2 of a whole number's size, near enough (exact for small ones). */
+function log2Size(v: bigint): number {
+  const bits = bitLength(v);
+  return bits <= 1000 ? Math.log2(Math.abs(Number(v))) : bits;
+}
+function fits(bits: number): void {
+  if (bits > MAX_BITS) throw new CalcError("Too big (more than about 39,000 digits)");
+}
+/** a × b for whole numbers, if the answer isn't too big. */
+function times(a: bigint, b: bigint): bigint {
+  fits(bitLength(a) + bitLength(b) - 1);
+  return a * b;
+}
+/** a << n (n may be negative: a right shift), if the answer isn't too big. */
+function shiftLeft(a: bigint, n: bigint): bigint {
+  if (n > 0n && a !== 0n) {
+    if (n > BigInt(MAX_BITS)) fits(Infinity);
+    fits(bitLength(a) + Number(n));
+  }
+  return a << n;
+}
+
 const num = (v: CalcValue) => (typeof v === "bigint" ? Number(v) : v);
 const isInt = (v: CalcValue): v is bigint => typeof v === "bigint";
 /** A whole number as BigInt for bitwise work; refuses fractions. */
@@ -115,7 +151,7 @@ export function evaluate(src: string, ans: CalcValue = 0n): CalcValue {
     while (isOp("<<") || isOp(">>")) {
       const op = String(toks[p++].v);
       const b = whole(add(), op);
-      a = op === "<<" ? whole(a, op) << b : whole(a, op) >> b;
+      a = op === "<<" ? shiftLeft(whole(a, op), b) : shiftLeft(whole(a, op), -b);
     }
     return a;
   };
@@ -135,7 +171,7 @@ export function evaluate(src: string, ans: CalcValue = 0n): CalcValue {
       if (isOp("*") || isOp("/") || isOp("%")) {
         const op = String(toks[p++].v);
         const b = unary();
-        if (op === "*") a = isInt(a) && isInt(b) ? a * b : tidy(num(a) * num(b));
+        if (op === "*") a = isInt(a) && isInt(b) ? times(a, b) : tidy(num(a) * num(b));
         else if (op === "%") {
           if (num(b) === 0) throw new CalcError("Division by zero");
           a = isInt(a) && isInt(b) ? a % b : tidy(num(a) % num(b));
@@ -146,7 +182,7 @@ export function evaluate(src: string, ans: CalcValue = 0n): CalcValue {
       } else if (peek() && (peek()!.t === "num" || peek()!.t === "id" && (peek() as { v: string }).v !== "xor" || isOp("("))) {
         // Implied multiplication: 2pi, 3(4+1)
         const b = unary();
-        a = isInt(a) && isInt(b) ? a * b : tidy(num(a) * num(b));
+        a = isInt(a) && isInt(b) ? times(a, b) : tidy(num(a) * num(b));
       } else return a;
     }
   };
@@ -172,7 +208,11 @@ export function evaluate(src: string, ans: CalcValue = 0n): CalcValue {
       p++;
       const exp = unary(); // right-associative: 2^3^2 = 2^9
       if (isInt(base) && isInt(exp) && exp >= 0n) {
-        if (exp > 100_000n) throw new CalcError("That power is too big");
+        // 0, 1 and -1 to any power stay small; otherwise the answer has about exp × log2|base| bits.
+        if (base > 1n || base < -1n) {
+          if (exp > BigInt(MAX_BITS)) fits(Infinity);
+          fits(Number(exp) * log2Size(base));
+        }
         return base ** exp;
       }
       return tidy(Math.pow(num(base), num(exp)));
@@ -237,10 +277,19 @@ export function evaluate(src: string, ans: CalcValue = 0n): CalcValue {
   return v;
 }
 
+/** Digits in groups from the right ("1234567", 3, "," → "1,234,567"). Linear: joining was once quadratic (seconds for big answers). */
 function group(s: string, every: number, sep: string): string {
-  let out = "";
-  for (let i = s.length; i > 0; i -= every) out = s.slice(Math.max(0, i - every), i) + (out ? sep + out : "");
-  return out;
+  const first = s.length % every || every;
+  const parts = [s.slice(0, first)];
+  for (let i = first; i < s.length; i += every) parts.push(s.slice(i, i + every));
+  return parts.join(sep);
+}
+
+/** An answer as shown: a very long one is its start and end and how many characters it has (inserting or copying it gives all of it). */
+export function shorten(s: string, max = 400): string {
+  if (s.length <= max) return s;
+  const half = Math.floor((max - 40) / 2);
+  return `${s.slice(0, half)} … ${s.slice(-half)} (${plain(s).length.toLocaleString("en")} characters)`;
 }
 
 export interface CalcFormats {
