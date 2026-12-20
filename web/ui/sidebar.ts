@@ -163,12 +163,12 @@ export class Sidebar {
         "div",
         { class: "sidebar-head" },
         // Top-left: hide the note list (the same spot shows it again; see the top bar).
-        h("button", { class: "icon-btn sidebar-hide", title: "Hide the note list", "aria-label": "Hide the note list", html: icons.sidebar, onclick: () => this.deps.collapse() }),
+        (this.hideBtn = h("button", { class: "icon-btn sidebar-hide", title: "Hide the note list", "aria-label": "Hide the note list", html: icons.sidebar, onclick: () => this.deps.collapse() })),
         (this.brand = h("span", { class: "brand" }, "Notes")),
         this.countEl,
         h("button", { class: "icon-btn", title: "Today's note (Alt+D)", "aria-label": "Today's note", html: icons.today, onclick: () => this.deps.today() }),
         h("button", { class: "icon-btn", title: "Trash", "aria-label": "Trash", html: icons.trash, onclick: () => this.deps.showTrash() }),
-        h("button", { class: "icon-btn", title: `New note (${modKey}+N or Alt+N)`, "aria-label": "New note", html: icons.plus, onclick: () => this.showNew() }),
+        (this.newBtn = h("button", { class: "icon-btn", title: `New note (${modKey}+N or Alt+N)`, "aria-label": "New note", html: icons.plus, onclick: () => this.showNew() })),
       ),
       h("div", { class: "segmented mode-switch", role: "group", "aria-label": "Mode" }, ...this.modeButtons),
       (this.searchWrap = h("div", { class: "search-wrap" }, h("span", { class: "search-icon", html: icons.search }), this.searchInput)),
@@ -200,7 +200,15 @@ export class Sidebar {
     this.renderTags();
     this.deps.explorer.hidden = !on;
     this.renderFoot();
+    // The two buttons at the top act on files there: they say so.
+    const hide = on ? "Hide the file tree" : "Hide the note list";
+    this.hideBtn.title = hide;
+    this.hideBtn.setAttribute("aria-label", hide);
+    this.newBtn.title = on ? "New file" : `New note (${modKey}+N or Alt+N)`;
+    this.newBtn.setAttribute("aria-label", on ? "New file" : "New note");
   }
+  private hideBtn!: HTMLButtonElement;
+  private newBtn!: HTMLButtonElement;
 
   /**
    * A viewer mode is showing (or null: the editor is back). Everything about notes

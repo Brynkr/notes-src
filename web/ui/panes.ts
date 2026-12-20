@@ -47,6 +47,10 @@ export interface PaneDeps {
   calculator?: (view: EditorView, anchor: HTMLElement) => void;
   /** The dictation add-on's microphone button (shown while the add-on is on). */
   dictate?: { on: () => boolean; toggle: (view: EditorView) => void };
+  /** A right-click on a tab (IDE mode): show its menu at (x, y). */
+  tabMenu?: (paneId: string, path: string, x: number, y: number) => void;
+  /** What a tooltip says a file is: its real place for one in an outside folder, not the app's "@ab12cd34/…" name for it. */
+  pathTitle?: (path: string) => string;
 }
 
 /** The `confluence:` line in a note's front matter (looked for in its first 2,000 characters). */
@@ -125,10 +129,36 @@ class Pane {
     this.id = id;
     this.deps = deps;
     this.titleEl = h("span", { class: "pane-title" });
+    // Its tooltip is the file's place. Worked out as the pointer arrives: an outside folder's
+    // real path may not be known yet when the header is first drawn (a file restored at start-up).
+    this.titleEl.addEventListener("pointerenter", () => {
+      const path = this.buffer?.path;
+      if (path) this.titleEl.title = deps.pathTitle?.(path) ?? path;
+    });
     this.dotEl = h("span", { class: "dirty-dot", "aria-hidden": "true" });
     this.langEl = h("span", { class: "pane-lang", hidden: true });
     this.crumbsEl = h("span", { class: "pane-crumbs" });
     this.tabsEl = h("div", { class: "pane-tabs", role: "tablist", "aria-label": "Open files" });
+    // A right-click on a tab: close others, copy its path, show it in the tree (the menu loads then).
+    this.tabsEl.addEventListener("contextmenu", (e) => {
+      const tab = (e.target as Element).closest<HTMLElement>(".pane-tab");
+      const path = tab?.dataset.path;
+      if (!tab || !path || !deps.tabMenu) return;
+      e.preventDefault();
+      const r = tab.getBoundingClientRect();
+      const byKey = e.clientX === 0 && e.clientY === 0; // the menu key: open it under the tab
+      deps.tabMenu(this.id, path, byKey ? r.left : e.clientX, byKey ? r.bottom : e.clientY);
+    });
+    // More tabs than fit: the wheel moves along them (the strip has no scroll bar of its own).
+    this.tabsEl.addEventListener(
+      "wheel",
+      (e) => {
+        if (!e.deltaY || e.deltaX || this.tabsEl.scrollWidth <= this.tabsEl.clientWidth) return;
+        e.preventDefault();
+        this.tabsEl.scrollLeft += e.deltaY;
+      },
+      { passive: false },
+    );
     this.historyBtn = h("button", {
       class: "icon-btn",
       title: "History",
@@ -649,11 +679,20 @@ class Pane {
     );
   }
 
-  /** The tab row: one per open file; click shows it, × or a middle-click closes it. */
+  /** The tab row: one per open file; click shows it, × or a middle-click closes it, right-click has more. */
   renderTabs(ps: PaneState): void {
     const notes = this.deps.links.notes();
-    const label = (p: string) => (isNotePath(p) ? (notes.find((n) => n.path === p)?.title ?? baseName(p)) : baseName(p));
-    const drawn = JSON.stringify([ps.tabs, ps.notePath, ps.tabs.map(label)]);
+    const plain = (p: string) => (isNotePath(p) ? (notes.find((n) => n.path === p)?.title ?? baseName(p)) : baseName(p));
+    // Two tabs with the same name (__init__.py, conftest.py) also say which folder each is in.
+    const names = ps.tabs.map(plain);
+    const label = (p: string) => {
+      const name = plain(p);
+      if (names.indexOf(name) === names.lastIndexOf(name)) return name;
+      const dir = p.split("/").slice(0, -1).pop() ?? "";
+      return `${name} · ${!dir ? "top" : /^@[0-9a-f]{8}$/.test(dir) ? this.deps.outsideName(dir.slice(1)) : dir}`;
+    };
+    const tip = (p: string) => this.deps.pathTitle?.(p) ?? p;
+    const drawn = JSON.stringify([ps.tabs, ps.notePath, ps.tabs.map(label), ps.tabs.map(tip)]);
     if (drawn === this.tabsDrawn) return;
     this.tabsDrawn = drawn;
     this.tabsEl.replaceChildren(
@@ -666,10 +705,12 @@ class Pane {
             class: "pane-tab-name",
             role: "tab",
             "aria-selected": String(on),
-            title: p,
+            title: tip(p),
             onclick: () => this.deps.workspace.open(p, this.id),
             onauxclick: (e: MouseEvent) => {
-              if (e.button === 1) this.deps.workspace.closeTab(this.id, p);
+              if (e.button !== 1) return;
+              this.deps.workspace.closeTab(this.id, p);
+              if (!on) this.focus(); // the tab that took the click is gone: the typing goes back to the editor
             },
           },
           label(p),
@@ -687,6 +728,7 @@ class Pane {
             onclick: (e: Event) => {
               e.stopPropagation();
               this.deps.workspace.closeTab(this.id, p);
+              if (!on) this.focus();
             },
           }, "×"),
         );
@@ -736,10 +778,12 @@ class Pane {
       const key = JSON.stringify([b.path, title, state, b.lastError ?? "", indent, link]);
       if (key === this.headerDrawn) return;
       this.headerDrawn = key;
-      this.deleteBtn.hidden = false;
-      this.historyBtn.hidden = false;
+      // A file in an outside folder isn't in the notes repository: it has no Trash and no history here.
+      const outside = b.path.startsWith("@");
+      this.deleteBtn.hidden = outside;
+      this.historyBtn.hidden = outside;
       this.titleEl.textContent = title;
-      this.titleEl.title = b.path;
+      this.titleEl.title = this.deps.pathTitle?.(b.path) ?? b.path;
       if (this.crumbsFor !== b.path) this.renderCrumbs(b.path);
       this.langEl.hidden = note;
       this.imageBtn.hidden = !note;

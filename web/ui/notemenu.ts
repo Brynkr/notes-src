@@ -16,6 +16,8 @@ let open: { el: HTMLElement; close: () => void } | null = null;
 /** Show a menu at (x, y) (kept on screen). Escape, a click elsewhere or a choice closes it. */
 export function showMenu(x: number, y: number, items: MenuItem[], label = "Menu"): void {
   open?.close();
+  // Where the typing was: it goes back there when the menu closes (a choice may then move it on).
+  const before = document.activeElement instanceof HTMLElement ? document.activeElement : null;
   const el = h("div", { class: "context-menu", role: "menu", "aria-label": label });
   for (const it of items) {
     if (it.sep) el.append(h("div", { class: "context-sep", role: "separator" }));
@@ -39,10 +41,12 @@ export function showMenu(x: number, y: number, items: MenuItem[], label = "Menu"
     if (!el.contains(e.target as Node)) close();
   };
   const close = () => {
+    const had = el.contains(document.activeElement);
     el.remove();
     document.removeEventListener("mousedown", outside, true);
     window.removeEventListener("blur", close);
     if (open?.el === el) open = null;
+    if (had && before?.isConnected) before.focus({ preventScroll: true });
   };
   el.addEventListener("keydown", (e) => {
     const btns = [...el.querySelectorAll<HTMLButtonElement>("button")];
@@ -50,6 +54,9 @@ export function showMenu(x: number, y: number, items: MenuItem[], label = "Menu"
     if (e.key === "Escape") close();
     else if (e.key === "ArrowDown") btns[(at + 1) % btns.length]?.focus();
     else if (e.key === "ArrowUp") btns[(at - 1 + btns.length) % btns.length]?.focus();
+    else if (e.key === "Home") btns[0]?.focus();
+    else if (e.key === "End") btns[btns.length - 1]?.focus();
+    else if (e.key === "Tab") close(); // a menu isn't a stop on the way round the page
     else return;
     e.preventDefault();
     e.stopPropagation();

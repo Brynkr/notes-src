@@ -100,6 +100,14 @@ export interface Appearance {
    * definition, rename…), loaded only then (web/idepro.ts).
    */
   ideLevel: IdeLevel;
+  /**
+   * RemoteVnV test runs (IDE mode, Work mode): where the script is on this computer (a full
+   * path, or one inside the testware repository; "" looks for RemoteVnV.sh there), the folder
+   * names that mark a testware repository, and what a test's name starts with.
+   */
+  testScript: string;
+  testRepos: string;
+  testPrefixes: string;
   /** Text zoom for notes, 0.7–2. */
   zoom: number;
   /** Heading size: 0 = as big as body text, 1 = normal, up to 2. */
@@ -276,6 +284,9 @@ export const DEFAULTS: Appearance = {
   tints: true,
   minimap: true,
   ideLevel: "basic",
+  testScript: "",
+  testRepos: "pyIntegrationTestFramework",
+  testPrefixes: "test_, manual_",
   zoom: 1,
   headingScale: 1,
   headingWeight: "700",
@@ -352,6 +363,13 @@ function num(v: unknown, min: number, max: number, fallback: number): number {
   return typeof v === "number" && Number.isFinite(v) ? Math.round(Math.min(max, Math.max(min, v)) * 1000) / 1000 : fallback;
 }
 
+/** A short line of text the owner typed (a path, a list of names): trimmed, nothing but printable characters. */
+function oneLine(v: unknown, max: number, fallback: string): string {
+  if (typeof v !== "string") return fallback;
+  const t = v.trim();
+  return t.length <= max && !/[\u0000-\u001f\u007f]/.test(t) ? t : fallback;
+}
+
 /** The Obsidian extras' own switches. */
 export type ObsidianFeature = "obsHover" | "obsHeadings" | "obsTags" | "obsUnlinked" | "obsRenameLinks" | "obsTemplates" | "obsCallouts" | "obsWordCount" | "obsFolding" | "obsRandom";
 
@@ -400,6 +418,9 @@ export function validate(raw: unknown): Appearance {
     scrollbars: oneOf(r.scrollbars, ["thin", "system"] as const, d.scrollbars),
     minimap: typeof r.minimap === "boolean" ? r.minimap : d.minimap,
     ideLevel: oneOf(r.ideLevel, IDE_LEVELS, d.ideLevel),
+    testScript: oneLine(r.testScript, 500, d.testScript),
+    testRepos: oneLine(r.testRepos, 300, d.testRepos),
+    testPrefixes: oneLine(r.testPrefixes, 200, d.testPrefixes),
     zoom: typeof r.zoom === "number" && Number.isFinite(r.zoom) ? clampZoom(r.zoom) : d.zoom,
     headingScale: num(r.headingScale, 0, 2, d.headingScale),
     headingWeight: oneOf(r.headingWeight, HEADING_WEIGHTS, d.headingWeight),

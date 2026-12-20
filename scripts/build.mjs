@@ -97,7 +97,27 @@ if (watch) {
 } else {
   await esbuild.build(server);
   const result = await esbuild.build(web);
+  await minifyStyles(web.target);
   writeServiceWorker(result.metafile);
+}
+
+/**
+ * The stylesheets are sent as written otherwise: style.css holds up the first paint, and a
+ * fifth of it is comments and spacing (matters to the phone over the network, not locally).
+ * Only for a real build, like the scripts: `--watch` keeps them readable.
+ */
+async function minifyStyles(target) {
+  let before = 0;
+  let after = 0;
+  for (const name of fs.readdirSync("dist/web").filter((f) => f.endsWith(".css"))) {
+    const file = path.join("dist/web", name);
+    const text = fs.readFileSync(file, "utf8");
+    const out = await esbuild.transform(text, { loader: "css", minify: true, target, sourcefile: name, logLevel: "warning" });
+    fs.writeFileSync(file, out.code);
+    before += text.length;
+    after += out.code.length;
+  }
+  console.log(`  stylesheets ${(before / 1024).toFixed(0)} KB -> ${(after / 1024).toFixed(0)} KB`);
 }
 
 /** Put the build's file list and a per-build cache name into the service worker. */

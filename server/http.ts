@@ -11,7 +11,7 @@
 //   server), every request needs HTTP Basic auth.
 
 import { timings } from "./diagnostics.ts";
-import { logFile, PageErrorLimiter, tail } from "./log.ts";
+import { log, logFile, PageErrorLimiter, tail } from "./log.ts";
 import { createHash, timingSafeEqual } from "node:crypto";
 import fs from "node:fs";
 import http from "node:http";
@@ -44,6 +44,8 @@ import type {
   SyncStatusDto,
   MusicTagEdit,
   LspInfoDto,
+  TestRunDto,
+  TestRunInfoDto,
   LspRootDto,
 } from "../shared/types.ts";
 import { isLoopback, verifyPassword } from "./config.ts";
@@ -55,6 +57,8 @@ import { ProjectGitError } from "./projectgit.ts";
 import type { SearchIndex } from "./search.ts";
 import { SettingsError } from "./settings.ts";
 import { terminalCwd, type Terminals } from "./terminal.ts";
+import { scriptArg, testRunCommand, testRunPlace, type TestRunPlace } from "./testrun.ts";
+import { runProblem } from "../shared/testrun.ts";
 import { folderUri, isLspKind, LspError, type LanguageServers } from "./lsp.ts";
 import { audioType, type MusicLibrary } from "./music.ts";
 import { PodcastError, type Podcasts } from "./podcasts.ts";
@@ -425,9 +429,24 @@ export function createApp(ctx: AppContext) {
     const where = typeof p === "string" ? p : "";
     const o = parseOutsidePath(where);
     if (o) return terminalCwd(outside().store(o.id).root, o.rel);
+    // An outside folder itself ("@<id>" or "@<id>/"): its top.
+    const top = /^@([0-9a-f]{8})\/?$/.exec(where);
+    if (top) return outside().store(top[1]).root;
     const r = ctx.runtime();
     if (!r) return process.env.HOME ?? process.env.USERPROFILE ?? process.cwd();
     return terminalCwd(r.store.root, where);
+  }
+
+  /** Where a RemoteVnV run for the test file `p` (an app path) starts, and its script. */
+  async function testRunFor(p: unknown, script: unknown): Promise<TestRunPlace> {
+    const t = target(typeof p === "string" ? p : "");
+    let file: string;
+    try {
+      file = t.store.resolve(t.rel);
+    } catch (err) {
+      throw new HttpError(400, (err as Error).message);
+    }
+    return testRunPlace({ root: t.store.root, file, wanted: typeof script === "string" ? script.slice(0, 1000) : "", listed: async () => (await t.store.files()).map((f) => f.path) });
   }
 
   function outside(): OutsideFolders {
@@ -619,6 +638,31 @@ export function createApp(ctx: AppContext) {
       case "DELETE /api/terminal": {
         terminals().close(url.searchParams.get("id") ?? "");
         return send(res, 200, { ok: true });
+      }
+      case "GET /api/testrun": {
+        // RemoteVnV runs happen in a terminal: desktop only, like it.
+        terminals();
+        const place = await testRunFor(url.searchParams.get("path"), url.searchParams.get("script"));
+        const body: TestRunInfoDto = { cwd: place.cwd, script: place.script ? scriptArg(place.cwd, place.script) : null };
+        return send(res, 200, body);
+      }
+      case "POST /api/testrun": {
+        const t = terminals();
+        const body = await readJson<{ path?: string; script?: string; product?: string; test?: string; flags?: string; shell?: string; cols?: number; rows?: number }>(req);
+        const run = { product: String(body.product ?? ""), test: String(body.test ?? ""), flags: String(body.flags ?? "") };
+        const problem = runProblem(run);
+        if (problem) throw new HttpError(400, problem);
+        const place = await testRunFor(body.path, body.script);
+        if (!place.script) throw new HttpError(400, `RemoteVnV.sh wasn't found in ${place.cwd}. Say where it is in Settings, under IDE mode.`);
+        const command = testRunCommand({ cwd: place.cwd, script: place.script }, run);
+        try {
+          const session = t.create({ shell: body.shell, cwd: place.cwd, cols: body.cols, rows: body.rows, run: { command, label: `rv ${run.test.trim()}`.slice(0, 60) } });
+          log("testrun", `${run.product.trim()} ${run.test.trim()} in ${place.cwd}`);
+          const out: TestRunDto = { ...session, command };
+          return send(res, 201, out);
+        } catch (err) {
+          throw new HttpError(400, (err as Error).message);
+        }
       }
       case "GET /api/lsp": {
         // IDE mode's Comprehensive level: which languages have a server on this computer,

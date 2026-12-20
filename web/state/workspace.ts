@@ -221,6 +221,25 @@ export class Workspace {
     this.commit(true);
   }
 
+  /** Close several tabs of a pane at once (the tab menu's "Close others" and "Close to the right"). */
+  closeTabs(paneId: string, paths: readonly string[]): void {
+    const p = this.pane(paneId);
+    const gone = new Set(paths.filter((t) => p?.tabs.includes(t)));
+    if (!p || !gone.size) return;
+    const tabs = p.tabs.filter((t) => !gone.has(t));
+    const views = { ...p.views };
+    for (const t of gone) delete views[t];
+    let next: PaneState = { ...p, tabs, views };
+    if (p.notePath && gone.has(p.notePath)) {
+      // The nearest tab that stays: to the right first, as closing one tab does.
+      const i = p.tabs.indexOf(p.notePath);
+      const near = p.tabs.slice(i + 1).find((t) => !gone.has(t)) ?? p.tabs.slice(0, i).reverse().find((t) => !gone.has(t)) ?? null;
+      next = showTab({ ...next, notePath: null }, near);
+    }
+    this.state = { ...this.state, panes: this.state.panes.map((x) => (x.id === paneId ? next : x)) };
+    this.commit(true);
+  }
+
   /** Show the next (or previous) tab of a pane, wrapping round. */
   cycleTab(paneId: string, step: 1 | -1): void {
     const p = this.pane(paneId);

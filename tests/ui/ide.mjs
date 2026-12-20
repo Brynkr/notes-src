@@ -178,7 +178,7 @@ try {
 
   await step("+ makes a new file in the mode's folder; refused types are explained", async () => {
     await page.click('.explorer-tabs [data-tab="files"]');
-    await page.click('.sidebar [aria-label="New note"]');
+    await page.click('.sidebar [aria-label="New file"]');
     await page.waitForSelector(".new-input", { visible: true });
     assert.match(await page.$eval(".new-input", (e) => e.placeholder), /New file/);
     await page.type(".new-input", "sensor/plot.ts");
@@ -188,7 +188,7 @@ try {
     assert.equal(await page.$eval(".pane.active .pane-lang", (e) => e.textContent), "TypeScript");
     await page.keyboard.type("const n: number = 1;");
     await waitFor(() => fs.readFileSync(path.join(repo, "Work/sensor/plot.ts"), "utf8") === "const n: number = 1;", "saved");
-    await page.click('.sidebar [aria-label="New note"]');
+    await page.click('.sidebar [aria-label="New file"]');
     await page.type(".new-input", "chart.png");
     await page.keyboard.press("Enter");
     await page.waitForSelector(".toast");
@@ -642,6 +642,82 @@ try {
     await quickOpen("read.py", "read.py");
     await page.waitForSelector(".pane.active .cm-changeGutter .cm-change-mod, .pane.active .cm-changeGutter .cm-change-add");
     await shot("37-ide-change-marks");
+  });
+
+  await step("tabs: right-click closes the others and copies nothing it shouldn't; same-named tabs say their folder", async () => {
+    put("Work/sensor/sub/read.py", "x = 1\n");
+    await waitFor(async () => (await page.$$('.tree-dir[data-key$="sensor/sub"]')).length > 0, "sub folder listed");
+    await quickOpen("sub/read", "read.py");
+    await quickOpen("blink.c", "blink.c");
+    const labels = () => page.$$eval(".pane.active .pane-tab .pane-tab-name", (els) => els.map((e) => e.textContent));
+    const both = (await labels()).filter((l) => l.startsWith("read.py"));
+    assert.deepEqual(both.sort(), ["read.py · sensor", "read.py · sub"], "two read.py tabs name their folders");
+    // The menu: on blink.c's tab, close every other tab.
+    const tab = await page.$(".pane.active .pane-tab.active");
+    await tab.click({ button: "right" });
+    await page.waitForSelector(".context-menu");
+    const items = await page.$$eval(".context-menu [role=menuitem]", (els) => els.map((e) => e.textContent));
+    assert.deepEqual(items.slice(0, 2), ["Close", "Close the others"], items.join(" | "));
+    assert.ok(items.includes("Show in the file tree") && items.includes("Copy path"), items.join(" | "));
+    await shot("38-ide-tab-menu");
+    await page.evaluate(() => [...document.querySelectorAll(".context-menu [role=menuitem]")].find((e) => e.textContent === "Close the others").click());
+    await waitFor(async () => (await labels()).join() === "blink.c", "only blink.c left");
+    assert.equal(await page.evaluate(() => document.activeElement?.closest(".pane.active .cm-content") !== null), true, "typing is back in the editor");
+  });
+
+  await step("RemoteVnV: right-click a test in a testware folder, choose the product and flags, the run shows in the terminal", async () => {
+    // A stand-in for the real script: says what it was given and where it ran; one test fails.
+    put("Work/pyIntegrationTestFramework/tools/RemoteVnV.sh", '#!/bin/bash\necho "rv-args: $*"\necho "rv-cwd: $(pwd)"\ncase "$2" in manual_*) exit 3;; esac\n');
+    put("Work/pyIntegrationTestFramework/tests/pm/test_pcm.py", "import unittest\n\n\nclass PcmTests(unittest.TestCase):\n    def setUp(self):\n        pass\n\n    def test_resume(self):\n        self.assertTrue(True)\n\n    def manual_check(self):\n        pass\n");
+    git("add", "Work/pyIntegrationTestFramework");
+    await waitFor(async () => (await treeNames()).includes("pyIntegrationTestFramework"), "testware listed");
+    await quickOpen("test_pcm", "test_pcm.py");
+    const lineAt = (text) =>
+      page.evaluate((t) => {
+        const line = [...document.querySelectorAll(".pane.active .cm-line")].find((l) => l.textContent.includes(t));
+        const r = line.getBoundingClientRect();
+        return { x: r.left + 60, y: r.top + r.height / 2 };
+      }, text);
+    const rightClick = async (text) => {
+      const at = await lineAt(text);
+      await page.mouse.click(at.x, at.y, { button: "right" });
+    };
+    const menu = () => page.$$eval(".context-menu [role=menuitem]", (els) => els.map((e) => e.textContent));
+    // Not a test: the browser's own menu, none of ours.
+    await rightClick("def setUp");
+    await sleep(300);
+    assert.equal(await page.$(".context-menu"), null, "no menu on a method that isn't a test");
+    await rightClick("def test_resume");
+    await page.waitForSelector(".context-menu");
+    assert.match((await menu())[0], /^rv … test_resume/, (await menu()).join(" | "));
+    await page.$eval(".context-menu [role=menuitem]", (e) => e.click());
+    await page.waitForSelector(".testrun-dialog");
+    await waitFor(() => page.$eval(".testrun-where", (e) => /^From /.test(e.textContent)), "the script found");
+    assert.equal(await page.$eval(".testrun-dialog [name=test]", (e) => e.value), "test_resume");
+    assert.equal(await page.$eval(".testrun-command", (e) => e.textContent), "bash ./Work/pyIntegrationTestFramework/tools/RemoteVnV.sh <product> test_resume");
+    await page.type(".testrun-dialog [name=product]", "REMAL");
+    await page.type(".testrun-dialog [name=flags]", "-l -i0");
+    assert.equal(await page.$eval(".testrun-command", (e) => e.textContent), "bash ./Work/pyIntegrationTestFramework/tools/RemoteVnV.sh REMAL test_resume -l -i0");
+    await shot("39-ide-testrun-dialog");
+    await page.click(".testrun-run");
+    const termText = () => page.$eval(".terminal-host .term-view:not([hidden]) .xterm-rows", (e) => e.textContent ?? "").catch(() => "");
+    await waitFor(async () => (await termText()).includes("rv-args: REMAL test_resume -l -i0"), "the run's output");
+    // It ran from the top of the repository, whatever folder the test is in.
+    assert.ok((await termText()).replace(/\s/g, "").includes(`rv-cwd:${fs.realpathSync(repo)}`.replace(/\s/g, "")), await termText());
+    await page.waitForSelector(".term-tab.run-ok");
+    assert.equal(await page.evaluate(() => document.activeElement?.closest(".pane.active .cm-content") !== null), true, "typing stays in the editor");
+    await shot("40-ide-testrun");
+    // The product and flags are remembered: the next right-click runs with them in one go, and a failing run says so.
+    await rightClick("def manual_check");
+    await page.waitForSelector(".context-menu");
+    assert.equal((await menu())[0], "rv REMAL manual_check -l -i0", (await menu()).join(" | "));
+    await page.$eval(".context-menu [role=menuitem]", (e) => e.click());
+    await page.waitForSelector(".term-tab.run-failed");
+    assert.ok((await termText()).includes("exit code 3"), await termText());
+    // Home mode has no such menu.
+    assert.equal(await page.$$eval(".term-tab", (els) => els.length), 1, "the finished run made way for the next");
+    await page.click('.terminal-host [aria-label^="Close rv"]');
+    await waitFor(async () => (await page.$$(".term-tab")).length === 0, "run tab closed");
   });
 
   await step("turning IDE mode off brings the note list back; code fences in notes are highlighted", async () => {

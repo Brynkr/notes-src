@@ -143,6 +143,23 @@ export function detectShells(sys: ShellSystem): ShellInfo[] {
   return found;
 }
 
+/** Shells that read sh syntax, by their id in detectShells (on Windows "bash" is Git Bash). */
+const SH_LIKE = ["bash", "zsh", "sh", "dash", "ksh"];
+
+/**
+ * The shell that runs one command line (a test run): the one asked for when it
+ * reads sh syntax, else the first here that does. It is started as the terminal
+ * panel starts it (a login shell, interactive, so the owner's PATH and settings
+ * are there) with `-c <command>`; plain sh just gets `-c`.
+ */
+export function commandShell(shells: ShellInfo[], want: string | undefined): { shell(command: string): ShellInfo } | null {
+  const sh = shells.find((s) => s.id === want && SH_LIKE.includes(s.id)) ?? shells.find((s) => SH_LIKE.includes(s.id));
+  if (!sh) return null;
+  const plain = sh.id === "sh" || sh.id === "dash";
+  const args = plain ? [] : sh.args.includes("-i") ? sh.args : [...sh.args, "-i"];
+  return { shell: (command) => ({ ...sh, args: [...args, "-c", command] }) };
+}
+
 /** Windows command-line quoting (CommandLineToArgvW rules) for the helper's single command argument. */
 export function windowsCommandLine(parts: string[]): string {
   return parts
@@ -219,13 +236,18 @@ class Session {
   tokens = new Map<string, number>();
 
   private readonly onGone: () => void;
+  /** One command rather than a shell to type into (a test run): it ends when the command does. */
+  private readonly run: boolean;
 
-  constructor(label: string, launched: Launched, onGone: () => void) {
+  constructor(label: string, launched: Launched, onGone: () => void, command?: string) {
     this.onGone = onGone;
     this.label = label;
+    this.run = command !== undefined;
     this.child = launched.child;
     this.framed = launched.framed;
     if (launched.note) this.output(`\x1b[2m${launched.note}\x1b[0m\r\n`);
+    // What is being run, as a typed command would show.
+    if (command !== undefined) this.output(`\x1b[2m$ ${command}\x1b[0m\r\n`);
     const out = new StringDecoder("utf8");
     const err = new StringDecoder("utf8");
     this.child.stdout?.on("data", (b: Buffer) => this.output(out.write(b)));
@@ -236,6 +258,10 @@ class Session {
       this.exit(127);
     });
     this.child.on("exit", (code, signal) => this.exit(code ?? (signal ? 128 : 0)));
+  }
+
+  dto(): TerminalSessionDto {
+    return this.run ? { id: this.id, label: this.label, exited: this.exited, run: true } : { id: this.id, label: this.label, exited: this.exited };
   }
 
   private output(text: string): void {
@@ -319,19 +345,31 @@ export class Terminals {
   }
 
   list(): TerminalSessionDto[] {
-    return [...this.sessions.values()].map((s) => ({ id: s.id, label: s.label, exited: s.exited }));
+    return [...this.sessions.values()].map((s) => s.dto());
   }
 
-  create(req: { shell?: string; cwd: string; cols?: number; rows?: number }): TerminalSessionDto {
+  /**
+   * A new terminal: a shell to type into, or with `run` one command line (a test
+   * run), which the session shows at its top and ends with. A command needs a
+   * shell that reads sh syntax: the one asked for if it does, else the first that does.
+   */
+  create(req: { shell?: string; cwd: string; cols?: number; rows?: number; run?: { command: string; label: string } }): TerminalSessionDto {
     const shells = this.shellList();
-    const shell = shells.find((s) => s.id === req.shell) ?? shells[0];
-    if (!shell) throw new Error("No shell was found on this computer.");
     const cols = clampInt(req.cols, 20, 1000, 100);
     const rows = clampInt(req.rows, 4, 500, 30);
+    if (req.run) {
+      const sh = commandShell(shells, req.shell);
+      if (!sh) throw new Error(process.platform === "win32" ? "This needs bash, and Git Bash wasn't found: install Git for Windows." : "This needs bash, zsh or sh, and none was found on this computer.");
+      const session: Session = new Session(req.run.label, launch(sh.shell(req.run.command), req.cwd, cols, rows, this.opts), () => this.sessions.delete(session.id), req.run.command);
+      this.sessions.set(session.id, session);
+      return session.dto();
+    }
+    const shell = shells.find((s) => s.id === req.shell) ?? shells[0];
+    if (!shell) throw new Error("No shell was found on this computer.");
     const n = [...this.sessions.values()].filter((s) => s.label.startsWith(shell.label)).length;
     const session: Session = new Session(n ? `${shell.label} ${n + 1}` : shell.label, launch(shell, req.cwd, cols, rows, this.opts), () => this.sessions.delete(session.id));
     this.sessions.set(session.id, session);
-    return { id: session.id, label: session.label, exited: null };
+    return session.dto();
   }
 
   /** A one-time ticket for the WebSocket (browsers can't send custom headers there). */

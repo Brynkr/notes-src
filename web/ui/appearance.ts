@@ -83,8 +83,15 @@ export class TopBar {
     this.pdfBtn = viewBtn("pdf", "pdf-btn", "PDF viewer mode", "PDF viewer: read PDFs, bookmarks, find", icons.pdf);
     this.slot = h("div", { class: "topbar-slot", hidden: true });
     // One of the three is lit at most: none means notes.
+    const gotoText = h("span", { class: "goto-text" }, "Go to note…");
+    const gotoBtn = h("button", { class: "goto", onclick: () => opts.goto() }, h("span", { class: "goto-icon", html: icons.search }), gotoText, h("kbd", {}, `${isMac ? "⌘" : "Ctrl+"}P`));
     const showModes = (): void => {
       const v = opts.view.value;
+      // IDE mode goes to files (notes among them): the box says so.
+      const what = opts.ide.value ? "file" : "note";
+      gotoText.textContent = `Go to ${what}…`;
+      gotoBtn.title = `Go to a ${what} (${modKey}+P)`;
+      gotoBtn.setAttribute("aria-label", `Go to a ${what}`);
       this.ideBtn.setAttribute("aria-pressed", String(v === "editor" && opts.ide.value));
       this.imagesBtn.setAttribute("aria-pressed", String(v === "images"));
       this.pdfBtn.setAttribute("aria-pressed", String(v === "pdf"));
@@ -113,13 +120,7 @@ export class TopBar {
     this.el = h(
       "header",
       { class: "topbar" },
-      h(
-        "button",
-        { class: "goto", title: `Go to a note (${modKey}+P)`, "aria-label": "Go to a note", onclick: () => opts.goto() },
-        h("span", { class: "goto-icon", html: icons.search }),
-        h("span", { class: "goto-text" }, "Go to note…"),
-        h("kbd", {}, `${isMac ? "⌘" : "Ctrl+"}P`),
-      ),
+      gotoBtn,
       this.slot,
       h("span", { class: "spacer" }),
       h(

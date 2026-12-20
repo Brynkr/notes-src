@@ -13,6 +13,8 @@ export interface OutlineDeps {
   activeView: () => EditorView | null;
   /** The active pane's file (the editor may still be loading it). */
   activePath: () => string | null;
+  /** A right-click on a row: true when a menu was shown for that symbol (running a test). */
+  symbolMenu?: (path: string, symbol: CodeSymbol, x: number, y: number) => boolean;
 }
 
 const MAX_ROWS = 2000;
@@ -34,6 +36,14 @@ export class OutlinePanel {
     this.head = h("div", { class: "outline-head" });
     this.list = h("div", { class: "outline-list", role: "tree", "aria-label": "Outline" });
     this.el = h("div", { class: "outline", hidden: true }, this.head, this.list);
+    this.list.addEventListener("contextmenu", (e) => {
+      const row = (e.target as Element).closest<HTMLElement>(".outline-row");
+      const sym = row ? this.symbols[Number(row.dataset.i)] : undefined;
+      if (!row || !sym || !this.view || !this.deps.symbolMenu) return;
+      const r = row.getBoundingClientRect();
+      const byKey = e.clientX === 0 && e.clientY === 0; // the menu key: open it at the row
+      if (this.deps.symbolMenu(pathOfView(this.view), sym, byKey ? r.left + 24 : e.clientX, byKey ? r.bottom : e.clientY)) e.preventDefault();
+    });
     onEditorDocChange((v) => {
       if (this.visible && v === this.view) this.refreshSoon(300);
     });
@@ -82,8 +92,14 @@ export class OutlinePanel {
     const p = pathOfView(this.view);
     this.symbols = fileSymbols(this.view.state, p);
     this.head.textContent = baseName(p);
+    // Most edits change no symbol (typing inside a function): the rows are then as they should be already.
+    const drawn = `${p}\n${this.symbols.map((s) => `${s.kind} ${s.depth} ${s.name}`).join("\n")}`;
+    if (drawn === this.drawn && this.list.firstElementChild?.classList.contains("outline-row")) return this.markCurrent();
+    this.drawn = drawn;
     this.render();
   }
+  /** What the rows show now (file, then each symbol's kind, depth and name). */
+  private drawn = "";
 
   private render(): void {
     if (!this.symbols.length) {

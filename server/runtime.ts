@@ -144,8 +144,11 @@ export class NotesRuntime extends EventEmitter<RuntimeEvents> {
   private wire(): void {
     const notesPrefix = path.relative(this.repoRoot, this.notesRoot).split(path.sep).join("/");
     this.watcher.on("changed", (paths) => {
+      // A pull can change hundreds of notes: one transaction for them all, not one each.
+      this.search.batch(() => {
+        for (const p of paths) this.reindex(p);
+      });
       for (const p of paths) {
-        this.reindex(p);
         const k = this.store.known.get(p);
         if (k) this.emitEvent({ type: "note-changed", path: p, hash: k.hash });
       }
@@ -246,7 +249,10 @@ export class NotesRuntime extends EventEmitter<RuntimeEvents> {
     this.indexTimer = null;
     const paths = [...this.indexQueue];
     this.indexQueue.clear();
-    for (const p of paths) this.reindex(p);
+    if (paths.length === 1) return this.reindex(paths[0]!);
+    this.search.batch(() => {
+      for (const p of paths) this.reindex(p);
+    });
   }
 
   /** After a write through the API. */

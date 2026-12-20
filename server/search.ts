@@ -73,6 +73,17 @@ export class SearchIndex {
     return db;
   }
 
+  /**
+   * Statements used for every note, prepared once: preparing one costs more than
+   * running it for a small note (indexing 2,000 notes took twice as long without).
+   */
+  private readonly stmts = new Map<string, ReturnType<DatabaseSync["prepare"]>>();
+  private stmt(sql: string): ReturnType<DatabaseSync["prepare"]> {
+    let s = this.stmts.get(sql);
+    if (!s) this.stmts.set(sql, (s = this.db.prepare(sql)));
+    return s;
+  }
+
   private inBatch = false;
 
   /** Run many upserts/removes as one transaction (start-up indexing). */
@@ -98,24 +109,24 @@ export class SearchIndex {
   }
 
   upsert(notePath: string, hash: string, text: string): void {
+    const row = this.stmt("SELECT id, hash FROM files WHERE path = ?").get(notePath) as { id: number; hash: string } | undefined;
+    if (row && row.hash === hash) return; // unchanged: nothing is worked out for it
     const title = extractTitle(text, notePath);
     const body = splitFrontMatter(text).body;
-    const row = this.db.prepare("SELECT id, hash FROM files WHERE path = ?").get(notePath) as { id: number; hash: string } | undefined;
-    if (row && row.hash === hash) return;
     const own = !this.inBatch;
     if (own) this.db.exec("BEGIN");
     try {
       let id: number;
       if (row) {
         id = row.id;
-        this.db.prepare("UPDATE files SET hash = ? WHERE id = ?").run(hash, id);
-        this.db.prepare("DELETE FROM fts WHERE rowid = ?").run(id);
-        this.db.prepare("DELETE FROM links WHERE src_id = ?").run(id);
+        this.stmt("UPDATE files SET hash = ? WHERE id = ?").run(hash, id);
+        this.stmt("DELETE FROM fts WHERE rowid = ?").run(id);
+        this.stmt("DELETE FROM links WHERE src_id = ?").run(id);
       } else {
-        id = Number(this.db.prepare("INSERT INTO files (path, hash) VALUES (?, ?)").run(notePath, hash).lastInsertRowid);
+        id = Number(this.stmt("INSERT INTO files (path, hash) VALUES (?, ?)").run(notePath, hash).lastInsertRowid);
       }
-      this.db.prepare("INSERT INTO fts (rowid, title, body) VALUES (?, ?, ?)").run(id, title, body);
-      const insertLink = this.db.prepare("INSERT INTO links (src_id, target, context) VALUES (?, ?, ?)");
+      this.stmt("INSERT INTO fts (rowid, title, body) VALUES (?, ?, ?)").run(id, title, body);
+      const insertLink = this.stmt("INSERT INTO links (src_id, target, context) VALUES (?, ?, ?)");
       for (const link of parseWikiLinks(text)) {
         insertLink.run(id, linkKey(link.target), lineAround(text, link.from));
       }
@@ -127,11 +138,11 @@ export class SearchIndex {
   }
 
   remove(notePath: string): void {
-    const row = this.db.prepare("SELECT id FROM files WHERE path = ?").get(notePath) as { id: number } | undefined;
+    const row = this.stmt("SELECT id FROM files WHERE path = ?").get(notePath) as { id: number } | undefined;
     if (!row) return;
-    this.db.prepare("DELETE FROM fts WHERE rowid = ?").run(row.id);
-    this.db.prepare("DELETE FROM links WHERE src_id = ?").run(row.id);
-    this.db.prepare("DELETE FROM files WHERE id = ?").run(row.id);
+    this.stmt("DELETE FROM fts WHERE rowid = ?").run(row.id);
+    this.stmt("DELETE FROM links WHERE src_id = ?").run(row.id);
+    this.stmt("DELETE FROM files WHERE id = ?").run(row.id);
   }
 
   /** Ranked hits; `keep` narrows them by path (e.g. to one mode) before the limit applies. */
@@ -251,6 +262,7 @@ export class SearchIndex {
   }
 
   close(): void {
+    this.stmts.clear();
     this.db.close();
   }
 }

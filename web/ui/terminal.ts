@@ -62,7 +62,7 @@ export function xtermTheme(): ITheme {
   const v = (name: string) => css.getPropertyValue(name).trim();
   const dark = document.documentElement.style.colorScheme === "dark";
   const [black, white, brightBlack, brightWhite] = dark
-    ? [v("--panel2"), v("--ink"), v("--faint"), v("--ink")]
+    ? [v("--panel-2"), v("--ink"), v("--faint"), v("--ink")]
     : [v("--ink"), v("--muted"), v("--faint"), v("--faint")];
   return {
     background: v("--bg"),
@@ -114,6 +114,13 @@ export class TermView {
   private sentSize = "";
   /** Typed before the connection was open (right after opening the panel): sent once it is. */
   private typeahead = "";
+  /** One command rather than a shell (a test run): it ends when the command does, and stays to be read. */
+  run: boolean;
+  /** The tab was closed while its run was going: it goes once the run has stopped. */
+  stopping = false;
+  /** When Ctrl+C last went to a run, and whether holding a repeat back has been said. */
+  private interruptedAt = 0;
+  private heldSaid = false;
   onExit: () => void = () => undefined;
   onMoved: (moved: boolean) => void = () => undefined;
   /** Any key after the shell has ended. */
@@ -123,6 +130,7 @@ export class TermView {
     this.id = session?.id ?? null;
     this.label = session?.label ?? "Terminal";
     this.exited = session?.exited ?? null;
+    this.run = session?.run === true;
     this.overlay = h("div", { class: "term-overlay", hidden: true });
     this.el = h("div", { class: "term-view" }, this.overlay);
     this.term = new Terminal({
@@ -139,13 +147,39 @@ export class TermView {
     this.term.attachCustomKeyEventHandler((e) => this.keyFilter(e));
     this.term.onData((d) => {
       if (this.exited !== null) {
-        this.onDone();
+        if (!this.run) this.onDone(); // a finished run stays until its tab is closed: a stray key mustn't lose the output
         return;
       }
+      if (this.run && d === "\x03" && !this.mayInterrupt()) return;
       if (this.ws?.readyState === WebSocket.OPEN) this.ws.send("d" + d);
       else if (!this.moved && this.typeahead.length < 64 * 1024) this.typeahead += d;
     });
     this.resizeObs = new ResizeObserver(() => this.queueFit());
+  }
+
+  /**
+   * Ctrl+C in a run: the first goes through, a repeat within three seconds doesn't.
+   * RemoteVnV cancels the test on the test jig when it's interrupted, and a second
+   * Ctrl+C on top of that leaves the jig's queue in a state that has to be cleared by hand.
+   */
+  private mayInterrupt(): boolean {
+    const now = Date.now();
+    if (now - this.interruptedAt < 3000) {
+      if (!this.heldSaid) this.term.write("\r\n\x1b[2mCtrl+C was sent; waiting for the run to stop. Again in 3 s sends another.\x1b[0m\r\n");
+      this.heldSaid = true;
+      return false;
+    }
+    this.interruptedAt = now;
+    this.heldSaid = false;
+    return true;
+  }
+
+  /** Stop a run as it's stopped by hand: one Ctrl+C (none if one has just been sent). */
+  interrupt(): void {
+    if (this.exited !== null || this.ws?.readyState !== WebSocket.OPEN) return;
+    if (Date.now() - this.interruptedAt < 3000) return;
+    this.interruptedAt = Date.now();
+    this.ws.send("d\x03");
   }
 
   /** Keys xterm shouldn't take: copy with a selection, paste, and the terminal's own toggle. */
@@ -185,6 +219,7 @@ export class TermView {
     const s = await create(this.term.cols, this.term.rows);
     this.id = s.id;
     this.label = s.label;
+    this.run = s.run === true;
     this.sentSize = `${this.term.cols},${this.term.rows}`;
     await this.connect();
   }
@@ -250,8 +285,8 @@ export class TermView {
   private ended(code: number | null, why?: string): void {
     if (this.exited !== null) return;
     this.exited = code ?? -1;
-    const text = why ?? `The shell ended${code ? ` (exit code ${code})` : ""}.`;
-    this.term.write(`\r\n\x1b[2m${text} Press any key to close.\x1b[0m\r\n`);
+    const text = why ?? `${this.run ? "The run" : "The shell"} ended${code ? ` (exit code ${code})` : ""}.`;
+    this.term.write(`\r\n\x1b[2m${text} ${this.run && !why ? "Close its tab when you've read it." : "Press any key to close."}\x1b[0m\r\n`);
     this.onExit();
   }
 
@@ -371,27 +406,61 @@ export class TerminalPanel {
 
   /** Show the panel; the first time, pick up terminals still running on the server (after a reload) or start one. */
   async show(focus = true): Promise<void> {
-    this.host.hidden = false;
-    save({ open: true });
-    if (!this.loaded) {
-      this.loaded = true;
-      try {
-        const [{ shells, sessions }] = await Promise.all([api.terminals(), ensureXtermCss()]);
-        const want = loadSaved().shell;
-        this.shellSelect.replaceChildren(...shells.map((s) => h("option", { value: s.id }, s.label)));
-        if (shells.some((s) => s.id === want)) this.shellSelect.value = want;
-        this.shellSelect.hidden = shells.length < 2;
-        for (const s of sessions) if (s.exited === null) this.addView(new TermView(s), false);
-        for (const v of this.views) void v.connect();
-      } catch (err) {
-        toast(`Couldn't open the terminal: ${(err as Error).message}`, "error");
-        this.hide();
-        return;
-      }
-    }
+    if (!(await this.reveal())) return;
     if (!this.views.length) await this.newTerminal();
     else this.select(this.active ?? this.views[0]);
     if (focus) this.active?.focus();
+  }
+
+  /** The panel on screen with what the server still has running; false when that couldn't be read. */
+  private async reveal(): Promise<boolean> {
+    this.host.hidden = false;
+    save({ open: true });
+    if (this.loaded) return true;
+    this.loaded = true;
+    try {
+      const [{ shells, sessions }] = await Promise.all([api.terminals(), ensureXtermCss()]);
+      const want = loadSaved().shell;
+      this.shellSelect.replaceChildren(...shells.map((s) => h("option", { value: s.id }, s.label)));
+      if (shells.some((s) => s.id === want)) this.shellSelect.value = want;
+      this.shellSelect.hidden = shells.length < 2;
+      // A run that finished while the page was away is kept (its output is what it was for); a shell that ended isn't.
+      for (const s of sessions) if (s.exited === null || s.run) this.addView(new TermView(s), false);
+      for (const v of this.views) void v.connect();
+      return true;
+    } catch (err) {
+      this.loaded = false;
+      toast(`Couldn't open the terminal: ${(err as Error).message}`, "error");
+      this.hide();
+      return false;
+    }
+  }
+
+  /**
+   * Run one command (a test run) in a tab of its own: `create` starts it on the
+   * server at the size given. Tabs of runs that have finished make way for it;
+   * a run still going keeps its tab. Throws what `create` throws.
+   */
+  async run(create: (shell: string | undefined, cols: number, rows: number) => Promise<TerminalSessionDto>): Promise<void> {
+    if (!(await this.reveal())) return;
+    for (const v of [...this.views]) if (v.run && v.exited !== null) this.discard(v);
+    const view = new TermView(null);
+    view.run = true;
+    this.addView(view, true);
+    try {
+      await view.start((cols, rows) => create(this.shellSelect.value || undefined, cols, rows));
+      if (view === this.active) this.popBtn.disabled = view.moved;
+      this.renderTabs(); // the focus stays where it was (the editor): the run is watched, not typed into
+    } catch (err) {
+      this.removeView(view);
+      if (!this.views.length) this.hide();
+      throw err;
+    }
+  }
+
+  /** A run is going in one of the tabs. */
+  get running(): boolean {
+    return this.views.some((v) => v.run && v.exited === null);
   }
 
   hide(): void {
@@ -406,11 +475,17 @@ export class TerminalPanel {
     this.active?.focus();
   }
 
-  async newTerminal(): Promise<void> {
+  /** Show the panel with a new terminal in this folder (the file tree's "Open a terminal here"). */
+  async openAt(path: string): Promise<void> {
+    if (await this.reveal()) await this.newTerminal(path);
+  }
+
+  /** A new terminal, in `at` (an app path) or else the folder of the file the active pane shows. */
+  async newTerminal(at?: string): Promise<void> {
     const view = new TermView(null);
     this.addView(view, true);
     try {
-      await view.start((cols, rows) => api.newTerminal({ shell: this.shellSelect.value || undefined, path: this.opts.activePath() ?? undefined, cols, rows }));
+      await view.start((cols, rows) => api.newTerminal({ shell: this.shellSelect.value || undefined, path: at ?? this.opts.activePath() ?? undefined, cols, rows }));
       if (view === this.active) this.popBtn.disabled = view.moved;
       this.renderTabs();
       view.focus();
@@ -428,7 +503,12 @@ export class TerminalPanel {
     this.views.push(view);
     view.el.hidden = true;
     this.body.append(view.el);
-    view.onExit = () => this.renderTabs();
+    view.onExit = () => {
+      if (view.stopping) return this.discard(view, true);
+      this.renderTabs();
+      // A run that ends while it isn't being watched says so.
+      if (view.run && (this.host.hidden || view !== this.active)) toast(`${view.label} ${view.exited ? `ended with exit code ${view.exited}` : "has finished"}.`, view.exited ? "warn" : "info", [{ label: "Show", run: () => (this.host.hidden = false, save({ open: true }), this.select(view), view.focus()) }], 8000);
+    };
     view.onDone = () => this.closeView(view);
     view.onMoved = () => {
       this.renderTabs();
@@ -452,18 +532,41 @@ export class TerminalPanel {
       ...this.views.map((v) =>
         h(
           "div",
-          { class: `term-tab${v === this.active ? " on" : ""}${v.exited !== null ? " ended" : ""}`, role: "tab", "aria-selected": String(v === this.active) },
-          h("button", { class: "term-tab-name", title: v.moved ? `${v.label} (in its own window)` : v.label, onclick: () => (this.select(v), v.focus()) }, v.moved ? `${v.label} ↗` : v.label),
+          { class: `term-tab${v === this.active ? " on" : ""}${v.exited !== null ? (v.run ? (v.exited ? " run-failed" : " run-ok") : " ended") : v.run ? " running" : ""}`, role: "tab", "aria-selected": String(v === this.active) },
+          h("button", { class: "term-tab-name", title: this.tabTitle(v), onclick: () => (this.select(v), v.focus()) }, v.run ? h("span", { class: "term-run-dot", "aria-hidden": "true" }) : null, v.moved ? `${v.label} ↗` : v.label),
           h("button", { class: "term-tab-close", title: "Close", "aria-label": `Close ${v.label}`, html: icons.close, onclick: () => this.closeView(v) }),
         ),
       ),
     );
   }
 
+  private tabTitle(v: TermView): string {
+    if (v.moved) return `${v.label} (in its own window)`;
+    if (!v.run) return v.label;
+    if (v.exited === null) return v.stopping ? `${v.label} (stopping)` : `${v.label} (running)`;
+    return v.exited ? `${v.label} (ended with exit code ${v.exited})` : `${v.label} (finished)`;
+  }
+
   private closeView(view: TermView): void {
+    if (view.run && view.exited === null && view.id && !view.stopping) {
+      // Closing a run that's going stops it the way it's stopped by hand, with one Ctrl+C, so
+      // the test jig's side is cancelled too; the tab goes when it has stopped (or at a second close).
+      view.stopping = true;
+      view.interrupt();
+      this.renderTabs();
+      toast(`Stopping ${view.label} (Ctrl+C). Its tab closes when it has stopped; close it again to end it now.`, "info", [], 6000);
+      setTimeout(() => this.views.includes(view) && this.discard(view, true), 20_000);
+      return;
+    }
+    this.discard(view, true);
+  }
+
+  /** Take a tab away and end its session; `settle`: hide the panel if that was the last, else focus the next. */
+  private discard(view: TermView, settle = false): void {
     if (view.id) void api.closeTerminal(view.id).catch(() => undefined);
     this.popups.get(view)?.close();
     this.removeView(view);
+    if (!settle) return;
     if (!this.views.length) this.hide();
     else this.active?.focus();
   }
@@ -486,7 +589,7 @@ export class TerminalPanel {
   private popOut(): void {
     const view = this.active;
     if (!view?.id) return;
-    const w = window.open(`/terminal.html?id=${encodeURIComponent(view.id)}`, `notes-terminal-${view.id}`, "popup=yes,width=900,height=560");
+    const w = window.open(`/terminal.html?id=${encodeURIComponent(view.id)}${view.run ? "&run=1" : ""}`, `notes-terminal-${view.id}`, "popup=yes,width=900,height=560");
     if (!w) {
       toast("The window was blocked. Allow pop-ups for Notes to use a separate terminal window.", "warn");
       return;

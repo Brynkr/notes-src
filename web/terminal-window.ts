@@ -14,7 +14,7 @@ const root = document.getElementById("term-root")!;
 if (!id) {
   root.textContent = "No terminal to show.";
 } else {
-  const view = new TermView({ id, label: "Terminal", exited: null });
+  const view = new TermView(new URLSearchParams(location.search).get("run") ? { id, label: "Terminal", exited: null, run: true } : { id, label: "Terminal", exited: null });
   view.onDone = () => window.close();
   // The panel took it back.
   view.onMoved = (moved) => moved && window.close();

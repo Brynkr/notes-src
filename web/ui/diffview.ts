@@ -15,8 +15,12 @@ export class DiffDialog {
   private seq = 0;
   private readonly onClosed: () => void;
 
-  constructor(opts: { open: (path: string) => void; onClosed: () => void }) {
+  /** How a path is shown: an outside folder's file by that folder's name, not the app's "@ab12cd34/…". */
+  private readonly label: (path: string) => string;
+
+  constructor(opts: { open: (path: string) => void; onClosed: () => void; label?: (path: string) => string }) {
     this.onClosed = opts.onClosed;
+    this.label = opts.label ?? ((p) => p);
     this.titleEl = h("h2", {}, "Changes");
     this.subEl = h("span", { class: "muted diff-sub" });
     this.body = h("div", { class: "diff-body" });
@@ -70,7 +74,7 @@ export class DiffDialog {
     const seq = ++this.seq;
     this.req = req;
     this.el.hidden = false;
-    this.titleEl.textContent = pathInMode(req.path);
+    this.titleEl.textContent = this.label(pathInMode(req.path));
     this.subEl.textContent = `${{ A: "Added", M: "Changed", D: "Deleted" }[req.status]} · ${req.title}`;
     this.openBtn.hidden = req.status === "D";
     this.body.replaceChildren(h("p", { class: "muted" }, "Loading…"));

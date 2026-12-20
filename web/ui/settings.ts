@@ -104,6 +104,8 @@ export interface DeviceOptions {
   setIdeLevel(level: IdeLevel): void;
   /** Language servers can run here (never over the network): Comprehensive is on offer. */
   languageServersHere(): boolean;
+  /** RemoteVnV test runs (IDE mode, Work mode): the three texts, and whether runs can happen here (a terminal). */
+  testRun: { script(): string; repos(): string; prefixes(): string; set(patch: { testScript?: string; testRepos?: string; testPrefixes?: string }): void; here(): boolean };
   openDiagnostics(): void;
 }
 
@@ -230,6 +232,12 @@ export class SettingsDialog {
     levelSel.value = this.device.ideLevel();
     showServers();
 
+    // RemoteVnV test runs: kept on this device and applied as they're typed (not by Save).
+    const tr = this.device.testRun;
+    const testScript = input({ class: "text-input test-script", value: tr.script(), placeholder: "pyIntegrationTestFramework/…/RemoteVnV.sh", onchange: () => tr.set({ testScript: testScript.value }) });
+    const testRepos = input({ class: "text-input test-repos", value: tr.repos(), placeholder: "pyIntegrationTestFramework", onchange: () => tr.set({ testRepos: testRepos.value }) });
+    const testPrefixes = input({ class: "text-input test-prefixes", value: tr.prefixes(), placeholder: "test_, manual_", onchange: () => tr.set({ testPrefixes: testPrefixes.value }) });
+
     const pwInput = input({ type: "password", placeholder: s.hasPassword ? "New password" : "At least 8 characters", autocomplete: "new-password" });
 
     this.body.replaceChildren(
@@ -267,6 +275,16 @@ export class SettingsDialog {
       h("section", {}, h("h3", {}, "IDE mode (this device)"),
         row("Level", levelSel, "Basic keeps code editing as light as it can be: the file tree, find in files, the outline, go to symbol, word completions and change marks. Comprehensive adds what a language server knows about C, C++ and Python: problems as you type and in a Problems panel (Ctrl+Alt+P), completions with documentation, parameter hints, go to definition (F12 or Ctrl+click), find references (Shift+F12), rename (F2), formatting (Shift+Alt+F), quick fixes (Ctrl+.) and header ↔ source (Alt+O). It needs clangd (C, C++) or Pyright (Python) installed on this computer. Nothing of it is loaded or run in Basic or in notes mode, and performance mode switches it off. Applies at once."),
         serversEl,
+      ),
+      h("section", { class: "settings-testrun" }, h("h3", {}, "Test runs with RemoteVnV (this device)"),
+        h("p", { class: "field-hint" }, tr.here()
+          ? "In Work mode with IDE mode on: in a Python testware repository, right-click a test (the line of its “def”, or its row in the Outline tab) to run “rv <product> <test> <flags>” in a tab of the terminal. Alt+T runs the test the cursor is in with the product and flags used last, Alt+Shift+T asks for them first, and Alt+Shift+R runs the last test again. The run starts at the top of the repository."
+          : "Not available here: test runs happen in the terminal, which is only in Notes on your own computer, not over the network."),
+        row("RemoteVnV script", testScript, "Where RemoteVnV.sh is: a full path, or a path inside the repository such as pyIntegrationTestFramework/tools/RemoteVnV.sh. Leave empty to use the RemoteVnV.sh found in the test's repository."),
+        h("div", { class: "grid-2" },
+          row("Testware folders", testRepos, "A Python file with one of these folders on its path counts as testware. Separate several with commas."),
+          row("A test's name starts with", testPrefixes),
+        ),
       ),
       h("section", {}, h("h3", {}, "Performance (this device)"),
         h("label", { class: "check-row" },

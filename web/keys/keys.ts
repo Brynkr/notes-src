@@ -136,6 +136,7 @@ function saveOverrides(): void {
 
 export function registerCommands(list: KeyCommand[]): void {
   for (const c of list) commands.set(c.id, c);
+  normalised.clear();
   for (const f of listeners) f();
 }
 
@@ -147,11 +148,26 @@ export function defaultKeys(c: KeyCommand): string[] {
   return (isMac && c.mac) || c.keys;
 }
 
+/**
+ * The normalised sequences per command, worked out once: every key press asks for
+ * all of them (a typed letter is checked against each command), and normalising a
+ * hundred bindings per key press cost more than everything else the handler does.
+ * Emptied whenever a command or a binding changes.
+ */
+const normalised = new Map<string, readonly string[]>();
+
+const NO_KEYS: readonly string[] = [];
+function bound(id: string): readonly string[] {
+  const c = commands.get(id);
+  if (!c) return NO_KEYS;
+  let keys = normalised.get(id);
+  if (!keys) normalised.set(id, (keys = (overrides[id] ?? defaultKeys(c)).map((s) => normalizeSequence(s))));
+  return keys;
+}
+
 /** The sequences bound to a command right now (normalised). */
 export function keysFor(id: string): string[] {
-  const c = commands.get(id);
-  if (!c) return [];
-  return (overrides[id] ?? defaultKeys(c)).map((s) => normalizeSequence(s));
+  return [...bound(id)]; // a copy: callers may change what they're given
 }
 
 export function isCustomised(id: string): boolean {
@@ -160,12 +176,14 @@ export function isCustomised(id: string): boolean {
 
 export function setKeys(id: string, keys: string[]): void {
   overrides[id] = keys.map((k) => normalizeSequence(k));
+  normalised.clear();
   saveOverrides();
 }
 
 export function resetKeys(id?: string): void {
   if (id) delete overrides[id];
   else overrides = {};
+  normalised.clear();
   saveOverrides();
 }
 
@@ -177,12 +195,12 @@ export function onKeysChanged(f: () => void): () => void {
 /** Commands sharing a sequence in the same scope (or app vs editor, where the editor wins inside it). */
 export function conflicts(seq: string, exceptId?: string): KeyCommand[] {
   const n = normalizeSequence(seq);
-  return allCommands().filter((c) => c.id !== exceptId && keysFor(c.id).some((k) => k === n || k.startsWith(n + " ") || n.startsWith(k + " ")));
+  return allCommands().filter((c) => c.id !== exceptId && bound(c.id).some((k) => k === n || k.startsWith(n + " ") || n.startsWith(k + " ")));
 }
 
 /** Short label for a command's first binding, for tooltips: "" if unbound. */
 export function shortcutLabel(id: string): string {
-  const k = keysFor(id)[0];
+  const k = bound(id)[0];
   return k ? formatSequence(k) : "";
 }
 
@@ -241,14 +259,14 @@ export function installKeys(ctx: KeyContext): void {
       usable.sort((a, b) => rank(a) - rank(b));
 
       for (const c of usable) {
-        if (!keysFor(c.id).includes(seq)) continue;
+        if (!bound(c.id).includes(seq)) continue;
         const handled = c.run(c.scope === "editor" ? editor?.view : undefined);
         if (handled === false) continue;
         e.preventDefault();
         e.stopPropagation();
         return;
       }
-      if (usable.some((c) => keysFor(c.id).some((k) => k.startsWith(seq + " ")))) {
+      if (usable.some((c) => bound(c.id).some((k) => k.startsWith(seq + " ")))) {
         // First key of a chord: wait for the second.
         e.preventDefault();
         e.stopPropagation();

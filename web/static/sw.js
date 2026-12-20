@@ -30,24 +30,35 @@ self.addEventListener("fetch", (event) => {
   const url = new URL(req.url);
   if (req.method !== "GET" || url.origin !== self.location.origin) return;
   if (url.pathname.startsWith("/api/")) {
-    if (CACHED_API.includes(url.pathname)) event.respondWith(networkFirst(req, req));
+    if (CACHED_API.includes(url.pathname)) event.respondWith(networkFirst(event, req, req));
     return; // events, search, settings, history…: network only
   }
   // App files; any page URL falls back to the app shell.
   const key = req.mode === "navigate" ? new Request("/") : req;
-  event.respondWith(networkFirst(req, key));
+  event.respondWith(networkFirst(event, req, key));
 });
 
-async function networkFirst(req, cacheKey) {
-  const cache = await caches.open(CACHE);
+async function networkFirst(event, req, cacheKey) {
+  let res;
   try {
-    const res = await withTimeout(fetch(req), NETWORK_TIMEOUT_MS);
-    if (res.ok) await cache.put(cacheKey, res.clone());
-    return res;
+    res = await withTimeout(fetch(req), NETWORK_TIMEOUT_MS);
   } catch {
-    const hit = await cache.match(cacheKey);
+    const hit = await (await caches.open(CACHE)).match(cacheKey);
     return hit ?? Response.error();
   }
+  // The page gets the answer now and the copy for offline use is stored behind it (waitUntil
+  // keeps the worker alive until it is). Storing it first held every note, file and list back
+  // by the write, and a write that failed (storage full) threw the server's answer away.
+  if (res.ok) {
+    const copy = res.clone();
+    event.waitUntil(
+      caches
+        .open(CACHE)
+        .then((c) => c.put(cacheKey, copy))
+        .catch(() => undefined),
+    );
+  }
+  return res;
 }
 
 function withTimeout(promise, ms) {

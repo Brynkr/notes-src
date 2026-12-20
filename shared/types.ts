@@ -354,6 +354,21 @@ export interface TerminalSessionDto {
   label: string;
   /** The shell's exit code once it has ended. */
   exited: number | null;
+  /** One command rather than a shell to type into (a test run): it ends when the command does. */
+  run?: true;
+}
+
+/** Where a RemoteVnV test run would start and the script it would use (GET /api/testrun). */
+export interface TestRunInfoDto {
+  /** The folder the run starts in: the top of the repository the test file is in. */
+  cwd: string;
+  /** The script as the command line names it ("./tools/RemoteVnV.sh"), or null when it wasn't found. */
+  script: string | null;
+}
+
+/** A test run that has started (POST /api/testrun): its terminal session, and the command line. */
+export interface TestRunDto extends TerminalSessionDto {
+  command: string;
 }
 
 export interface TerminalListDto {

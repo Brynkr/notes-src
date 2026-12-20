@@ -8,6 +8,9 @@ import { baseName } from "../../shared/files.ts";
 import { api } from "../api.ts";
 import { h, toast } from "./dom.ts";
 
+/** How much of a line is shown before its match: the sidebar is narrow, and the match is what was looked for. */
+const LEAD = 24;
+
 interface Match {
   line: number;
   col: number;
@@ -59,6 +62,12 @@ export class FindPanel {
         if (e.key === "Enter") {
           e.preventDefault();
           void this.run();
+        } else if (e.key === "ArrowDown") {
+          // Into the results: Up and Down then step through them, Enter opens one.
+          const first = this.results.querySelector<HTMLElement>("button");
+          if (!first) return;
+          e.preventDefault();
+          first.focus();
         }
       },
     }) as HTMLInputElement;
@@ -81,6 +90,17 @@ export class FindPanel {
     this.replaceBtn = h("button", { type: "button", class: "btn btn-small find-replace-all", disabled: true, onclick: () => void this.replaceAll() }, "Replace all") as HTMLButtonElement;
     this.status = h("p", { class: "find-status", "aria-live": "polite" });
     this.results = h("div", { class: "find-results" });
+    // Up and Down step through the results (Up from the first goes back to the box); Enter is the row's own click.
+    this.results.addEventListener("keydown", (e) => {
+      if (e.key !== "ArrowDown" && e.key !== "ArrowUp") return;
+      const rows = [...this.results.querySelectorAll<HTMLElement>("button")];
+      const i = rows.indexOf(document.activeElement as HTMLElement);
+      if (i < 0) return;
+      e.preventDefault();
+      const to = e.key === "ArrowDown" ? rows[i + 1] : i === 0 ? this.query : rows[i - 1];
+      to?.focus();
+      to?.scrollIntoView({ block: "nearest" });
+    });
     this.el = h(
       "div",
       { class: "find-panel", hidden: true },
@@ -190,6 +210,8 @@ export class FindPanel {
                 if (open) this.collapsed.add(f.path);
                 else this.collapsed.delete(f.path);
                 this.render();
+                // The rows were drawn afresh: the focus stays on this file's line.
+                this.results.querySelector<HTMLElement>(`.find-file[data-path="${CSS.escape(f.path)}"]`)?.focus();
               },
             },
             h("span", { class: `tree-chevron${open ? " open" : ""}`, "aria-hidden": "true" }, "›"),
@@ -200,11 +222,13 @@ export class FindPanel {
         );
         if (!open) continue;
         for (const m of f.matches) {
-          const before = m.text.slice(0, m.at).replace(/^\s+/, "");
+          // The row is narrow: keep the match in view by showing only the end of a long lead.
+          const lead = m.text.slice(0, m.at).replace(/^\s+/, "");
+          const before = lead.length > LEAD ? `…${lead.slice(-LEAD)}` : lead;
           rows.push(
             h(
               "button",
-              { type: "button", class: "find-match", title: `Line ${m.line}`, onclick: () => this.deps.openAt(f.path, m.line, m.col, m.len) },
+              { type: "button", class: "find-match", title: `Line ${m.line}: ${m.text.trim()}`, onclick: () => this.deps.openAt(f.path, m.line, m.col, m.len) },
               h("span", { class: "find-line" }, String(m.line)),
               h("span", { class: "find-text" }, before, h("mark", {}, m.text.slice(m.at, m.at + m.len)), m.text.slice(m.at + m.len)),
             ),

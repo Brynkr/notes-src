@@ -666,6 +666,73 @@ describe("HTTP API: terminal", () => {
   });
 });
 
+describe("HTTP API: RemoteVnV test runs", () => {
+  const H = { "Content-Type": "application/json", "X-Notes-App": "1" };
+  const TEST = "Work/pyIntegrationTestFramework/tests/test_pcm.py";
+
+  test("refused when other machines can reach the server (runs happen in the terminal)", async () => {
+    const s = await start(undefined, { terminals: null });
+    try {
+      assert.equal((await fetch(`${s.base}/api/testrun?path=${encodeURIComponent(TEST)}`)).status, 403);
+      assert.equal((await fetch(`${s.base}/api/testrun`, { method: "POST", headers: H, body: JSON.stringify({ path: TEST, product: "REMAL", test: "test_one" }) })).status, 403);
+    } finally {
+      await s.close();
+      fs.rmSync(s.dir, { recursive: true, force: true });
+    }
+  });
+
+  test("where a run would start, what it needs, and a run started in a terminal session", async (t) => {
+    if (process.platform === "win32" || !fs.existsSync("/bin/sh")) return t.skip("needs /bin/sh");
+    const terms = new Terminals({ ptyHelper: null, shells: () => [{ id: "sh", label: "sh", command: "/bin/sh", args: [] }] });
+    const s = await start(undefined, { terminals: terms });
+    try {
+      fs.mkdirSync(`${s.dir}/Work/pyIntegrationTestFramework/tests`, { recursive: true });
+      fs.mkdirSync(`${s.dir}/Work/pyIntegrationTestFramework/tools`, { recursive: true });
+      fs.writeFileSync(`${s.dir}/${TEST}`, "def test_one():\n    pass\n");
+      const post = (body: unknown, headers: Record<string, string> = H) => fetch(`${s.base}/api/testrun`, { method: "POST", headers, body: JSON.stringify(body) });
+
+      // No script yet: the info says so, and a run is refused with where it looked.
+      const before = await (await fetch(`${s.base}/api/testrun?path=${encodeURIComponent(TEST)}&script=`)).json();
+      assert.deepEqual(before, { cwd: s.dir, script: null });
+      const refused = await post({ path: TEST, script: "", product: "REMAL", test: "test_one", flags: "" });
+      assert.equal(refused.status, 400);
+      assert.match((await refused.json()).error, /RemoteVnV\.sh wasn't found/);
+
+      fs.writeFileSync(`${s.dir}/Work/pyIntegrationTestFramework/tools/RemoteVnV.sh`, 'echo "ran:$*"\nexit 4\n');
+      const info = await (await fetch(`${s.base}/api/testrun?path=${encodeURIComponent(TEST)}&script=`)).json();
+      assert.deepEqual(info, { cwd: s.dir, script: "./Work/pyIntegrationTestFramework/tools/RemoteVnV.sh" });
+      const named = await (await fetch(`${s.base}/api/testrun?path=${encodeURIComponent(TEST)}&script=${encodeURIComponent("pyIntegrationTestFramework/tools/RemoteVnV.sh")}`)).json();
+      assert.equal(named.script, "./Work/pyIntegrationTestFramework/tools/RemoteVnV.sh", "the Settings location, by the end of its path");
+
+      assert.equal((await post({ path: TEST, product: "REMAL", test: "test_one" }, { "Content-Type": "application/json" })).status, 403, "CSRF header required");
+      assert.equal((await post({ path: TEST, product: "", test: "test_one" })).status, 400, "a product is needed");
+      assert.equal((await post({ path: TEST, product: "REMAL", test: "" })).status, 400, "a test is needed");
+      assert.equal((await post({ path: TEST, product: "REMAL", test: "test_one", flags: "-l\nrm -rf x" })).status, 400, "one line each");
+      assert.equal((await post({ path: "../outside.py", product: "REMAL", test: "test_one" })).status, 400, "a path outside the notes folder");
+      assert.deepEqual((await (await fetch(`${s.base}/api/terminal`)).json()).sessions, [], "nothing was started by the refused ones");
+
+      const started = await post({ path: TEST, script: "", product: "REMAL", test: "test_one", flags: "-l -i0", cols: 80, rows: 24 });
+      assert.equal(started.status, 201);
+      const run = await started.json();
+      assert.equal(run.command, "bash ./Work/pyIntegrationTestFramework/tools/RemoteVnV.sh REMAL test_one -l -i0");
+      assert.equal(run.label, "rv test_one");
+      assert.equal(run.run, true);
+      const deadline = Date.now() + 10_000;
+      let sessions: { id: string; exited: number | null; run?: boolean }[] = [];
+      while (Date.now() < deadline) {
+        sessions = (await (await fetch(`${s.base}/api/terminal`)).json()).sessions;
+        if (sessions[0]?.exited !== null) break;
+        await new Promise((r) => setTimeout(r, 50));
+      }
+      assert.deepEqual(sessions, [{ id: run.id, label: "rv test_one", exited: 4, run: true }], "it ran, and ended with the script's exit code");
+    } finally {
+      terms.stopAll();
+      await s.close();
+      fs.rmSync(s.dir, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 });
+    }
+  });
+});
+
 describe("HTTP API: music", () => {
   test("refused when other machines can reach the server", async () => {
     const s = await start(undefined, { music: null });

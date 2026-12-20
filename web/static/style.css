@@ -1244,13 +1244,15 @@ html[data-ide="on"] .pane-crumbs { display: inline-flex; }
 .find-file, .find-match { display: flex; align-items: baseline; gap: 6px; width: 100%; border: 0; background: none; text-align: left; font: inherit; color: var(--ink); cursor: pointer; border-radius: var(--r-sm); }
 .find-file { padding: 4px 4px; font-size: 13px; font-weight: 600; }
 .find-match { padding: 2px 4px 2px 22px; font-size: 12.5px; }
+/* A common word finds up to 2,000 lines: rows off screen aren't laid out until they're scrolled to (as in the note list). */
+.find-file, .find-match { content-visibility: auto; contain-intrinsic-size: auto 24px; }
 .find-file:hover, .find-match:hover { background: var(--panel-2); }
 .find-file:focus-visible, .find-match:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
 .find-folder { color: var(--faint); font-weight: 400; font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; flex: 1; }
-.find-count { color: var(--muted); font-weight: 400; font-size: 11px; background: var(--panel-2); border-radius: 8px; padding: 0 6px; }
+.find-count { color: var(--muted); font-weight: 400; font-size: 11px; background: var(--panel-2); border-radius: var(--r-md); padding: 0 6px; }
 .find-line { color: var(--faint); font-size: 11px; min-width: 2.5ch; text-align: right; font-variant-numeric: tabular-nums; }
 .find-text { font-family: var(--mono); white-space: pre; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
-.find-text mark { background: var(--mark); color: inherit; border-radius: 2px; }
+.find-text mark { background: var(--mark); color: inherit; border-radius: min(2px, var(--r-sm)); }
 .files-view { display: flex; flex-direction: column; flex: 1; min-height: 0; }
 .files-view[hidden] { display: none; }
 .tree-tools { display: flex; justify-content: flex-end; gap: 2px; margin: -4px 8px 2px; }
@@ -1829,3 +1831,15 @@ html[data-scrollbars="thin"], html[data-scrollbars="thin"] * { scrollbar-width: 
 .dict-level > span { display: block; height: 100%; width: 0; background: var(--ok); transition: width 0.08s linear; }
 .dict-text { flex: 1; min-width: 60px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-style: italic; }
 .field-inline { display: flex; gap: 8px; align-items: baseline; font-size: 13.5px; }
+
+/* Terminal: a test run's tab (RemoteVnV) shows how it's going, then how it ended */
+.term-run-dot { display: inline-block; width: 7px; height: 7px; border-radius: 50%; margin-right: 6px; background: var(--faint); vertical-align: 1px; }
+.term-tab.running .term-run-dot { background: var(--accent); animation: term-run 1.4s ease-in-out infinite; }
+.term-tab.run-ok .term-run-dot { background: var(--ok); }
+.term-tab.run-failed .term-run-dot { background: var(--bad); border-radius: 1px; }
+@keyframes term-run { 50% { opacity: 0.3; } }
+html[data-perf="on"] .term-tab.running .term-run-dot { animation: none; }
+/* The run dialog: the command line it will run */
+.testrun-dialog { width: min(560px, calc(100vw - 32px)); }
+.testrun-command { display: block; padding: 8px 10px; background: var(--panel-2); border: 1px solid var(--divider); border-radius: var(--r-sm); font: 12.5px var(--mono); color: var(--ink); white-space: pre-wrap; overflow-wrap: anywhere; }
+.context-menu button { max-width: min(560px, calc(100vw - 16px)); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

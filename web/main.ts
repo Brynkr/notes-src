@@ -176,6 +176,8 @@ async function movePath(from: string, to: string): Promise<boolean> {
 
 /** Move a note to the Trash, with an Undo button. */
 async function deleteNote(path: string): Promise<void> {
+  // A file in an outside folder isn't the notes repository's to delete: nothing closes, and the reason is said.
+  if (path.startsWith("@")) return void toast("Files in outside folders have no Trash here: delete this one in your file manager or with git.", "info", [], 6000);
   const title = notes.find((n) => n.path === path)?.title ?? path;
   // Save any last keystrokes, then close it here first so the server's
   // "deleted" event isn't reported as a remote change.
@@ -384,7 +386,7 @@ const explorerSlot = h("div", { class: "explorer-slot", hidden: true });
 let ideLoading: Promise<void> | null = null;
 function loadIde(): Promise<void> {
   ideLoading ??= import("./ide.ts").then((m) => {
-    diffDialog = new m.DiffDialog({ open: (path) => openNote(path, false), onClosed: () => grid.focusActive() });
+    diffDialog = new m.DiffDialog({ open: (path) => openNote(path, false), onClosed: () => grid.focusActive(), label: shownPath });
     root.append(diffDialog.el);
     explorer = new m.Explorer({
       mode: () => mode.value,
@@ -404,11 +406,55 @@ function loadIde(): Promise<void> {
       },
       flush: () => buffers.flushAll(),
       activeView: () => grid.activeView(),
+      fileItems: (path) => testRuns?.fileItems(path) ?? [],
+      symbolMenu: (path, sym, x, y) => testRuns?.symbolMenu(path, sym.name, x, y) ?? false,
+      terminalAt: () => (terminalAvailable ? (path) => void loadTerminal().then((p) => p.openAt(path)) : null),
+      focusEditor: () => grid.focusActive(),
+      outsideChanged: () => idePro?.foldersChanged(),
     });
     explorerSlot.replaceChildren(explorer.el);
+    // RemoteVnV test runs (Work mode): a right-click on a test's def line in a testware file is the app's.
+    const ex = explorer;
+    testRuns = new m.TestRuns(grid.el, {
+      on: () => ide.value && mode.value === "work" && terminalAvailable,
+      repos: () => appearance.value.testRepos,
+      prefixes: () => appearance.value.testPrefixes,
+      script: () => appearance.value.testScript,
+      realPath: (path) => ex.realPath(path),
+      start: async (create) => (await loadTerminal()).run(create),
+      text: noteText,
+      focusBack: () => grid.focusActive(),
+      activeView: () => grid.activeView(),
+    });
+    tabMenu = (paneId, path, x, y) =>
+      m.showTabMenu(
+        {
+          tabs: (id) => workspace.state.panes.find((p) => p.id === id)?.tabs ?? [],
+          close: (id, paths) => (workspace.closeTabs(id, paths), grid.focusActive()),
+          openToSide: (p) => openNote(p, true),
+          showInTree: (p) => (setSidebarOpen(true), ex.reveal(p)),
+          realPath: (p) => ex.realPath(p),
+        },
+        paneId,
+        path,
+        x,
+        y,
+      );
   });
   return ideLoading;
 }
+
+/** A path as it's shown: a file in an outside folder by that folder's name ("sensor/src/x.c"), not the app's "@ab12cd34/src/x.c". */
+function shownPath(path: string): string {
+  if (!path.startsWith("@")) return path;
+  const cut = path.indexOf("/");
+  return `${explorer?.outsideName(path.slice(1, cut)) ?? "Outside"}/${path.slice(cut + 1)}`;
+}
+
+// IDE mode's own pieces, set when its chunk loads (loadIde): RemoteVnV test runs
+// (web/ui/testhook.ts) and a tab's right-click menu (web/ui/tabmenu.ts).
+let testRuns: import("./ui/testhook.ts").TestRuns | null = null;
+let tabMenu: ((paneId: string, path: string, x: number, y: number) => void) | null = null;
 
 // --- image viewer and PDF viewer modes ---------------------------------------
 // Switched to from the top bar, like IDE mode. Desktop only (they browse this computer's
@@ -503,11 +549,7 @@ function applyIdePro(): void {
           activePath: () => workspace.active.notePath,
           flush: () => buffers.flushAll(),
           files: () => [...files.map((f) => f.path), ...(explorer?.outsideFiles() ?? []).map((f) => f.path)],
-          label: (path) => {
-            if (!path.startsWith("@")) return path;
-            const cut = path.indexOf("/");
-            return `${explorer?.outsideName(path.slice(1, cut)) ?? "Outside"}/${path.slice(cut + 1)}`;
-          },
+          label: shownPath,
           setEditorExtension: setProExtension,
           bottomSlot: ideBottom,
           statusSlot: statusbar.ideSlot,
@@ -774,6 +816,8 @@ const grid = new PaneGrid({
     explorer?.reveal(folder);
   },
   outsideName: (id) => explorer?.outsideName(id) ?? "Outside folder",
+  pathTitle: (path) => explorer?.realPath(path) ?? path,
+  tabMenu: (paneId, path, x, y) => tabMenu?.(paneId, path, x, y),
   editorPrefs: () => editorPrefs(),
   links: {
     notes: () => notes,
@@ -987,6 +1031,13 @@ const makeSettings = (SettingsDialog: typeof import("./ui/settings.ts").Settings
     ideLevel: () => appearance.value.ideLevel,
     setIdeLevel: (level) => appearance.set({ ideLevel: level }),
     languageServersHere: () => lspAvailable,
+    testRun: {
+      script: () => appearance.value.testScript,
+      repos: () => appearance.value.testRepos,
+      prefixes: () => appearance.value.testPrefixes,
+      set: (patch) => appearance.set(patch),
+      here: () => terminalAvailable,
+    },
     openDiagnostics: () => void openDiagnostics(),
   },
 });
@@ -1717,6 +1768,19 @@ registerCommands([
     toast(`${MODE_LABEL[mode.value]} notes`, "info", [], 1500);
   }),
   app("toggleIde", "Switch IDE mode on or off", [], () => topbar.ideBtn.click()),
+  // IDE mode's sidebar from the keyboard; Escape there comes back to the editor.
+  app("revealInTree", "Show the open file in the file tree (IDE mode)", ["Mod-Shift-e"], () => {
+    if (!ide.value || !explorer) return false;
+    setSidebarOpen(true);
+    explorer.reveal(workspace.active.notePath);
+    explorer.focusTree();
+  }),
+  app("showOutline", "Show the outline (IDE mode)", [], () => (ide.value && explorer ? (setSidebarOpen(true), explorer.setTab("outline")) : false)),
+  app("showChanges", "Show changes (IDE mode)", [], () => (ide.value && explorer ? (setSidebarOpen(true), explorer.setTab("changes")) : false)),
+  // RemoteVnV test runs (IDE mode, Work mode, in a testware file); elsewhere the keys pass through.
+  app("testRun", "RemoteVnV: run the test at the cursor", ["Alt-t"], () => testRuns?.atCursor(false) ?? false),
+  app("testRunWith", "RemoteVnV: run the test at the cursor, choosing the product and flags", ["Alt-Shift-t"], () => testRuns?.atCursor(true) ?? false),
+  app("testRunAgain", "RemoteVnV: run the last test again", ["Alt-Shift-r"], () => testRuns?.again() ?? false),
   app("toggleImages", "Switch image viewer mode on or off", [], () => (viewersAvailable ? view.set(view.value === "images" ? "editor" : "images") : false)),
   app("togglePdf", "Switch PDF viewer mode on or off", [], () => (viewersAvailable ? view.set(view.value === "pdf" ? "editor" : "pdf") : false)),
   // IDE mode's Comprehensive level; without it these do nothing and the keys pass through.

@@ -39,6 +39,8 @@ import type {
   SyncStatusDto,
   TerminalListDto,
   TerminalSessionDto,
+  TestRunDto,
+  TestRunInfoDto,
   TrashItem,
   LspInfoDto,
   LspKind,
@@ -93,6 +95,10 @@ export const api = {
   newTerminal: (req: { shell?: string; path?: string; cols: number; rows: number }) => call<TerminalSessionDto>("POST", "/api/terminal", req),
   terminalTicket: (id: string) => call<{ ticket: string }>("POST", "/api/terminal/ticket", { id }),
   closeTerminal: (id: string) => call<{ ok: true }>("DELETE", `/api/terminal?id=${q(id)}`),
+  /** Where a RemoteVnV run for this test file would start, and the script it would use (`script`: the Settings location, "" to look for it). */
+  testRunInfo: (path: string, script: string) => call<TestRunInfoDto>("GET", `/api/testrun?path=${q(path)}&script=${q(script)}`),
+  /** Start a RemoteVnV run in a terminal session of its own. */
+  testRun: (req: { path: string; script: string; product: string; test: string; flags: string; shell?: string; cols: number; rows: number }) => call<TestRunDto>("POST", "/api/testrun", req),
   music: () => call<MusicLibraryDto>("GET", "/api/music"),
   musicRescan: () => call<MusicLibraryDto>("POST", "/api/music/rescan"),
   /** Take songs out of the library (they stay on disk); see POST /api/music/hide. */

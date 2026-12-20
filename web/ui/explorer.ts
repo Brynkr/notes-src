@@ -12,6 +12,8 @@ import { OutlinePanel } from "./outline.ts";
 import { refreshGitMarks } from "../editor/cm.ts";
 import type { EditorView } from "@codemirror/view";
 import { dragKind, FOLDER_DRAG, makeFolderDraggable, makeNoteDraggable, NOTE_DRAG } from "./dnd.ts";
+import { showMenu, type MenuItem } from "./notemenu.ts";
+import type { CodeSymbol } from "../editor/symbols.ts";
 
 export interface ExplorerDeps {
   mode: () => Mode;
@@ -33,6 +35,16 @@ export interface ExplorerDeps {
   flush: () => Promise<void>;
   /** The active pane's editor (the Outline tab). */
   activeView: () => EditorView | null;
+  /** More lines for a file's right-click menu (running its tests), after "Open to the side". */
+  fileItems?: (path: string) => MenuItem[];
+  /** A right-click on a row of the Outline tab: true when a menu was shown for it. */
+  symbolMenu?: (path: string, symbol: CodeSymbol, x: number, y: number) => boolean;
+  /** Open a terminal in this folder; null where there's no terminal (a server other machines can reach). */
+  terminalAt: () => ((path: string) => void) | null;
+  /** Escape in the sidebar: back to the editor. */
+  focusEditor: () => void;
+  /** An outside folder was taken off the list or put back (the language servers follow). */
+  outsideChanged: () => void;
 }
 
 /** The tree a path belongs to: "" for the notes folder, "@<id>/" for an outside folder. */
@@ -84,7 +96,7 @@ type OutsideData = { files: NoteMeta[]; folders: string[] } | { error: string };
 async function copy(text: string): Promise<void> {
   try {
     await navigator.clipboard.writeText(text);
-    toast("Path copied.", "info", [], 1500);
+    toast(`Copied ${text}`, "info", [], 2000);
   } catch {
     toast(text, "info", [], 6000); // no clipboard here (plain http): show it to copy by hand
   }
@@ -124,7 +136,7 @@ export class Explorer {
     this.tabButtons = (["files", "search", "changes", "outline"] as Tab[]).map((t) =>
       h("button", { type: "button", "data-tab": t, "aria-pressed": String(t === this.tab), onclick: () => this.setTab(t) }, { files: "Files", search: "Search", changes: "Changes", outline: "Outline" }[t]),
     );
-    this.outlinePanel = new OutlinePanel({ activeView: deps.activeView, activePath: () => this.activePath });
+    this.outlinePanel = new OutlinePanel({ activeView: deps.activeView, activePath: () => this.activePath, symbolMenu: deps.symbolMenu });
     this.find = new FindPanel({ mode: deps.mode, outside: () => (deps.local() ? this.outside : []), openAt: deps.openAt, flush: deps.flush });
     this.filesEl = h("div", { class: "tree", role: "tree", "aria-label": "Files" });
     this.filesEl.addEventListener("contextmenu", (e) => this.onContextMenu(e));
@@ -183,6 +195,13 @@ export class Explorer {
       this.changesEl,
       this.outlinePanel.el,
     );
+    // Escape anywhere in the sidebar goes back to the editor (a box with text in it clears first, as boxes do).
+    this.el.addEventListener("keydown", (e) => {
+      if (e.key !== "Escape" || e.defaultPrevented) return;
+      if (e.target instanceof HTMLInputElement && e.target.value) return;
+      e.preventDefault();
+      this.deps.focusEditor();
+    });
   }
 
   get showingChanges(): boolean {
@@ -230,10 +249,20 @@ export class Explorer {
   }
 
   setFiles(files: NoteMeta[], folders: string[] = this.folders): void {
+    // Every autosave comes through here with a new hash and time for one file, which no row
+    // shows: the tree is only drawn again for different files, folders or conflict marks.
+    const old = this.files;
+    const same =
+      this.treeDrawn &&
+      files.length === old.length &&
+      folders.length === this.folders.length &&
+      folders.every((f, i) => f === this.folders[i]) &&
+      files.every((f, i) => f.path === old[i]!.path && f.conflict === old[i]!.conflict);
     this.files = files;
     this.folders = folders;
-    this.renderTree();
+    if (!same) this.renderTree();
   }
+  private treeDrawn = false;
 
   /** Re-read the outside folders and the contents of the open ones. */
   async refreshOutside(): Promise<void> {
@@ -287,17 +316,53 @@ export class Explorer {
     }
   }
 
+  /**
+   * Another file is the open one. The folders above it unfold when it changes; told
+   * the same file again (every layout change and list refresh says so), the tree is
+   * left as it is, so a folder the owner closed stays closed.
+   */
   setActivePath(path: string | null): void {
+    const same = path === this.activePath;
     this.activePath = path;
     this.outlinePanel.activeChanged();
-    if (path) {
-      // Unfold the folders above the open file.
-      const m = /^@([0-9a-f]{8})\/(.*)$/.exec(path);
-      const parts = (m ? m[2] : pathInMode(path)).split("/");
-      if (m) this.expanded.add(`o:${m[1]}`);
-      for (let i = 1; i < parts.length; i++) this.expanded.add(m ? `o:${m[1]}:${parts.slice(0, i).join("/")}` : `m:${parts.slice(0, i).join("/")}`);
-    }
+    if (same) return this.markActive();
+    const open = this.expanded.size;
+    if (path) this.unfoldTo(path);
+    // Every folder above it is open already (the usual case, moving between tabs): only the mark moves.
+    if (this.expanded.size === open && this.treeDrawn) return this.markActive();
     this.renderTree();
+  }
+
+  /** Open the folders above a file. */
+  private unfoldTo(path: string): void {
+    const m = /^@([0-9a-f]{8})\/(.*)$/.exec(path);
+    const parts = (m ? m[2] : pathInMode(path)).split("/");
+    if (m) this.expanded.add(`o:${m[1]}`);
+    for (let i = 1; i < parts.length; i++) this.expanded.add(m ? `o:${m[1]}:${parts.slice(0, i).join("/")}` : `m:${parts.slice(0, i).join("/")}`);
+  }
+
+  /** A folder's key in `expanded`. */
+  private keyOf(full: string): string {
+    const m = /^@([0-9a-f]{8})(?:\/(.*))?$/.exec(full);
+    return m ? (m[2] ? `o:${m[1]}:${m[2]}` : `o:${m[1]}`) : `m:${pathInMode(`${full}/x`).slice(0, -2)}`;
+  }
+
+  /**
+   * Rename or move, keeping a moved folder (and the ones inside it) open: they are
+   * remembered by path, so the names are changed over first, and back if it fails.
+   */
+  private async moveKeeping(from: string, to: string): Promise<boolean> {
+    const swap = (a: string, b: string) => {
+      for (const k of [...this.expanded]) {
+        if (k !== a && !k.startsWith(`${a}/`)) continue;
+        this.expanded.delete(k);
+        this.expanded.add(b + k.slice(a.length));
+      }
+    };
+    swap(this.keyOf(from), this.keyOf(to));
+    const ok = await this.deps.move(from, to);
+    if (!ok) swap(this.keyOf(to), this.keyOf(from));
+    return ok;
   }
 
   // --- files -------------------------------------------------------------------
@@ -318,6 +383,7 @@ export class Explorer {
       this.renameBox = null;
     }
     this.redrawAfterRename = false;
+    this.treeDrawn = true;
     this.saveExpanded();
     this.nextRows = new Map();
     const rows: HTMLElement[] = [];
@@ -399,11 +465,9 @@ export class Explorer {
           title: "Remove from the list (the folder and its files stay on disk)",
           "aria-label": `Remove ${o.name} from the list`,
           html: icons.close,
-          onclick: async (e: Event) => {
+          onclick: (e: Event) => {
             e.stopPropagation();
-            await api.removeOutside(o.id).catch(() => undefined);
-            this.outsideData.delete(o.id);
-            await this.refreshOutside();
+            void this.removeOutside(o.id);
           },
         }),
         true,
@@ -423,6 +487,48 @@ export class Explorer {
       else rows.push(this.reuse(`o-none|${o.id}`, () => h("p", { class: "changes-empty tree-note" }, "No text or code files here.")));
     }
     return rows;
+  }
+
+  /** Take an outside folder off the list (it stays on disk), with a way back. */
+  private async removeOutside(id: string): Promise<void> {
+    const o = this.outside.find((x) => x.id === id);
+    try {
+      await api.removeOutside(id);
+    } catch (err) {
+      return void toast(`Couldn't take it off the list: ${(err as Error).message}`, "error");
+    }
+    this.outsideData.delete(id);
+    await this.refreshOutside();
+    this.deps.outsideChanged();
+    if (!o) return;
+    toast(`${o.name} is off the list. The folder and its files are as they were.`, "info", [
+      {
+        label: "Undo",
+        run: async () => {
+          try {
+            await api.addOutside(o.path);
+            await this.refreshOutside();
+            this.deps.outsideChanged();
+          } catch (err) {
+            toast(`Couldn't put it back: ${(err as Error).message}`, "error");
+          }
+        },
+      },
+    ]);
+  }
+
+  /**
+   * Where a file or folder is on this computer when it's in an outside folder
+   * ("@ab12cd34/src/x.py" is only the app's name for it); a path in the notes
+   * folder comes back as it is.
+   */
+  realPath(full: string): string {
+    const m = /^@([0-9a-f]{8})(?:\/(.*))?$/.exec(full);
+    const o = m ? this.outside.find((x) => x.id === m[1]) : undefined;
+    if (!m || !o) return full;
+    const sep = o.path.includes("\\") && !o.path.includes("/") ? "\\" : "/";
+    const root = o.path.replace(/[\\/]+$/, "");
+    return m[2] ? `${root}${sep}${m[2].split("/").join(sep)}` : o.path;
   }
 
   /** Rows for one tree: folders first (open ones expanded), then files. */
@@ -449,7 +555,7 @@ export class Explorer {
         const key = `${keyBase}:${rel}`;
         const sub = dir.dirs.get(name)!;
         const line = this.reuse(`d|${key}|${depth}|${sub.full}|${this.expanded.has(key)}`, () => {
-          const line = this.dirLine(key, name, depth, `${sub.full}/`, sub.full, null, false);
+          const line = this.dirLine(key, name, depth, `${sub.full}/`, this.realPath(sub.full), null, false);
           const dirRow = line.querySelector<HTMLElement>(".tree-dir")!;
           dirRow.dataset.full = sub.full;
           makeFolderDraggable(dirRow, sub.full);
@@ -477,7 +583,7 @@ export class Explorer {
             role: "treeitem",
             "data-path": f.path,
             "data-full": f.path,
-            title: f.path,
+            title: this.realPath(f.path),
             style: `--depth:${depth}`,
             onclick: (e: MouseEvent) => this.deps.open(f.path, e.metaKey || e.ctrlKey),
           },
@@ -504,17 +610,22 @@ export class Explorer {
           "data-key": key,
           title,
           style: `--depth:${depth}`,
-          onclick: async () => {
+          onclick: async (e: MouseEvent) => {
+            // Opening or closing draws the row afresh: the focus stays on it, so the arrow keys carry on from here.
+            const focused = document.activeElement === e.currentTarget;
+            const refocus = () => focused && this.filesEl.querySelector<HTMLElement>(`.tree-dir[data-key="${CSS.escape(key)}"]`)?.focus();
             if (this.expanded.has(key)) this.expanded.delete(key);
             else {
               this.expanded.add(key);
               const id = /^o:([0-9a-f]{8})$/.exec(key)?.[1];
               if (id && !this.outsideData.has(id)) {
                 this.renderTree();
+                refocus();
                 await this.loadOutside(id);
               }
             }
             this.renderTree();
+            refocus();
           },
         },
         h("span", { class: `tree-chevron${open ? " open" : ""}`, "aria-hidden": "true" }, "›"),
@@ -574,9 +685,17 @@ export class Explorer {
   reveal(path: string | null): void {
     if (!path) return;
     if (this.tab !== "files") this.setTab("files");
-    const file = this.files.some((f) => f.path === path) || /\.[^/]+$/.test(path);
-    if (file) this.setActivePath(path);
-    else {
+    // A folder can have a dot in its name ("v1.2"): the lists say what it is before the name is guessed from.
+    const outsideFolders = (id: string) => {
+      const d = this.outsideData.get(id);
+      return d && !("error" in d) ? d.folders : [];
+    };
+    const folder = this.folders.includes(path) || /^@[0-9a-f]{8}$/.test(path) || outsideFolders(path.slice(1, 9)).includes(path);
+    const file = !folder && (this.files.some((f) => f.path === path) || /\.[^/]+$/.test(path));
+    if (file) {
+      this.unfoldTo(path);
+      this.renderTree();
+    } else {
       // A folder: unfold it and the ones above it.
       const m = /^@([0-9a-f]{8})(?:\/(.*))?$/.exec(path);
       const parts = (m ? (m[2] ?? "") : pathInMode(`${path}/x`).slice(0, -2)).split("/").filter(Boolean);
@@ -585,6 +704,11 @@ export class Explorer {
       this.renderTree();
     }
     requestAnimationFrame(() => this.filesEl.querySelector<HTMLElement>(`.tree-file[data-path="${CSS.escape(path)}"], .tree-dir[data-full="${CSS.escape(path)}"]`)?.scrollIntoView({ block: "nearest" }));
+  }
+
+  /** Put the keyboard in the tree: on the open file's row, else the first row (the arrows carry on from there). */
+  focusTree(): void {
+    (this.filesEl.querySelector<HTMLElement>(".tree-file.active") ?? this.filesEl.querySelector<HTMLElement>("button.tree-row"))?.focus();
   }
 
   /** Dropping a file or folder on a folder row moves it inside. */
@@ -606,66 +730,82 @@ export class Explorer {
       const to = `${folder}/${baseName(from)}`;
       if (to === from) return;
       this.expanded.add(key);
-      void this.deps.move(from, to);
+      void this.moveKeeping(from, to);
     });
   }
 
-  private menu: HTMLElement | null = null;
-
-  private closeMenu = (): void => {
-    this.menu?.remove();
-    this.menu = null;
-    document.removeEventListener("mousedown", this.onOutsideMenu, true);
-  };
-
-  private onOutsideMenu = (e: MouseEvent): void => {
-    if (this.menu && !this.menu.contains(e.target as Node)) this.closeMenu();
-  };
-
+  /** Right-click (or the menu key) on a row: what can be done with that file or folder. */
   private onContextMenu(e: MouseEvent): void {
     const row = (e.target as Element).closest<HTMLElement>(".tree-row");
-    const full = row?.dataset.full;
-    if (!row || !full) return;
+    if (!row || row.classList.contains("tree-renaming")) return;
+    // An outside folder's own row has no path inside a tree: it is "@<id>".
+    const outsideId = /^o:([0-9a-f]{8})$/.exec(row.dataset.key ?? "")?.[1];
+    const full = row.dataset.full ?? (outsideId ? `@${outsideId}` : undefined);
+    if (!full) return;
     e.preventDefault();
     const isDir = row.classList.contains("tree-dir");
-    const inNotes = !treeOf(full);
-    const items: [string, () => void][] = isDir
-      ? [
-          ["New file…", () => this.deps.newIn("file", `${full}/`)],
-          ["New folder…", () => this.deps.newIn("folder", `${full}/`)],
-          ["Rename…", () => this.startRename(row, full)],
-          ["Copy path", () => void copy(full)],
-        ]
-      : [
-          ["Open to the side", () => this.deps.open(full, true)],
-          ["Rename…", () => this.startRename(row, full)],
-          ...(inNotes ? ([["Move to Trash", () => this.deps.trash(full)]] as [string, () => void][]) : []),
-          ["Copy path", () => void copy(full)],
-        ];
-    this.closeMenu();
-    this.menu = h(
-      "div",
-      { class: "context-menu", role: "menu" },
-      ...items.map(([label, run]) =>
-        h("button", { type: "button", role: "menuitem", onclick: () => (this.closeMenu(), run()) }, label),
-      ),
-    );
-    document.body.append(this.menu);
-    const r = this.menu.getBoundingClientRect();
-    this.menu.style.left = `${Math.min(e.clientX, innerWidth - r.width - 4)}px`;
-    this.menu.style.top = `${Math.min(e.clientY, innerHeight - r.height - 4)}px`;
-    this.menu.querySelector<HTMLElement>("button")?.focus();
-    this.menu.addEventListener("keydown", (k) => {
-      if (k.key === "Escape") this.closeMenu();
-    });
-    document.addEventListener("mousedown", this.onOutsideMenu, true);
+    const tree = treeOf(`${full}/`);
+    const terminal = this.deps.terminalAt();
+    const copyItems = (): MenuItem[] =>
+      tree
+        ? [
+            { label: "Copy path", run: () => void copy(this.realPath(full)), sep: true },
+            ...(outsideId ? [] : [{ label: "Copy path in its folder", run: () => void copy(full.slice(tree.length)) }]),
+          ]
+        : [{ label: "Copy path", run: () => void copy(full), sep: true }];
+    const folderItems = (): MenuItem[] => [
+      { label: "New file…", run: () => this.newIn("file", row, `${full}/`) },
+      { label: "New folder…", run: () => this.newIn("folder", row, `${full}/`) },
+      ...(terminal ? [{ label: "Open a terminal here", run: () => terminal(outsideId ? `${full}/` : full) }] : []),
+    ];
+    let items: MenuItem[];
+    if (outsideId) {
+      items = [...folderItems(), ...copyItems(), { label: "Remove from the list", run: () => void this.removeOutside(outsideId), sep: true }];
+    } else if (isDir) {
+      items = [...folderItems(), { label: "Rename…", run: () => this.startRename(row, full) }, ...copyItems()];
+    } else {
+      items = [
+        { label: "Open", run: () => this.deps.open(full, false) },
+        { label: "Open to the side", run: () => this.deps.open(full, true) },
+        ...(this.deps.fileItems?.(full) ?? []).map((it, i) => (i === 0 ? { ...it, sep: true } : it)),
+        { label: "Rename…", run: () => this.startRename(row, full), sep: true },
+        ...(tree ? [] : [{ label: "Move to Trash", run: () => this.deps.trash(full), danger: true }]),
+        ...copyItems(),
+      ];
+    }
+    // From the keyboard (the menu key, Shift+F10) there's no pointer: open it at the row.
+    const r = row.getBoundingClientRect();
+    const byKey = e.button !== 2 && e.clientX === 0 && e.clientY === 0;
+    showMenu(byKey ? r.left + 24 : e.clientX, byKey ? r.bottom : e.clientY, items, isDir ? "Folder" : "File");
   }
 
-  /** F2 renames, Delete moves to the Trash (notes folder only). */
+  /** New file or folder in a folder picked from its menu: the folder opens so the new one is seen. */
+  private newIn(kind: "file" | "folder", row: HTMLElement, base: string): void {
+    const key = row.dataset.key;
+    if (key) this.expanded.add(key);
+    this.deps.newIn(kind, base);
+  }
+
+  /**
+   * Keys on a row. The arrows move as in any file tree: Up and Down along the rows,
+   * Right opens a folder (then steps into it), Left closes it (or goes to the folder
+   * it's in), Home and End to the ends. F2 renames, Delete moves to the Trash (notes
+   * folder only). Enter and Space are the row's own click.
+   */
   private onTreeKey(e: KeyboardEvent): void {
     const row = (e.target as Element).closest<HTMLElement>(".tree-row");
-    const full = row?.dataset.full;
-    if (!row || !full || (e.target as Element).tagName === "INPUT") return;
+    if (!row || (e.target as Element).tagName === "INPUT") return;
+    if (!e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey) {
+      const to = this.treeMove(row, e.key);
+      if (to !== undefined) {
+        e.preventDefault();
+        to?.focus();
+        to?.scrollIntoView({ block: "nearest" });
+        return;
+      }
+    }
+    const full = row.dataset.full;
+    if (!full) return;
     if (e.key === "F2") {
       e.preventDefault();
       this.startRename(row, full);
@@ -673,6 +813,31 @@ export class Explorer {
       e.preventDefault();
       this.deps.trash(full);
     }
+  }
+
+  /** Where an arrow key goes from `row`: a row, null (handled, nowhere to go), or undefined (not a moving key). */
+  private treeMove(row: HTMLElement, key: string): HTMLElement | null | undefined {
+    if (key !== "ArrowDown" && key !== "ArrowUp" && key !== "ArrowLeft" && key !== "ArrowRight" && key !== "Home" && key !== "End") return undefined;
+    const rows = [...this.filesEl.querySelectorAll<HTMLElement>("button.tree-row")];
+    const i = rows.indexOf(row);
+    const depth = (el: HTMLElement) => Number(el.style.getPropertyValue("--depth")) || 0;
+    const isDir = row.classList.contains("tree-dir");
+    const open = row.getAttribute("aria-expanded") === "true";
+    if (key === "ArrowDown") return rows[i + 1] ?? null;
+    if (key === "ArrowUp") return rows[i - 1] ?? null;
+    if (key === "Home") return rows[0] ?? null;
+    if (key === "End") return rows[rows.length - 1] ?? null;
+    if (key === "ArrowRight") {
+      if (isDir && !open) row.click();
+      else if (isDir && rows[i + 1] && depth(rows[i + 1]) > depth(row)) return rows[i + 1];
+      return null;
+    }
+    if (isDir && open) {
+      row.click();
+      return null;
+    }
+    for (let j = i - 1; j >= 0; j--) if (rows[j].classList.contains("tree-dir") && depth(rows[j]) < depth(row)) return rows[j];
+    return null;
   }
 
   /** Rename in place: Enter keeps it, Escape (or clicking away) doesn't. */
@@ -685,9 +850,10 @@ export class Explorer {
       done = true;
       if (this.renameBox === input) this.renameBox = null;
       const name = input.value.trim();
-      if (keep && name && name !== old && !name.includes("/")) {
+      if (keep && /[\\/]/.test(name)) toast("A name can't have a slash in it. To put it in another folder, drag it there.", "info", [], 5000);
+      if (keep && name && name !== old && !/[\\/]/.test(name)) {
         const dir = full.slice(0, full.length - old.length);
-        const moved = await this.deps.move(full, dir + name);
+        const moved = await this.moveKeeping(full, dir + name);
         // Not moved, or moved but a redraw that was held back hasn't happened since: draw now.
         if (!moved || this.redrawAfterRename || input.isConnected) {
           this.rowCache.clear(); // the renamed row held the text box: draw it afresh

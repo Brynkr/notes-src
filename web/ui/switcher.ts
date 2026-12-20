@@ -73,6 +73,10 @@ export class QuickSwitcher {
   }
 
   show(): void {
+    // IDE mode goes to files (notes among them): the box says so.
+    const what = this.deps.files?.() ? "Go to file" : "Go to note";
+    this.input.placeholder = `${what}…`;
+    this.input.setAttribute("aria-label", what);
     this.el.hidden = false;
     this.input.value = "";
     this.update();
