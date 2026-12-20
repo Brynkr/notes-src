@@ -12,7 +12,7 @@ A Git-backed Markdown notes app for one owner on Windows, Linux, macOS and a Ras
 - IDE mode has two levels (Settings → IDE mode, per device): **Basic**, the fast editor, and **Comprehensive**, which adds language servers (clangd, Pyright) for C, C++ and Python: problems, completions, go to definition, references, rename, formatting, quick fixes. Desktop only. Nothing of Comprehensive is loaded or run in Basic or in notes mode.
 - Two viewer modes beside IDE mode in the top bar (desktop only, read-only): an image viewer in the spirit of FastStone (folders, thumbnails, one picture over the window) and a PDF viewer in the spirit of SumatraPDF (tabs, bookmarks, find; pdf.js). They browse any folder on this computer.
 - Optional add-ons, all desktop only: terminal, music player, podcast player, audiobook player.
-- Jama reader add-on (per device, off by default, Work mode only): Ctrl+click a Jama ID to read the whole item in a panel beside the note (text, fields, path, children, trace links); read-only, through Jama's REST API with the API client the hover previews use.
+- Jama reader add-on (per device, off by default, Work mode only): Ctrl+click a Jama ID to read the whole item in a panel beside the note (text, fields, path, children, trace links), or walk down from the list of projects; read-only, through Jama's REST API with the API client the hover previews use.
 - Image viewer add-on (per device, off by default, works everywhere): click a picture in a note to see it over the window, hold to zoom.
 - Dictation and project logs (per device, off by default): speech into a note through a local Whisper (whisper.cpp on the desktop) or the browser's own recognition; a project log note gathers its meeting notes' decisions and actions.
 - Confluence links (any device; account per computer): right-click a note to link it to a Confluence page, then saves go to the page and page edits come back. Separate from git sync.
@@ -66,7 +66,7 @@ The biggest files are marked ⚠. Search them with Grep and read line ranges rat
 - `types.ts`: every API and event type. Change this first when an API changes.
 - `files.ts` (which files count as notes, text or hidden), `modes.ts` (Home/Work), `markdown.ts` (titles, front matter), `links.ts` (`[[wiki links]]`), `fuzzy.ts`, `tables.ts` (splitting and lining up Markdown tables).
 - `viewer.ts` (which files the viewer modes open, file-manager order, joining and splitting paths with either separator).
-- `jamarich.ts` (Jama's rich-text HTML parsed into a small safe tree, which is all the page ever gets of it).
+- `jamarich.ts` (Jama's rich-text HTML parsed into a small safe tree, which is all the page ever gets of it), `jamamd.ts` (that tree as Markdown, for the reader's "Insert as quote").
 - `confluence.ts` (Confluence storage XHTML ↔ Markdown; unknown blocks pass through as ```` ```confluence ```` fences), `projectlog.ts` (project log front matter, meeting notes, the generated log section), `calc.ts` (the calculator's BigInt expression parser).
 - `searchquery.ts` (how a search box query is read: its `tag:` words, its plain words, and where the words are in a text; the server runs the search with it, the page uses it to open a note picked from the results at the match).
 - `order.ts` (sidebar order file and its merge), `podcastsync.ts` (podcast file and its merge), `musicgenres.ts` (the genres file and its merge), `musicdupes.ts` (finding duplicate songs), `conflicts.ts`, `diff.ts`, `grep.ts`, `gitproblems.ts`, `podcasts.ts` (genres, countries), `version.ts`.

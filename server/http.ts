@@ -950,7 +950,7 @@ export function createApp(ctx: AppContext) {
           if (route === "GET /api/jama/view") return send(res, 200, await jr.view(url.searchParams.get("id") ?? "", fresh));
           if (route === "GET /api/jama/search") return send(res, 200, await jr.search(url.searchParams.get("q") ?? "", fresh));
           const kind = url.searchParams.get("kind");
-          if (kind !== "path" && kind !== "children" && kind !== "upstream" && kind !== "downstream") throw new HttpError(400, 'kind must be "path", "children", "upstream" or "downstream"');
+          if (kind !== "path" && kind !== "children" && kind !== "upstream" && kind !== "downstream" && kind !== "projects" && kind !== "roots") throw new HttpError(400, 'kind must be "path", "children", "upstream", "downstream", "projects" or "roots"');
           return send(res, 200, await jr.list(Number(url.searchParams.get("id") ?? NaN), kind, Number(url.searchParams.get("startAt") ?? 0), fresh));
         } catch (err) {
           if (err instanceof JamaError) throw new HttpError(err.status, err.message);

@@ -2,7 +2,9 @@
 // chunk, loaded when first used): a panel on the right of the notes that shows
 // a whole Jama item for reading. Its text with tables and pictures, its fields,
 // where it sits, its children, and what it traces up and down to. Every item
-// named in it opens in the same panel, with back and forward. Read-only.
+// named in it opens in the same panel, with back and forward; its first page
+// lists the projects, so Jama can be walked from the top without an ID to
+// start from. Read-only.
 //
 // Made to feel instant:
 // - What is already known is drawn at once (the row that was clicked, the
@@ -21,6 +23,7 @@
 // This file must not import values from modules only start-up uses (types are
 // fine), or esbuild moves them into another chunk that start-up then has to fetch.
 
+import { plainMarkdown, quoteMarkdown, richMarkdown } from "../../shared/jamamd.ts";
 import type { JamaRich } from "../../shared/jamarich.ts";
 import type { JamaListDto, JamaListKind, JamaRowDto, JamaViewDto } from "../../shared/types.ts";
 import type { EditorView } from "@codemirror/view";
@@ -97,7 +100,7 @@ export interface JamaPanelDeps {
   onShown?(shown: boolean): void;
 }
 
-type Place = ({ kind: "home" } | { kind: "item"; ref: string } | { kind: "search"; q: string }) & { scroll?: number };
+type Place = ({ kind: "home" } | { kind: "item"; ref: string } | { kind: "search"; q: string } | { kind: "project"; id: number; name: string }) & { scroll?: number };
 interface Recent {
   ref: string;
   key: string;
@@ -111,12 +114,14 @@ interface Saved {
   recent: Recent[];
 }
 type Kept<T> = { v: T; at: number };
-type ListKey = Exclude<JamaListKind, "path">;
+/** The lists under an item; and "roots", the one list on a project's page. */
+type ItemList = "upstream" | "downstream" | "children";
+type ListKey = ItemList | "roots";
 /** "draw": from memory at once, checked if old. "force": read from Jama now. "quiet": what's showing is left alone unless Jama has something different. */
 type Ask = "draw" | "force" | "quiet";
-const LISTS: readonly ListKey[] = ["upstream", "downstream", "children"];
-const LIST_TITLE: Record<ListKey, string> = { upstream: "Upstream", downstream: "Downstream", children: "Children" };
-const LIST_NONE: Record<ListKey, string> = { upstream: "Nothing upstream.", downstream: "Nothing downstream.", children: "Nothing inside it." };
+const LISTS: readonly ItemList[] = ["upstream", "downstream", "children"];
+const LIST_TITLE: Record<ListKey, string> = { upstream: "Upstream", downstream: "Downstream", children: "Children", roots: "Top level" };
+const LIST_NONE: Record<ListKey, string> = { upstream: "Nothing upstream.", downstream: "Nothing downstream.", children: "Nothing inside it.", roots: "Nothing at the top of this project that this API client can read." };
 /** The tags a tree may name besides the ones drawn specially (see JamaRichTag). Anything else is drawn as plain text's container. */
 const PLAIN_TAGS = new Set(["br", "hr", "u", "s", "sub", "sup", "code", "pre", "ul", "ol", "li", "tr"]);
 
@@ -126,7 +131,13 @@ function readSaved(): Saved {
     const r = JSON.parse(localStorage.getItem(KEY) ?? "{}") as Partial<Saved>;
     const at = r.at as Place | null | undefined;
     const place: Place | null =
-      at && at.kind === "item" && typeof at.ref === "string" && at.ref.length < 60 ? { kind: "item", ref: at.ref } : at && at.kind === "search" && typeof at.q === "string" ? { kind: "search", q: at.q.slice(0, 200) } : null;
+      at && at.kind === "item" && typeof at.ref === "string" && at.ref.length < 60
+        ? { kind: "item", ref: at.ref }
+        : at && at.kind === "search" && typeof at.q === "string"
+          ? { kind: "search", q: at.q.slice(0, 200) }
+          : at && at.kind === "project" && Number.isSafeInteger(at.id) && at.id > 0 && typeof at.name === "string"
+            ? { kind: "project", id: at.id, name: at.name.slice(0, 200) }
+            : null;
     return {
       open: r.open === true,
       width: typeof r.width === "number" && r.width >= MIN_WIDTH && r.width <= 2000 ? r.width : d.width,
@@ -472,7 +483,8 @@ export class JamaPanel {
       cur !== undefined &&
       ((place.kind === "home" && cur.kind === "home") ||
         (place.kind === "item" && cur.kind === "item" && this.sameItem(cur.ref, place.ref)) ||
-        (place.kind === "search" && cur.kind === "search" && cur.q === place.q));
+        (place.kind === "search" && cur.kind === "search" && cur.q === place.q) ||
+        (place.kind === "project" && cur.kind === "project" && cur.id === place.id));
     if (!same) {
       this.stack.splice(this.at + 1);
       this.stack.push({ ...place, scroll: 0 });
@@ -520,7 +532,7 @@ export class JamaPanel {
 
   private refresh(): void {
     const place = this.stack[this.at];
-    if (!place || place.kind === "home") return;
+    if (!place) return;
     this.keepScroll();
     this.draw(undefined, true);
   }
@@ -538,16 +550,16 @@ export class JamaPanel {
     this.recheck = null;
     this.backBtn.disabled = this.at <= 0;
     this.forwardBtn.disabled = this.at >= this.stack.length - 1;
-    this.refreshBtn.disabled = place.kind === "home";
     this.openLink.hidden = true;
     if (place.kind === "search") this.find.value = place.q;
     else if (document.activeElement !== this.find) this.find.value = "";
-    this.save({ at: place.kind === "home" ? null : place.kind === "item" ? { kind: "item", ref: place.ref } : { kind: "search", q: place.q } });
+    this.save({ at: place.kind === "home" ? null : place.kind === "item" ? { kind: "item", ref: place.ref } : place.kind === "search" ? { kind: "search", q: place.q } : { kind: "project", id: place.id, name: place.name } });
     this.el.classList.remove("jr-busy");
     this.body.setAttribute("aria-busy", "false");
     if (!this.deps.ready()) this.drawSetup();
-    else if (place.kind === "home") this.drawHome();
+    else if (place.kind === "home") this.drawHome(token, force);
     else if (place.kind === "search") this.drawSearch(place, token, force);
+    else if (place.kind === "project") this.drawProject(place, token, force);
     else this.drawItem(place, token, known, force);
     if (keepKeys) this.body.focus({ preventScroll: true });
   }
@@ -571,18 +583,47 @@ export class JamaPanel {
     );
   }
 
-  private drawHome(): void {
+  private drawHome(token: number, force: boolean): void {
     const recent = this.saved.recent;
+    const count = h("span", { class: "jr-count" });
+    const projects = h("div", { class: "jr-rows" });
     this.body.replaceChildren(
       h(
         "div",
         { class: "jr-empty" },
-        h("p", {}, "Ctrl+click a Jama ID in a note to read the item here (with Shift as well, it opens in Jama instead). Or type an ID or some words in the box above."),
+        h("p", {}, "Ctrl+click a Jama ID in a note to read the item here (with Shift as well, it opens in Jama instead). Or type an ID or some words in the box above, or start from a project below."),
         recent.length ? h("h3", { class: "jr-h" }, "Recently read") : null,
-        recent.length ? h("div", { class: "jr-rows" }, ...recent.map((r) => this.row({ jamaId: Number(r.ref), documentKey: r.key, globalId: "", name: r.name, type: r.type }))) : null,
+        recent.length ? h("div", { class: "jr-rows jr-recent" }, ...recent.map((r) => this.row({ jamaId: Number(r.ref), documentKey: r.key, globalId: "", name: r.name, type: r.type }))) : null,
+        h("section", { class: "jr-list jr-projects" }, h("h3", { class: "jr-h" }, "Projects", count), projects),
       ),
     );
-    this.body.scrollTop = 0;
+    // Asked for only here, when this page is looked at: from memory if they were listed lately.
+    if (!this.lists.has("0:projects:0")) projects.replaceChildren(h("p", { class: "jr-muted jr-loading" }, "…"));
+    const load = (ask: Ask): void =>
+      void this.getList(
+        0,
+        "projects",
+        0,
+        token,
+        ask,
+        (l) => {
+          count.textContent = l.total ? ` ${l.total}` : "";
+          projects.replaceChildren(...(l.items.length ? l.items.map((r) => this.row(r)) : [h("p", { class: "jr-muted" }, "No projects that this API client can read.")]));
+        },
+        (err, showing) => {
+          if (!showing) projects.replaceChildren(h("p", { class: "jr-bad" }, err.message || "Jama couldn't be read."), h("button", { type: "button", class: "btn btn-small", onclick: () => load("force") }, "Try again"));
+        },
+      );
+    load(force ? "force" : "draw");
+    this.body.scrollTop = this.stack[this.at]?.scroll ?? 0;
+  }
+
+  /** A project: what's at its top (its sets and components), from where everything in it can be walked to. */
+  private drawProject(place: Place & { kind: "project" }, token: number, force: boolean): void {
+    const section = h("section", { class: "jr-list jr-list-roots" });
+    this.body.replaceChildren(h("article", { class: "jr-item" }, h("header", { class: "jr-head" }, h("div", { class: "jr-kicker" }, "Project"), h("h2", { class: "jr-name" }, place.name)), section));
+    this.loadList(place.id, "roots", token, section, force ? "force" : "draw");
+    this.body.scrollTop = place.scroll ?? 0;
   }
 
   private drawSearch(place: Place & { kind: "search" }, token: number, force: boolean): void {
@@ -628,12 +669,13 @@ export class JamaPanel {
     const kept = this.views.get(ref);
     const path = h("nav", { class: "jr-path", "aria-label": "Where it is" });
     const head = h("header", { class: "jr-head" });
-    // Above the text, where it's seen: what's showing couldn't be checked against Jama.
+    // Above the text, where they're seen: it has changed in Jama since it was read here; or it couldn't be checked.
+    const updated = h("p", { class: "jr-updated", hidden: true });
     const unchecked = h("p", { class: "jr-unchecked", hidden: true });
     const text = h("div", { class: "jr-text" });
     const foot = h("footer", { class: "jr-foot" });
-    const sections = Object.fromEntries(LISTS.map((k) => [k, h("section", { class: `jr-list jr-list-${k}`, hidden: true })])) as Record<ListKey, HTMLElement>;
-    this.body.replaceChildren(h("article", { class: "jr-item" }, path, head, unchecked, text, sections.upstream, sections.downstream, sections.children, foot));
+    const sections = Object.fromEntries(LISTS.map((k) => [k, h("section", { class: `jr-list jr-list-${k}`, hidden: true })])) as Record<ItemList, HTMLElement>;
+    this.body.replaceChildren(h("article", { class: "jr-item" }, path, head, updated, unchecked, text, sections.upstream, sections.downstream, sections.children, foot));
 
     /** What's drawn now (not what was in memory when this began: an answer may have arrived since). */
     let drawn: JamaViewDto | null = null;
@@ -650,7 +692,7 @@ export class JamaPanel {
     };
     const fill = (v: JamaViewDto): void => {
       drawn = this.shown = v;
-      this.fillPath(path, v.project, this.lists.get(`${v.jamaId}:path:0`)?.v.items ?? null);
+      this.fillPath(path, v.project, this.lists.get(`${v.jamaId}:path:0`)?.v.items ?? null, v.projectId);
       this.fillHead(head, v);
       this.fillText(text, v);
       // A set or a folder is what's in it: its children come first, and "nothing inside it" is worth saying.
@@ -669,10 +711,16 @@ export class JamaPanel {
       if (token !== this.nav) return;
       if (!drawn || drawn.hash !== v.hash) {
         const top = this.body.scrollTop;
-        const first = !drawn;
+        const was = drawn;
         fill(v);
         this.body.scrollTop = top;
-        if (first) this.say(`${v.name}${v.status ? `, ${v.status}` : ""}`);
+        if (!was) this.say(`${v.name}${v.status ? `, ${v.status}` : ""}`);
+        else if (was.modified !== v.modified) {
+          // Someone has edited it since the copy that was showing: worth knowing when it's a requirement being worked to.
+          updated.textContent = `Changed in Jama${v.modified ? ` on ${showDate(v.modified)}` : ""}${v.modifiedBy ? ` by ${v.modifiedBy}` : ""} since it was read here (${relativeTime(was.fetched)}).`;
+          updated.hidden = false;
+          this.say("This item has changed in Jama since it was read here.");
+        }
       } else {
         drawn = this.shown = v;
         stamp(v);
@@ -755,9 +803,14 @@ export class JamaPanel {
     text.replaceChildren(known?.description ? h("div", { class: "jr-rich jr-waiting" }, known.description) : h("p", { class: "jr-muted" }, "Reading it from Jama…"));
   }
 
-  private fillPath(path: HTMLElement, project: string, rows: JamaRowDto[] | null): void {
+  /** `projectId`: when known, the project's name is a way to its top level. */
+  private fillPath(path: HTMLElement, project: string, rows: JamaRowDto[] | null, projectId: number | null = null): void {
     const parts: Node[] = [];
-    if (project) parts.push(h("span", { class: "jr-crumb jr-project" }, project));
+    if (project && projectId !== null) {
+      const b = h("button", { type: "button", class: "jr-crumb jr-project jr-crumb-link", title: "Project: its top level" }, project);
+      this.rows.set(b, { jamaId: projectId, documentKey: "", globalId: "", name: project, type: "Project", isProject: true });
+      parts.push(b);
+    } else if (project) parts.push(h("span", { class: "jr-crumb jr-project" }, project));
     for (const r of rows ?? []) {
       const b = h("button", { type: "button", class: "jr-crumb jr-crumb-link", title: [r.type, r.documentKey].filter(Boolean).join(" · ") }, r.name);
       this.rows.set(b, r);
@@ -787,6 +840,11 @@ export class JamaPanel {
         h("button", { type: "button", class: "btn btn-small jr-copy", onclick: () => void this.copy(id) }, "Copy ID"),
         h("button", { type: "button", class: "btn btn-small jr-insert", title: `Puts ${id} into the note at the cursor`, onclick: () => this.insert(id) }, "Insert ID"),
         h("button", { type: "button", class: "btn btn-small jr-insert-name", title: "Puts the ID and the item's name into the note at the cursor", onclick: () => this.insert(`${id} ${v.name}`) }, "Insert with name"),
+        h(
+          "button",
+          { type: "button", class: "btn btn-small jr-quote", title: "Puts the item's wording into the note as a quote, as it stands now. From then on it is part of your notes, and is synced with them.", onclick: () => this.quote(v) },
+          "Insert as quote",
+        ),
       ),
     );
   }
@@ -864,7 +922,7 @@ export class JamaPanel {
       0,
       token,
       ask,
-      (l) => this.fillPath(path, this.shown?.project ?? (path.querySelector(".jr-project")?.textContent ?? ""), l.items),
+      (l) => this.fillPath(path, this.shown?.project ?? (path.querySelector(".jr-project")?.textContent ?? ""), l.items, this.shown?.projectId ?? null),
       () => undefined, // the item reads fine without knowing where it sits
     );
   }
@@ -1113,19 +1171,48 @@ export class JamaPanel {
     }
   }
 
-  /** Into the note at the cursor (over the selection, if there is one). */
-  private insert(text: string): void {
+  /** The note to insert into, or null with the reason said. */
+  private note(): EditorView | null {
     const view = this.deps.editor();
-    if (!view) return void toast("Open a note to insert into first.", "info", [], 3000);
-    if (view.state.readOnly) return void toast("That note can't be changed, so nothing was inserted.", "info", [], 3000);
-    const at = view.state.selection.main.from;
-    const before = at > 0 ? view.state.sliceDoc(at - 1, at) : "";
-    // Straight after a word, a space first: glued to it, the ID wouldn't be an ID any more.
-    const lead = before && !/[\s([{"'/-]/.test(before) ? " " : "";
-    view.dispatch(view.state.replaceSelection(lead + text), { scrollIntoView: true, userEvent: "input" });
+    if (!view) toast("Open a note to insert into first.", "info", [], 3000);
+    else if (view.state.readOnly) toast("That note can't be changed, so nothing was inserted.", "info", [], 3000);
+    else return view;
+    return null;
+  }
+
+  private put(view: EditorView, text: string): void {
+    view.dispatch(view.state.replaceSelection(text), { scrollIntoView: true, userEvent: "input" });
     // On a phone the reader covers the note: out of the way, so what was inserted can be seen.
     if (this.deps.root.classList.contains("narrow")) this.hide();
     view.focus();
+  }
+
+  /** Into the note at the cursor (over the selection, if there is one). */
+  private insert(text: string): void {
+    const view = this.note();
+    if (!view) return;
+    const at = view.state.selection.main.from;
+    const before = at > 0 ? view.state.sliceDoc(at - 1, at) : "";
+    // Straight after a word, a space first: glued to it, the ID wouldn't be an ID any more.
+    this.put(view, (before && !/[\s([{"'/-]/.test(before) ? " " : "") + text);
+  }
+
+  /**
+   * The item's wording into the note as a Markdown quote, headed by its ID and name: how it read on
+   * the day. Only ever on this button: nothing of Jama's reaches the notes (and their sync) by itself.
+   */
+  private quote(v: JamaViewDto): void {
+    const view = this.note();
+    if (!view) return;
+    const about = [v.status, v.modified ? `changed ${showDate(v.modified)}` : ""].filter(Boolean).join(", ");
+    const heading = `**${[v.documentKey || v.globalId, plainMarkdown(v.name)].filter(Boolean).join(" ")}**${about ? ` (${plainMarkdown(about)})` : ""}`;
+    const text = quoteMarkdown(heading, richMarkdown(v.description));
+    // A block of its own: a blank line before it unless it starts the note or follows one, and one after.
+    const { from, to } = view.state.selection.main;
+    const doc = view.state.doc;
+    const line = doc.lineAt(from);
+    const lead = from > line.from ? "\n\n" : line.number > 1 && doc.line(line.number - 1).text.trim() ? "\n" : "";
+    this.put(view, `${lead}${text}${to < doc.lineAt(to).to ? "\n\n" : "\n"}`);
   }
 
   private remember(v: JamaViewDto): void {
@@ -1150,6 +1237,12 @@ export class JamaPanel {
     const link = row ? null : this.target(e, "a[data-jama-ref]");
     const ref = row ? String(row.jamaId) : link?.dataset.jamaRef;
     if (!ref) return;
+    if (row?.isProject) {
+      // A project: its top level, here.
+      e.preventDefault();
+      if (e.button === 0) this.go({ kind: "project", id: row.jamaId, name: row.name });
+      return;
+    }
     // With Shift, or a middle click: the item in Jama itself. (Ctrl+click reads here, as it does on an ID in a note.)
     if (e.button === 1 || e.shiftKey) {
       if (row) {
@@ -1175,7 +1268,7 @@ export class JamaPanel {
     if (e.pointerType === "touch" || this.deps.performance()) return;
     const rowEl = this.target(e, ".jr-row, .jr-crumb-link");
     const row = rowEl && this.rows.get(rowEl);
-    if (!row || (e.relatedTarget instanceof Node && rowEl.contains(e.relatedTarget))) return;
+    if (!row || row.isProject || (e.relatedTarget instanceof Node && rowEl.contains(e.relatedTarget))) return;
     this.cancelWarm();
     const ref = String(row.jamaId);
     if (this.views.has(ref) || this.warming) return;

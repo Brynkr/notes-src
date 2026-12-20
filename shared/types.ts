@@ -515,7 +515,9 @@ export interface JamaRowDto {
   type: string;
   /** A set or a folder: it holds items rather than being one. */
   container?: boolean;
-  /** Search results: the project it is in. */
+  /** A project, not an item (`jamaId` is then the project's number): it opens as the project's top level (`kind=roots`). */
+  isProject?: boolean;
+  /** Search results: the project it is in. A project in the list of projects: the folder of projects it is in. */
   project?: string;
   /** Linked items: the relationship's name ("Verified by"; "" if unknown) and whether Jama marks the link suspect. */
   relation?: string;
@@ -541,6 +543,8 @@ export interface JamaViewDto {
   type: string;
   container: boolean;
   project: string;
+  /** Jama's number for its project (for `kind=roots`), when known. */
+  projectId: number | null;
   /** Its Status field's value ("" when it has none). */
   status: string;
   description: JamaRich[];
@@ -567,8 +571,12 @@ export interface JamaViewDto {
   stale?: boolean;
 }
 
-/** "path": from the top of the project down to the item's parent. The others are pages of up to 50. */
-export type JamaListKind = "path" | "children" | "upstream" | "downstream";
+/**
+ * "path": from the top of the project down to the item's parent. "children", "upstream",
+ * "downstream": the items around an item, in pages of up to 50. "projects": every project (no item
+ * needed). "roots": the top level of a project (`id` is then the project's number), in pages of up to 50.
+ */
+export type JamaListKind = "path" | "children" | "upstream" | "downstream" | "projects" | "roots";
 
 export interface JamaListDto {
   items: JamaRowDto[];

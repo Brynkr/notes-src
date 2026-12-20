@@ -5,7 +5,8 @@
 // files route. Plain JS so both the node:test suites and the headless-browser
 // UI tests can use it.
 //
-// What's in it (project 7, "Brakes"):
+// Projects: "Brakes" (7) and "Steering" (8, empty) in the folder of projects "Vehicle" (3); "Archive" (9, empty).
+// What's in project 7, "Brakes":
 //   90  set "System requirements"                    (top of the project)
 //   91    folder "Lighting"
 //   101     PROJ-REQ-123 / GID-4567  "Brake light turns on within 100 ms"
@@ -68,7 +69,13 @@ const PICKLISTS = {
 /** Options that were taken out of their lists: only /picklistoptions/{id} still knows them. */
 const OLD_OPTIONS = { 69: { id: 69, name: "Urgent (old)", pickList: 6, active: false } };
 const USERS = { 9: { id: 9, username: "ang", firstName: "Ana", lastName: "Ng" }, 10: { id: 10, username: "bo", firstName: "Bo", lastName: "Li" } };
-const PROJECTS = { 7: { id: 7, projectKey: "PROJ", fields: { name: "Brakes" } } };
+// Project 3 is a folder of projects (Brakes and Steering are in it); Archive stands by itself.
+const PROJECTS = {
+  3: { id: 3, projectKey: "VEH", isFolder: true, fields: { name: "Vehicle" } },
+  7: { id: 7, projectKey: "PROJ", isFolder: false, parent: 3, fields: { name: "Brakes" } },
+  8: { id: 8, projectKey: "STR", isFolder: false, parent: 3, fields: { name: "Steering" } },
+  9: { id: 9, projectKey: "OLD", isFolder: false, fields: { name: "Archive" } },
+};
 const RELEASES = { 3: { id: 3, name: "R1", project: 7 } };
 const REL_TYPES = { 4: { id: 4, name: "Derived from" }, 6: { id: 6, name: "Verified by" } };
 
@@ -284,6 +291,18 @@ export async function startFakeJama() {
       }
       if ((m = /^users\/(\d+)$/.exec(rest))) return USERS[m[1]] ? ok(USERS[m[1]]) : missing();
       if ((m = /^projects\/(\d+)$/.exec(rest))) return PROJECTS[m[1]] ? ok(PROJECTS[m[1]]) : missing();
+      if (rest === "projects") {
+        const page = paged(url, Object.values(PROJECTS));
+        return ok(page.data, { pageInfo: page.pageInfo });
+      }
+      if (rest === "items") {
+        // The items of a project; with rootOnly, those at its top.
+        const project = Number(url.searchParams.get("project"));
+        if (!PROJECTS[project]) return missing();
+        if (plain("roots")) return;
+        const page = paged(url, items.filter((i) => i.project === project && (url.searchParams.get("rootOnly") !== "true" || i.location.parent.item === undefined)));
+        return ok(page.data, { pageInfo: page.pageInfo, linked: linkedFor(page.data, includes) });
+      }
       if ((m = /^releases\/(\d+)$/.exec(rest))) return RELEASES[m[1]] ? ok(RELEASES[m[1]]) : missing();
       if (rest === "relationshiptypes") return ok(Object.values(REL_TYPES), { pageInfo: { startIndex: 0, resultCount: 2, totalResults: 2 } });
       if (rest === "files") {

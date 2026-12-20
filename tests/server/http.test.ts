@@ -1002,6 +1002,11 @@ describe("HTTP API: Jama reader", () => {
       assert.deepEqual(path.items.map((i: { name: string }) => i.name), ["System requirements", "Lighting"]);
       const page2 = await (await get("/api/jama/list?id=92&kind=children&startAt=50")).json();
       assert.deepEqual([page2.items.length, page2.total, page2.startAt], [10, 60, 50]);
+      const projects = await (await get("/api/jama/list?kind=projects")).json();
+      assert.deepEqual(projects.items.map((i: { name: string }) => i.name), ["Archive", "Brakes", "Steering"]);
+      const top = await (await get("/api/jama/list?id=7&kind=roots")).json();
+      assert.equal(top.items[0].documentKey, "PROJ-SET-1");
+      assert.equal((await get("/api/jama/list?kind=roots")).status, 400);
       assert.equal((await get("/api/jama/list?id=101&kind=sideways")).status, 400);
       assert.equal((await get("/api/jama/list?kind=children")).status, 400);
       assert.equal((await get("/api/jama/list?id=abc&kind=children")).status, 400);

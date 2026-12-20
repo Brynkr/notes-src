@@ -162,6 +162,36 @@ describe("Jama reader", () => {
     assert.deepEqual(path.result.items.map((i) => i.name), ["System requirements", "Lighting"]);
   });
 
+  test("from the top: the projects by name, each with the folder of projects it is in; a project's top level", async () => {
+    const r = make();
+    const projects = await during(() => r.list(0, "projects"));
+    assert.deepEqual(projects.result.items, [
+      { jamaId: 9, documentKey: "OLD", globalId: "", name: "Archive", type: "Project", isProject: true },
+      { jamaId: 7, documentKey: "PROJ", globalId: "", name: "Brakes", type: "Project", isProject: true, project: "Vehicle" },
+      { jamaId: 8, documentKey: "STR", globalId: "", name: "Steering", type: "Project", isProject: true, project: "Vehicle" },
+    ], "the folder of projects isn't a row itself");
+    assert.deepEqual(projects.paths.map((p) => p.split("?")[0]), ["projects"]);
+    const before = calls();
+    assert.equal((await r.list(NaN, "projects")).hash, projects.result.hash, "no number is needed, and it's kept");
+    assert.equal(calls(), before);
+    await r.list(0, "projects", 0, true);
+    assert.equal(calls(), before + 1, "read again on request");
+
+    const top = await during(() => r.list(7, "roots"));
+    assert.deepEqual(top.result.items.map((i) => [i.documentKey, i.type, i.container === true]), [["PROJ-SET-1", "Set", true], ["PROJ-SYN-1", "Requirement", false], ["PROJ-SYN-2", "Requirement", false], ["PROJ-SPEC-1", "Requirement", false]]);
+    assert.equal(top.result.total, 4);
+    assert.match(top.paths[0], /^items\?project=7&rootOnly=true&startAt=0&maxResults=50/);
+    assert.deepEqual((await r.list(8, "roots")).items, [], "an empty project");
+    // An item says which project it is in, and what's at the top of a project has nothing above it.
+    assert.equal((await r.view("PROJ-REQ-123")).projectId, 7);
+    assert.deepEqual((await during(() => r.list(110, "path"))).paths, [], "known from the listing");
+    await assert.rejects(r.list(0, "roots"), (e: JamaError) => e.status === 400 && /project/.test(e.message));
+    await assert.rejects(r.list(4242, "roots"), (e: JamaError) => e.status === 502);
+    // A Jama that gives nothing alongside still lists a project's top.
+    fake.noIncludes("roots");
+    assert.equal((await make().list(7, "roots")).items[0].type, "Set");
+  });
+
   test("lists come 50 at a time, with the total", async () => {
     const r = make();
     const first = await r.list(92, "children");

@@ -82,6 +82,17 @@ interface Entry {
   lists: Record<string, JamaListDto>;
 }
 
+/** A project as Jama gives it: its name under `fields` (as it comes) or beside it (as Jama's documentation shows it). */
+interface RawProject {
+  id?: number;
+  projectKey?: string;
+  name?: string;
+  isFolder?: boolean;
+  parent?: number;
+  fields?: { name?: string; projectKey?: string };
+}
+const projectName = (p: RawProject | undefined): string => str(p?.fields?.name) || str(p?.name);
+
 const emptyMeta = (): Meta => ({ types: {}, options: {}, option: {}, users: {}, releases: {}, projects: {}, relTypes: null, alias: {} });
 const str = (v: unknown): string => (typeof v === "string" ? v : "");
 const hashOf = (v: unknown): string => createHash("sha1").update(JSON.stringify(v)).digest("hex").slice(0, 12);
@@ -116,8 +127,9 @@ class Store {
   readonly dir: string | null;
   meta: Meta = emptyMeta();
   private readonly mem = new Map<number, Entry>();
-  /** Roughly how big each item in memory is (its view as JSON). */
+  /** Roughly how big each item in memory is (its view as JSON), and the view that was measured. */
   private readonly sizes = new Map<number, number>();
+  private readonly measured = new Map<number, JamaViewDto | undefined>();
   private bytes = 0;
   private readonly loading = new Map<number, Promise<Entry>>();
   private readonly dirty = new Set<number>();
@@ -185,9 +197,13 @@ class Store {
 
   /** Note how big an item is now, and let the least recently used go until memory is within its limits. */
   private sized(id: number, entry: Entry): void {
-    const size = entry.view ? JSON.stringify(entry.view).length : 0;
-    this.bytes += size - (this.sizes.get(id) ?? 0);
-    this.sizes.set(id, size);
+    // Measured again only when the view itself is a new one: a list arriving doesn't re-measure megabytes of text.
+    if (this.measured.get(id) !== entry.view || !this.sizes.has(id)) {
+      const size = entry.view ? JSON.stringify(entry.view).length : 0;
+      this.bytes += size - (this.sizes.get(id) ?? 0);
+      this.sizes.set(id, size);
+      this.measured.set(id, entry.view);
+    }
     for (const old of this.mem.keys()) {
       if (this.mem.size <= MAX_ENTRIES && this.bytes <= MAX_MEMORY_BYTES) break;
       // Not the one just used, and not one that's waiting to be written.
@@ -200,6 +216,7 @@ class Store {
     this.mem.delete(id);
     this.bytes -= this.sizes.get(id) ?? 0;
     this.sizes.delete(id);
+    this.measured.delete(id);
   }
 
   /** An item changed: counted, and written a little later. */
@@ -354,6 +371,8 @@ class Session {
   /** Every item seen: its row and what it sits under. */
   private readonly nodes = new Map<number, { row: JamaRowDto; parent: number | null; at: number }>();
   private readonly searches = new Map<string, JamaListDto>();
+  /** The list of projects, and projects' top levels (a project's number isn't an item's: these aren't kept with the items). */
+  private readonly tops = new Map<string, JamaListDto>();
   /** Kinds of request this Jama has refused to answer with linked things alongside (`include=`): asked plainly from then on. */
   private readonly plain = new Set<string>();
   private readonly freshMs: number;
@@ -489,12 +508,12 @@ class Session {
   }
 
   private project(id: number, linked?: Linked): Promise<string> {
-    const given = str(linked?.projects?.[String(id)]?.fields?.name);
+    const given = projectName(linked?.projects?.[String(id)]);
     if (given) {
       this.keep("projects", id, given);
       return Promise.resolve(given);
     }
-    return this.named("projects", id, async () => str((await this.get<JamaEnvelope<{ fields?: { name?: string } }>>(`/rest/v1/projects/${id}`)).data?.fields?.name));
+    return this.named("projects", id, async () => projectName((await this.get<JamaEnvelope<RawProject>>(`/rest/v1/projects/${id}`)).data));
   }
 
   private release(id: number): Promise<string> {
@@ -722,6 +741,7 @@ class Session {
       modified: raw.modifiedDate ?? null,
       modifiedBy,
       locked: raw.lock?.locked === true,
+      projectId: isItemNumber(raw.project) ? raw.project : null,
       parentId: typeof raw.location?.parent?.item === "number" ? raw.location.parent.item : null,
       url: itemUrl(this.site, raw),
       problems: [...problems],
@@ -795,8 +815,60 @@ class Session {
 
   // --- lists ---------------------------------------------------------------------------
 
+  /** Every project, by name (folders of projects aren't listed themselves: each project says which it is in). */
+  private async projects(): Promise<{ items: JamaRowDto[]; total: number }> {
+    const all: RawProject[] = [];
+    for (let startAt = 0, pages = 0; pages < 20; pages++) {
+      const body = await this.get<JamaEnvelope<RawProject[]>>(`/rest/v1/projects?startAt=${startAt}&maxResults=${JAMA_PAGE}`);
+      const data = Array.isArray(body.data) ? body.data : [];
+      all.push(...data.filter((p) => p && isItemNumber(p.id)));
+      startAt += data.length;
+      if (!data.length || startAt >= (body.meta?.pageInfo?.totalResults ?? 0)) break;
+    }
+    const names = new Map(all.map((p) => [p.id!, projectName(p) || str(p.projectKey) || `Project ${p.id}`]));
+    const items = all
+      .filter((p) => p.isFolder !== true)
+      .map((p): JamaRowDto => {
+        const name = names.get(p.id!)!;
+        this.keep("projects", p.id!, name);
+        const folder = isItemNumber(p.parent) ? names.get(p.parent) : undefined;
+        return { jamaId: p.id!, documentKey: str(p.projectKey) || str(p.fields?.projectKey), globalId: "", name, type: "Project", isProject: true, ...(folder ? { project: folder } : {}) };
+      })
+      .sort((a, b) => (a.project ?? "").localeCompare(b.project ?? "") || a.name.localeCompare(b.name));
+    return { items, total: items.length };
+  }
+
+  /** The top level of a project: its sets and components (and any items that sit at the top). */
+  private async roots(project: number, startAt: number): Promise<{ items: JamaRowDto[]; total: number }> {
+    const got = await this.page<RawItem>("roots", `/rest/v1/items?project=${project}&rootOnly=true`, startAt, ["data.itemType"]);
+    const items: JamaRowDto[] = [];
+    for (const raw of got.data) {
+      if (!isItemNumber(raw?.id)) continue;
+      const row = await this.row(raw, got.linked);
+      this.see(raw, row, null);
+      items.push(row);
+    }
+    return { items, total: got.total };
+  }
+
+  /** The projects, or a project's top level: kept in memory like the other lists, but by themselves. */
+  private async top(id: number, kind: "projects" | "roots", startAt: number, fresh: boolean): Promise<JamaListDto> {
+    const key = kind === "projects" ? "projects" : `roots:${id}:${startAt}`;
+    const had = this.tops.get(key);
+    if (had && !fresh) return { ...had, stale: this.now() - had.fetched > this.freshMs * LIST_FRESH };
+    return this.once(`top:${key}`, async () => {
+      const got = kind === "projects" ? await this.projects() : await this.roots(id, startAt);
+      const dto: JamaListDto = { ...got, startAt: kind === "projects" ? 0 : startAt, fetched: this.now(), hash: hashOf(got) };
+      this.tops.delete(key);
+      if (this.tops.size >= 200) this.tops.delete(this.tops.keys().next().value!);
+      this.tops.set(key, dto);
+      return dto;
+    });
+  }
+
   async list(id: number, kind: JamaListKind, startAt: number, fresh: boolean): Promise<JamaListDto> {
     await this.store.ready();
+    if (kind === "projects" || kind === "roots") return this.top(id, kind, startAt, fresh);
     const key = kind === "path" ? "path" : `${kind}:${startAt}`;
     const entry = await this.store.entry(id);
     const had = entry.lists[key];
@@ -840,7 +912,7 @@ class Session {
   }
 
   private async page<T>(kind: string, route: string, startAt: number, include: readonly string[]): Promise<{ data: T[]; linked: Linked; total: number }> {
-    const body = await this.getWith<JamaEnvelope<T[]>>(kind, `${route}?startAt=${startAt}&maxResults=${JAMA_PAGE}`, include);
+    const body = await this.getWith<JamaEnvelope<T[]>>(kind, `${route}${route.includes("?") ? "&" : "?"}startAt=${startAt}&maxResults=${JAMA_PAGE}`, include);
     const data = Array.isArray(body.data) ? body.data : [];
     return { data, linked: body.linked ?? {}, total: Math.max(body.meta?.pageInfo?.totalResults ?? 0, startAt + data.length) };
   }
@@ -1026,9 +1098,13 @@ export class JamaReader {
     return (await this.use()).view(ref, fresh);
   }
 
-  /** The items around an item (see JamaListKind), a page of up to 50 from `startAt`. */
+  /**
+   * The items around an item, the projects, or a project's top level (see JamaListKind): a page of
+   * up to 50 from `startAt`. `id`: the item's number; the project's for "roots"; nothing for "projects".
+   */
   async list(id: number, kind: JamaListKind, startAt = 0, fresh = false): Promise<JamaListDto> {
-    if (!Number.isSafeInteger(id) || id <= 0) throw new JamaError("That isn't a Jama item.", 400);
+    if (kind === "projects") return (await this.use()).list(0, kind, 0, fresh);
+    if (!isItemNumber(id)) throw new JamaError(kind === "roots" ? "That isn't a Jama project." : "That isn't a Jama item.", 400);
     if (!Number.isSafeInteger(startAt) || startAt < 0 || startAt > 100_000) throw new JamaError("startAt must be a whole number.", 400);
     return (await this.use()).list(id, kind, kind === "path" ? 0 : startAt, fresh);
   }

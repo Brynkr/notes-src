@@ -94,7 +94,7 @@ export interface RawItem {
 /** What `include=` adds to an answer: the things the data points at, by kind and then id. */
 export interface Linked {
   itemtypes?: Record<string, { display?: string }>;
-  projects?: Record<string, { fields?: { name?: string } }>;
+  projects?: Record<string, { name?: string; fields?: { name?: string } }>;
   users?: Record<string, { firstName?: string; lastName?: string; username?: string }>;
   items?: Record<string, RawItem>;
   relationshiptypes?: Record<string, { name?: string }>;

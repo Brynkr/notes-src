@@ -170,6 +170,8 @@
 
 .jr-muted { margin: 0; color: var(--muted); }
 .jr-found { margin-bottom: 8px; }
+/* It has changed in Jama since it was read here. */
+.jr-updated { margin: 12px 0 0; padding: 8px 10px; border: 1px solid var(--accent); border-radius: var(--r-sm); background: var(--accent-soft); font-size: 12.5px; line-height: 1.45; }
 /* What's showing couldn't be checked against Jama: said above the text, where it's seen. */
 .jr-unchecked { margin: 12px 0 0; padding: 8px 10px; border: 1px solid var(--warn); border-radius: var(--r-sm); background: var(--warn-bg); font-size: 12.5px; line-height: 1.45; }
 /* Read out, never seen. */
@@ -179,7 +181,9 @@
 .jr-foot { margin-top: 24px; font-size: 11.5px; color: var(--muted); }
 .jr-empty { display: grid; gap: 12px; justify-items: start; color: var(--muted); line-height: 1.5; }
 .jr-empty p { margin: 0; }
-.jr-empty .jr-rows { width: 100%; }
+.jr-empty .jr-rows, .jr-empty .jr-list { width: 100%; }
+.jr-empty .jr-h { margin: 8px 0 0; }
+.jr-projects .jr-h { margin-bottom: 6px; }
 
 /* The editor's hover card for a Jama ID, while the reader is on: "Read here" beside "Open in Jama". */
 .cm-jama-tip-actions { display: flex; align-items: baseline; gap: 14px; }

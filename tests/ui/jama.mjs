@@ -3,7 +3,8 @@
 // none of it loaded; switched on, Ctrl+click on an ID opens the item in a
 // panel beside the note; its text, fields, pictures, path, links and children;
 // following them, back and forward, the keyboard and the mouse's back button;
-// find; paging; insert into the note; the hover card's "Read here"; Alt+J, the
+// find; paging; insert into the note (an ID, or the item's wording as a quote);
+// the projects and the way down from them; the hover card's "Read here"; Alt+J, the
 // button and Esc; width, small windows and a phone; Home mode; performance
 // mode; fetching ahead; Settings; not set up; switched off again. Then with a
 // server whose kept copies always count as old: an old copy shown and then
@@ -310,9 +311,11 @@ try {
   });
 
   await step("refresh reads it again and redraws what changed", async () => {
-    fake.edit(101, { name: "Brake light turns on within 80 ms" });
+    assert.equal(await page.$eval(".jr-updated", (e) => e.hidden), true);
+    fake.edit(101, { name: "Brake light turns on within 80 ms" }, "2026-12-18T10:00:00.000+0000");
     await page.click(".jr-refresh");
     await named("Brake light turns on within 80 ms");
+    assert.match(await text(".jr-updated"), /^Changed in Jama on (18 Dec 2026|Dec 18, 2026) by Bo Li since it was read here \(just now\)\.$/, "and says it has changed since it was read");
     fake.edit(101, { name: "Brake light turns on within 100 ms" }, "2026-11-30T09:15:00.000+0000");
     await page.click(".jr-refresh");
     await named("Brake light turns on within 100 ms");
@@ -386,7 +389,7 @@ try {
     assert.deepEqual(back, [60, Math.round(was)]);
     // Up the path: a click on a step of it.
     await page.$eval(".jr-body", (e) => (e.scrollTop = 0));
-    await page.click(".jr-path .jr-crumb-link");
+    await page.click(".jr-path .jr-crumb-link:not(.jr-project)");
     await named("System requirements");
   });
 
@@ -401,6 +404,15 @@ try {
     await page.click(".jr-insert-name");
     await waitFor(() => page.$eval(".pane.active .cm-content", (e) => e.innerText.trimEnd().endsWith("PROJ-SYS-12 PROJ-SYS-12 Stop lamps show braking")), "the ID and name in the note, a space after the word before");
     await waitFor(() => page.$$eval(".pane.active .cm-jama", (els) => els.length === 5), "the new IDs linked like the others");
+    // The item's wording as a quote: a block of its own, headed by its ID and name.
+    await page.click(".jr-quote");
+    const note = () => page.$eval(".pane.active .cm-content", (e) => e.innerText.replace(/\u00a0/g, " "));
+    await waitFor(async () => /> Refined by \[the brake light requirement\]\(/.test(await note()), async () => `the quote in the note (${await note()})`);
+    const quoted = (await note()).split("\n").map((l) => l.trimEnd()).filter((l) => l.startsWith(">"));
+    assert.match(quoted[0], /^> \*\*PROJ-SYS-12 Stop lamps show braking\*\* \(Approved, changed (3 Nov 2026|Nov 3, 2026)\)$/);
+    assert.deepEqual(quoted.slice(1, 4), [">", "> Stop lamps *shall* show braking to following traffic.", ">"]);
+    assert.match(await page.$eval(".jr-quote", (e) => e.title), /part of your notes, and is synced with them/);
+    await waitFor(() => page.$$eval(".pane.active .cm-jama", (els) => els.length === 6), "the ID in the quote linked too");
     await page.evaluate(() => Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText: async (t) => void (window.__copied = t) } }));
     await page.click(".jr-copy");
     await waitFor(() => page.evaluate(() => window.__copied === "PROJ-SYS-12"), "the ID to be copied");
@@ -497,12 +509,40 @@ try {
   await step("Back leads all the way to its first page, with what was read recently", async () => {
     for (let i = 0; i < 80 && !(await page.$eval(".jr-back", (e) => e.disabled)); i++) await page.click(".jr-back");
     assert.equal(await words(".jr-empty .jr-h"), "Recently read");
-    const recent = await rows(".jr-empty");
+    const recent = await rows(".jr-recent");
     assert.equal(recent[0], "PROJ-TC-7 | Test Case | Measure the brake light delay");
     assert.ok(recent.includes("PROJ-REQ-123 | Requirement | Brake light turns on within 100 ms"));
-    assert.equal(await page.$eval(".jr-refresh", (e) => e.disabled), true);
     assert.equal(await page.$eval(".jr-open", (e) => e.hidden), true);
-    await page.click(".jr-empty .jr-row");
+    await page.click(".jr-recent .jr-row");
+    await named("Measure the brake light delay");
+  });
+
+  await step("from the first page: the projects, a project's top level, and the way down from there; an item's project leads back up", async () => {
+    for (let i = 0; i < 80 && !(await page.$eval(".jr-back", (e) => e.disabled)); i++) await page.click(".jr-back");
+    await rowsAre(".jr-projects", ["OLD | Project | Archive", "PROJ | Project · Vehicle | Brakes", "STR | Project · Vehicle | Steering"]);
+    assert.equal(await words(".jr-projects .jr-h"), "Projects 3");
+    await settled();
+    await shot("67-jama-reader-projects");
+    await page.click(".jr-projects .jr-row:nth-child(2)");
+    await waitFor(async () => (await text(".jr-head .jr-name")) === "Brakes" && (await text(".jr-head .jr-kicker")) === "Project", "the project's page");
+    await rowsAre(".jr-list-roots", ["PROJ-SET-1 | Set | System requirements", "PROJ-SYN-1 | Requirement | Synchronised, the first copy", "PROJ-SYN-2 | Requirement | Synchronised, the second copy", "PROJ-SPEC-1 | Requirement | A very long specification"]);
+    assert.equal(await words(".jr-list-roots .jr-h"), "Top level 4");
+    await page.click(".jr-list-roots .jr-row");
+    await named("System requirements");
+    await rowsAre(".jr-list-children", ["PROJ-FLD-1 | Folder | Lighting", "PROJ-FLD-2 | Folder | Bulk", "PROJ-SYS-12 | Requirement | Stop lamps show braking", "PROJ-TC-7 | Test Case | Measure the brake light delay"]);
+    // Its project, at the head of the way down to it, is the way back up.
+    assert.deepEqual(await crumbs(), ["Brakes"]);
+    await page.click(".jr-path .jr-project");
+    await waitFor(async () => (await text(".jr-head .jr-kicker")) === "Project", "the project again");
+    const from = requests.length;
+    await page.click(".jr-back"); // …and Back is the set, from memory
+    await named("System requirements");
+    assert.deepEqual(reads(from), []);
+    // An empty project says so.
+    for (let i = 0; i < 80 && !(await page.$eval(".jr-back", (e) => e.disabled)); i++) await page.click(".jr-back");
+    await page.click(".jr-projects .jr-row:nth-child(3)");
+    await waitFor(async () => (await text(".jr-list-roots .jr-rows")) === "Nothing at the top of this project that this API client can read.", "an empty project to say so");
+    await find("PROJ-TC-7");
     await named("Measure the brake light delay");
   });
 
