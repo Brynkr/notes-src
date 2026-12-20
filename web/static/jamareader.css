@@ -27,6 +27,8 @@
   color: var(--ink);
   font-family: var(--ui-font);
   font-size: 13.5px;
+  /* The tree goes beside the item or above it by the panel's own width, not the window's. */
+  container: jama / inline-size;
 }
 
 /* A phone: the reader covers the note instead of squeezing it (over the top bar, which is at 30; under
@@ -41,6 +43,8 @@
 .app.narrow .jr-crumb-link { padding: 8px 2px; }
 .app.narrow .jr-actions .btn-small { padding: 9px 14px; font-size: 13.5px; }
 .app.narrow .jr-row { padding: 10px 8px; }
+.app.narrow .jt-row { height: 38px; contain-intrinsic-size: auto 38px; }
+.app.narrow .jt-caret { width: 28px; height: 28px; }
 
 /* Inside the panel's own edge, so it never lies over the note's scrollbar. */
 .jr-grip { position: absolute; left: 0; top: 0; bottom: 0; width: 5px; cursor: col-resize; z-index: 2; touch-action: none; }
@@ -89,6 +93,60 @@
   100% { transform: translateX(100%); opacity: 1; }
 }
 .jr-bar { overflow: hidden; }
+.jr-tree-btn[aria-pressed="true"] { color: var(--accent); background: var(--accent-soft); }
+
+/* The tree (web/ui/jamatree.ts) and the item. In a panel wide enough for both they're side by side;
+   in a narrower one (a small window, a phone) the tree is above the item. */
+.jr-main { display: grid; grid-template: minmax(0, 1fr) / minmax(0, 1fr); min-width: 0; min-height: 0; }
+.jr-main.jr-with-tree { grid-template-rows: minmax(96px, 36%) minmax(0, 1fr); }
+.jr-tree { min-height: 0; overflow: auto; overscroll-behavior: contain; padding: 6px 6px 10px; border-bottom: 1px solid var(--divider); outline: none; user-select: none; }
+@container jama (min-width: 620px) {
+  .jr-main.jr-with-tree { grid-template: minmax(0, 1fr) / 260px minmax(0, 1fr); }
+  .jr-tree { border-bottom: 0; border-right: 1px solid var(--divider); }
+}
+.jt-row {
+  /* Its name, then its key at the right when there's room for both: the key is a second line of a
+     wrapping row that is only one line high, so a long name has the row to itself rather than being
+     cut short for it. */
+  display: flex;
+  flex-wrap: wrap;
+  align-content: flex-start;
+  align-items: center;
+  column-gap: 8px;
+  height: 26px;
+  overflow: hidden;
+  /* A level further in, a step to the right (a very deep one stops stepping, so there's still room for its name). */
+  padding: 0 6px 0 calc(2px + min(var(--jt-level, 0), 12) * 12px);
+  border-radius: var(--r-sm);
+  white-space: nowrap;
+  cursor: pointer;
+  /* A long level (hundreds of rows): the ones out of sight aren't laid out. */
+  content-visibility: auto;
+  contain-intrinsic-size: auto 26px;
+}
+.jt-row:hover { background: var(--panel); }
+.jt-row:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+.jt-row.jt-selected { background: var(--accent-soft); }
+.jt-selected .jt-name { font-weight: 600; }
+.jt-label { display: flex; align-items: center; gap: 4px; flex: 1 1 auto; min-width: 0; height: 100%; }
+.jt-caret { display: inline-grid; place-items: center; flex: none; width: 18px; height: 18px; border-radius: var(--r-sm); color: var(--muted); visibility: hidden; }
+.jt-opens .jt-caret { visibility: visible; }
+.jt-caret:hover { color: var(--ink); background: var(--line); }
+.jt-caret svg { transition: transform 0.1s; }
+.jt-row[aria-expanded="true"] .jt-caret svg { transform: rotate(90deg); }
+.jt-icon { display: none; flex: none; color: var(--faint); }
+.jt-folder .jt-icon { display: inline-grid; }
+.jt-icon svg { width: 13px; height: 13px; }
+.jt-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; font-size: 13px; }
+.jt-key { flex: none; font-family: var(--mono); font-size: 11px; color: var(--muted); }
+/* A line that isn't an item: "…", "Nothing in it.", why a level couldn't be read. One that does something
+   ("Show more", "Try again") is pressed anywhere on it, and is a stop for the arrow keys like a row. */
+.jt-note { padding: 4px 6px 4px calc(24px + min(var(--jt-level, 0), 12) * 12px); border-radius: var(--r-sm); font-size: 12px; line-height: 1.4; color: var(--muted); }
+.jt-bad .jt-says { color: var(--bad); }
+.jt-does { color: var(--accent); text-decoration: underline; }
+.jt-note[data-act] { cursor: pointer; }
+.jt-note[data-act]:hover { background: var(--panel); }
+.jt-note[data-act]:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
 
 /* Room for the scrollbar always, so a long item and a short one are the same width (nothing jumps between them). */
 .jr-body { overflow-y: auto; overscroll-behavior: contain; scrollbar-gutter: stable; padding: 14px 16px 28px; outline: none; }

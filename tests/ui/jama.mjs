@@ -4,7 +4,8 @@
 // panel beside the note; its text, fields, pictures, path, links and children;
 // following them, back and forward, the keyboard and the mouse's back button;
 // find; paging; insert into the note (an ID, or the item's wording as a quote);
-// the projects and the way down from them; the hover card's "Read here"; Alt+J, the
+// the projects and the way down from them, and the tree of them beside the item;
+// the hover card's "Read here"; Alt+J, the
 // button and Esc; width, small windows and a phone; Home mode; performance
 // mode; fetching ahead; Settings; not set up; switched off again. Then with a
 // server whose kept copies always count as old: an old copy shown and then
@@ -165,6 +166,27 @@ const reload = async () => {
   await waitFor(() => page.$$eval(".pane.active .cm-jama", (els) => els.length >= 3), "the Work note with its Jama IDs");
 };
 const loadedReader = () => requests.some((p) => /\/chunks\/jamareader-/.test(p));
+const loadedTree = (from = 0) => requests.slice(from).some((p) => /\/chunks\/jamatree-/.test(p));
+/** The tree's rows as they show: indented by level, "▾" or "▸" before one that opens, "*" after the marked one. */
+const tree = () =>
+  page.$$eval(".jr-tree .jt-row", (els) =>
+    els.map((e) => {
+      const open = e.getAttribute("aria-expanded");
+      return `${"  ".repeat(Number(e.getAttribute("aria-level")) - 1)}${open === "true" ? "▾ " : open === "false" ? "▸ " : ""}${e.querySelector(".jt-name").textContent}${e.classList.contains("jt-selected") ? " *" : ""}`;
+    }),
+  );
+const treeIs = (want) => waitFor(async () => JSON.stringify(await tree()) === JSON.stringify(want), async () => `the tree to be ${JSON.stringify(want)} (it is ${JSON.stringify(await tree())})`);
+/** A row of the tree, by the name on it (or a part of the row). */
+const treeRow = async (name, part = "") => {
+  const el = await page.evaluateHandle((n, p) => {
+    const row = [...document.querySelectorAll(".jr-tree .jt-row")].find((e) => e.querySelector(".jt-name").textContent === n);
+    return row && p ? row.querySelector(p) : row;
+  }, name, part);
+  assert.ok(el.asElement(), `a row of the tree named “${name}”`);
+  return el.asElement();
+};
+/** Where the tree and the item are in the panel: each one's left, top, width and height. */
+const treeBox = () => page.evaluate(() => [".jr-tree", ".jr-body"].map((s) => document.querySelector(s).getBoundingClientRect()).map((r) => [r.left, r.top, r.width, r.height].map(Math.round)));
 
 let failed = false;
 try {
@@ -546,6 +568,219 @@ try {
     await named("Measure the brake light delay");
   });
 
+  await step("the tree: fetched when first shown, beside the item; it opens the way down to what's being read, and marks it", async () => {
+    assert.equal(loadedTree(), false, "the tree's code isn't fetched until the tree is shown");
+    assert.deepEqual(await page.$eval(".jr-tree-btn", (e) => [e.getAttribute("aria-pressed"), document.querySelector(".jr-tree").hidden]), ["false", true]);
+    await page.setViewport({ width: 1600, height: 800 });
+    await page.click(".jr-tree-btn");
+    await waitFor(loadedTree, "the tree's code");
+    await treeIs([
+      "▸ Archive",
+      "▾ Brakes",
+      "  ▾ System requirements",
+      "    ▸ Lighting",
+      "    ▸ Bulk",
+      "    Stop lamps show braking",
+      "    Measure the brake light delay *",
+      "  Synchronised, the first copy",
+      "  Synchronised, the second copy",
+      "  A very long specification",
+      "▸ Steering",
+    ]);
+    // The panel is wider by the tree's column, and the item beside it is as wide as it was.
+    assert.equal(await width(".jama-reader"), 700);
+    let [treeAt, itemAt] = await treeBox();
+    assert.deepEqual([treeAt[2], itemAt[0] - treeAt[0], itemAt[1] - treeAt[1], itemAt[2]], [260, 260, 0, 439]);
+    assert.equal(await page.$eval(".jr-tree-btn", (e) => e.getAttribute("aria-pressed")), "true");
+    assert.deepEqual(await page.$eval(".jr-tree .jt-selected", (e) => [e.getAttribute("role"), e.getAttribute("aria-selected"), e.getAttribute("aria-level"), e.querySelector(".jt-key").textContent, e.title]), ["treeitem", "true", "3", "PROJ-TC-7", "Test Case · PROJ-TC-7"]);
+    assert.equal(await text(".jr-head .jr-name"), "Measure the brake light delay", "the item stayed as it was");
+    await settled();
+    await shot("68-jama-reader-tree");
+  });
+
+  await step("the tree: a click reads the item; a level opens when asked for, 50 at a time, from what has been read already", async () => {
+    // A click on a row reads that item; the keyboard stays in the tree; Back moves the mark with it.
+    await (await treeRow("Stop lamps show braking")).click();
+    await named("Stop lamps show braking");
+    await waitFor(async () => (await tree()).includes("    Stop lamps show braking *"), "its row to be marked");
+    assert.equal(await page.evaluate(() => document.activeElement?.querySelector(".jt-name")?.textContent), "Stop lamps show braking");
+    await page.click(".jr-back");
+    await named("Measure the brake light delay");
+    await waitFor(async () => (await tree()).includes("    Measure the brake light delay *"), "the mark to go back with it");
+    // A level opens by its arrow, 50 at a time, without leaving the item.
+    const inBulk = async () => (await tree()).filter((r) => r.startsWith("      Bulk requirement")).length;
+    await (await treeRow("Bulk", ".jt-caret")).click();
+    await waitFor(async () => (await inBulk()) === 50, "the first 50 in Bulk");
+    assert.equal(await text('.jr-tree [data-act="more"]'), "Show more (50 of 60)");
+    await page.$eval('.jr-tree [data-act="more"]', (e) => e.click());
+    await waitFor(async () => (await inBulk()) === 60, "all 60");
+    assert.equal(await page.$('.jr-tree [data-act="more"]'), null);
+    assert.equal(await text(".jr-head .jr-name"), "Measure the brake light delay");
+    // What the tree has read, the item's page has too: the folder's own page lists all 60 in the same
+    // turn as the click, not after an answer from Jama.
+    const listed = await page.evaluate(() => {
+      [...document.querySelectorAll(".jr-tree .jt-row")].find((e) => e.querySelector(".jt-name").textContent === "Bulk").click();
+      return document.querySelectorAll(".jr-list-children .jr-row").length;
+    });
+    assert.equal(listed, 60);
+    await named("Bulk");
+    await waitFor(async () => (await tree()).includes("    ▾ Bulk *"), "the folder's row to be marked");
+    await page.click(".jr-back");
+    await named("Measure the brake light delay");
+    // Closed and opened again, it is as it was, and nothing is asked for.
+    await (await treeRow("Bulk", ".jt-caret")).click();
+    await waitFor(async () => (await inBulk()) === 0, "Bulk to close");
+    const again = await page.evaluate(() => {
+      [...document.querySelectorAll(".jr-tree .jt-row")].find((e) => e.querySelector(".jt-name").textContent === "Bulk").querySelector(".jt-caret").click();
+      return document.querySelectorAll('.jr-tree .jt-row[aria-level="4"]').length;
+    });
+    assert.equal(again, 60);
+    await (await treeRow("Bulk", ".jt-caret")).click();
+    await waitFor(async () => !(await tree()).some((r) => r.includes("Bulk requirement")), "Bulk to close");
+    // Shift+click: the item in Jama itself, as everywhere in the reader.
+    const urls = await opened(() => page.evaluate(() => [...document.querySelectorAll(".jr-tree .jt-row")].find((e) => e.textContent.includes("Stop lamps")).dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true, button: 0, shiftKey: true }))));
+    assert.deepEqual(urls, [`${fake.url}/perspective.req#/items/200`]);
+    assert.equal(await text(".jr-head .jr-name"), "Measure the brake light delay", "the panel stayed where it was");
+  });
+
+  await step("the tree by keyboard: arrows move and open, Enter reads; an item known to have something under it has an arrow", async () => {
+    await (await treeRow("Lighting")).focus();
+    const at = () => page.evaluate(() => document.activeElement?.querySelector(".jt-name")?.textContent ?? null);
+    await page.keyboard.press("ArrowRight"); // opens it
+    await waitFor(async () => (await tree()).includes("      ▸ Brake light turns on within 100 ms"), "Lighting to open, and the requirement in it to have its arrow (its page listed a child earlier)");
+    assert.ok((await tree()).includes("      Mentions GID-4567 in its text"));
+    await page.keyboard.press("ArrowRight"); // open already: on to the first thing in it
+    assert.equal(await at(), "Brake light turns on within 100 ms");
+    assert.equal(await text(".jr-head .jr-name"), "Measure the brake light delay", "moving about the tree reads nothing");
+    await page.keyboard.press("Enter");
+    await named("Brake light turns on within 100 ms");
+    await waitFor(async () => (await tree()).includes("      ▸ Brake light turns on within 100 ms *"), "its row to be marked");
+    assert.equal(await at(), "Brake light turns on within 100 ms", "the keyboard stays in the tree");
+    await page.keyboard.press("ArrowRight");
+    await waitFor(async () => (await tree()).includes("        Lamp failure is reported"), "what's under it");
+    await page.keyboard.press("ArrowDown");
+    assert.equal(await at(), "Lamp failure is reported");
+    await page.keyboard.press("ArrowLeft"); // nothing to close: up to what it's in
+    assert.equal(await at(), "Brake light turns on within 100 ms");
+    await page.keyboard.press("ArrowLeft"); // closes it
+    await waitFor(async () => !(await tree()).includes("        Lamp failure is reported"), "it to close");
+    await page.keyboard.press("ArrowUp");
+    assert.equal(await at(), "Lighting");
+    await page.keyboard.press("End");
+    assert.equal(await at(), "Steering");
+    await page.keyboard.press("Home");
+    assert.equal(await at(), "Archive");
+    // One row takes Tab, wherever the arrows left off.
+    assert.deepEqual(await page.$$eval('.jr-tree .jt-row[tabindex="0"]', (els) => els.map((e) => e.querySelector(".jt-name").textContent)), ["Archive"]);
+    // Esc closes the panel from the tree too, and gives the keyboard back to the note.
+    await page.keyboard.press("Escape");
+    await waitFor(async () => !(await panelShown()) && (await inNote()), "Esc to close the panel");
+    await page.click(".statusbar .jama-btn");
+    await waitFor(panelShown, "the panel");
+  });
+
+  await step("the tree follows what's read from anywhere: a closed branch opens to it; a project's page, the first page and a search", async () => {
+    await (await treeRow("System requirements", ".jt-caret")).click();
+    await waitFor(async () => !(await tree()).includes("    ▸ Bulk"), "the set to close");
+    await find("PROJ-REQ-125");
+    await named("Lamp failure is reported");
+    await treeIs([
+      "▸ Archive",
+      "▾ Brakes",
+      "  ▾ System requirements",
+      "    ▾ Lighting",
+      "      ▾ Brake light turns on within 100 ms",
+      "        Lamp failure is reported *",
+      "      Mentions GID-4567 in its text",
+      "    ▸ Bulk",
+      "    Stop lamps show braking",
+      "    Measure the brake light delay",
+      "  Synchronised, the first copy",
+      "  Synchronised, the second copy",
+      "  A very long specification",
+      "▸ Steering",
+    ]);
+    assert.equal(await page.evaluate(() => {
+      const row = document.querySelector(".jr-tree .jt-selected").getBoundingClientRect();
+      const box = document.querySelector(".jr-tree").getBoundingClientRect();
+      return row.top >= box.top && row.bottom <= box.bottom;
+    }), true, "the marked row is in view");
+    // From the note too.
+    await ctrlClick(0);
+    await named("Brake light turns on within 100 ms");
+    await waitFor(async () => (await tree()).includes("      ▾ Brake light turns on within 100 ms *"), "the tree to follow the note");
+    // A branch closed by hand stays closed while the same item is read again.
+    await (await treeRow("Lighting", ".jt-caret")).click();
+    await waitFor(async () => (await tree()).includes("    ▸ Lighting"), "Lighting to close");
+    await page.click(".jr-refresh");
+    await settled();
+    await sleep(150);
+    assert.ok((await tree()).includes("    ▸ Lighting"), "still closed after a refresh");
+    // A project's row is its page: its top level, and the project opened in the tree.
+    await (await treeRow("Steering")).click();
+    await waitFor(async () => (await text(".jr-head .jr-name")) === "Steering" && (await text(".jr-head .jr-kicker")) === "Project", "the project's page");
+    await waitFor(async () => (await tree()).includes("▾ Steering *") && (await text(".jr-tree .jt-note")) === "Nothing in it.", "the project marked, open and empty");
+    // The first page and a search are nowhere in the tree: nothing is marked.
+    await find("lamp");
+    await waitFor(async () => (await text(".jr-found")) !== "Searching Jama…" && (await rows(".jr-body")).length > 0, "what was found");
+    assert.equal(await page.$(".jr-tree .jt-selected"), null);
+    await page.click(".jr-back");
+    await waitFor(async () => (await tree()).includes("▾ Steering *"), "Back to mark the project again");
+  });
+
+  await step("the tree in a narrower panel goes above the item; its width is its own; it's remembered, and switches off", async () => {
+    // A window where the panel can't have its 700: still side by side while there are 620.
+    await page.setViewport({ width: 1280, height: 800 });
+    await waitFor(async () => (await width(".jama-reader")) === 635, async () => `the panel to give way (it is ${await width(".jama-reader")} wide)`);
+    let [treeAt, itemAt] = await treeBox();
+    assert.deepEqual([treeAt[2], itemAt[0] - treeAt[0], itemAt[2]], [260, 260, 374]);
+    // Too narrow for both: the tree above, the item below, each the panel's whole width.
+    await page.setViewport({ width: 1000, height: 800 });
+    await waitFor(async () => (await width(".jama-reader")) === 355, async () => `the panel to give way (it is ${await width(".jama-reader")} wide)`);
+    await find("PROJ-TC-7");
+    await named("Measure the brake light delay");
+    await waitFor(async () => (await tree()).includes("    Measure the brake light delay *"), "its row to be marked");
+    [treeAt, itemAt] = await treeBox();
+    assert.equal(treeAt[0], itemAt[0]);
+    assert.equal(treeAt[2], itemAt[2]);
+    assert.equal(treeAt[1] + treeAt[3], itemAt[1], "the item starts where the tree ends");
+    assert.ok(treeAt[3] >= 96 && itemAt[3] > treeAt[3], `the tree is ${treeAt[3]} high, the item ${itemAt[3]}`);
+    assert.equal(await page.evaluate(() => {
+      const row = document.querySelector(".jr-tree .jt-selected").getBoundingClientRect();
+      const box = document.querySelector(".jr-tree").getBoundingClientRect();
+      return row.top >= box.top && row.bottom <= box.bottom;
+    }), true, "the marked row is in view");
+    await settled();
+    await shot("69-jama-reader-tree-above");
+    // With the tree, the panel's width is chosen separately from its width without.
+    await page.setViewport({ width: 1600, height: 800 });
+    await waitFor(async () => (await width(".jama-reader")) === 700, "its 700 again");
+    await page.focus(".jr-grip");
+    await page.keyboard.press("ArrowLeft");
+    assert.equal(await width(".jama-reader"), 724);
+    let saved = await page.evaluate(() => JSON.parse(localStorage.getItem("notes-app:jama-reader:v1")));
+    assert.deepEqual([saved.tree, saved.width, saved.wide], [true, 440, 724]);
+    // Remembered: after a reload it is there again, on the item that was being read.
+    const from = requests.length;
+    await reload();
+    await waitFor(panelShown, "the panel to come back");
+    await named("Measure the brake light delay");
+    await waitFor(() => loadedTree(from), "the tree's code again");
+    await waitFor(async () => (await tree()).includes("    Measure the brake light delay *"), "the tree, on the item");
+    assert.equal(await width(".jama-reader"), 724);
+    await page.$eval(".jr-grip", (e) => e.dispatchEvent(new MouseEvent("dblclick", { bubbles: true })));
+    assert.equal(await width(".jama-reader"), 700);
+    // Switched off: the panel is as wide as it was without it.
+    await page.click(".jr-tree-btn");
+    assert.deepEqual(await page.$eval(".jr-tree-btn", (e) => [e.getAttribute("aria-pressed"), document.querySelector(".jr-tree").hidden]), ["false", true]);
+    assert.equal(await width(".jama-reader"), 440);
+    assert.equal(await width(".jr-body"), 439);
+    saved = await page.evaluate(() => JSON.parse(localStorage.getItem("notes-app:jama-reader:v1")));
+    assert.deepEqual([saved.tree, saved.width, saved.wide], [false, 440, 0]);
+    await page.setViewport({ width: 1280, height: 800 });
+    await waitFor(async () => (await width(".jama-reader")) === 440, "the usual window");
+  });
+
   await step("its width is dragged, or moved with the arrow keys, and remembered; open, and where it was, come back after a reload", async () => {
     const grip = await (await page.$(".jr-grip")).boundingBox();
     await page.mouse.move(grip.x + 2, 300);
@@ -833,6 +1068,91 @@ try {
     assert.equal(await text(".jr-head .jr-name"), "Mentions GID-4567 in its text");
     assert.equal(await text(".jr-head .jr-kicker"), "Requirement · PROJ-REQ-124 · GID-9999");
     assert.equal(await page.$(".jr-text > .jr-rich strong"), null, "none of the first item's text");
+  });
+
+  await step("the tree when Jama changes or can't be read: a level keeps its pages, a failed page is tried again from its own line, an item made since is found", async () => {
+    await page.setViewport({ width: 1600, height: 800 });
+    await page.click(".jr-tree-btn");
+    await waitFor(async () => (await tree()).includes("      Mentions GID-4567 in its text *"), "the tree, on the item being read");
+    const inBulk = async () => (await tree()).filter((r) => r.startsWith("      Bulk requirement")).length;
+    const onLine = () => page.evaluate(() => document.activeElement?.dataset.act ?? null);
+    const made = [];
+    try {
+      // A later page that can't be read: the rows read so far stay, and the line under them says so and tries again.
+      await (await treeRow("Bulk", ".jt-caret")).click();
+      await waitFor(async () => (await inBulk()) === 50, "the first 50 in Bulk");
+      fake.refuse("items/92/children");
+      await page.focus('.jr-tree [data-act="more"]');
+      await page.keyboard.press("Enter");
+      await waitFor(async () => /^Couldn't read more: .+\. Try again$/.test((await words('.jr-tree [data-act="more"]')) ?? ""), async () => `the failure, on the line under the rows (it says “${await words('.jr-tree [data-act="more"]')}”)`);
+      assert.equal(await inBulk(), 50, "what was read stays");
+      assert.equal(await onLine(), "more", "the keyboard is still on the line");
+      assert.equal(await page.$eval('.jr-tree [data-act="more"]', (e) => e.getAttribute("role")), "treeitem");
+      fake.refuse();
+      await page.keyboard.press("Enter");
+      await waitFor(async () => (await inBulk()) === 60, "all 60");
+      await waitFor(async () => (await page.evaluate(() => document.activeElement?.querySelector(".jt-name")?.textContent)) === "Bulk requirement 51", "the keyboard to go on to the first row it brought");
+      // The first page changes in Jama, and is read again (the reader's refresh): the ten after it are still there.
+      fake.edit(1000, { name: "Bulk requirement 1, renamed" });
+      await (await treeRow("Bulk")).click();
+      await named("Bulk");
+      await settled();
+      await page.click(".jr-refresh");
+      await waitFor(async () => (await tree()).includes("      Bulk requirement 1, renamed"), "the new name in the tree");
+      await settled();
+      await sleep(300);
+      assert.equal(await inBulk(), 60, "a first page read again doesn't cost the pages after it");
+      assert.equal(await page.$('.jr-tree [data-act="more"]'), null);
+      // An item made in Jama after its level was read. The tree read what's under PROJ-SYS-12 (nothing)…
+      await (await treeRow("Stop lamps show braking")).focus();
+      await page.keyboard.press("ArrowRight");
+      await waitFor(() => fake.stats.paths.some((p) => p.startsWith("items/200/children")), "what's under it to be asked for");
+      await sleep(300);
+      assert.ok((await tree()).includes("    Stop lamps show braking"), "nothing under it: no arrow");
+      // …then two are made there, one under the other, and the lower one is read.
+      const like = fake.remove(103);
+      fake.restore(like);
+      const add = (id, name, parent) => {
+        fake.restore({ ...like, id, documentKey: `PROJ-REQ-${id}`, globalId: `GID-${id}`, fields: { ...like.fields, name }, location: { sortOrder: 0, parent: { item: parent } } });
+        made.push(id);
+      };
+      add(500, "Made since", 200);
+      add(501, "Made since, and under it", 500);
+      // What's under the upper one can't be read just now: the tree gets as far as it can, and says why there.
+      fake.refuse("items/500/children");
+      await find("PROJ-REQ-501");
+      await named("Made since, and under it");
+      await waitFor(async () => (await tree()).includes("      Made since"), "the level to be read again from Jama, and the item made since found in it");
+      const lines = () => page.$$eval(".jr-tree .jt-extra", (els) => els.map((e) => e.textContent));
+      await waitFor(async () => /\. Try again$/.test((await words('.jr-tree [data-act="again"]')) ?? ""), async () => `why the next level couldn't be read (the lines are ${JSON.stringify(await lines())}; the tree ends ${JSON.stringify((await tree()).filter((r) => !r.includes("Bulk requirement")))})`);
+      assert.equal(await page.$(".jr-tree .jt-selected"), null, "nothing is marked: the item hasn't been found yet");
+      // Try again reads it, and what was being looked for is found without being asked for again.
+      fake.refuse();
+      await page.click('.jr-tree [data-act="again"]');
+      await waitFor(async () => (await tree()).includes("        Made since, and under it *"), async () => `the item to be found once the level reads (the tree is ${JSON.stringify(await tree())})`);
+      assert.ok((await tree()).includes("      ▾ Made since"));
+      // Settings closes with nothing about Jama changed: the tree stays as it was opened.
+      await page.click(".pane.active .cm-content");
+      await chord("Control", ",");
+      await page.waitForSelector(".jama-cache-toggle");
+      await page.evaluate(() => Promise.all(document.getAnimations().map((a) => a.finished.catch(() => undefined))));
+      const from = requests.length;
+      await page.keyboard.press("Escape");
+      await waitFor(async () => !(await page.$(".jama-cache-toggle")) || !(await page.$eval(".jama-cache-toggle", (e) => e.offsetParent !== null)), "Settings to close");
+      await waitFor(() => reads(from).length > 0, "the item to be read again");
+      await settled();
+      await sleep(300);
+      assert.equal(await inBulk(), 60, "its open levels are as they were");
+      assert.ok((await tree()).includes("        Made since, and under it *"), `and the item is still marked (the tree is ${JSON.stringify(await tree())})`);
+    } finally {
+      fake.refuse();
+      for (const id of made) fake.remove(id);
+      fake.edit(1000, { name: "Bulk requirement 1" });
+    }
+    await page.click(".jr-tree-btn");
+    assert.equal(await page.$eval(".jr-tree", (e) => e.hidden), true);
+    await page.setViewport({ width: 1280, height: 800 });
+    await waitFor(async () => (await width(".jama-reader")) === 440, "the usual window");
   });
 
   await step("without an API client it says what it needs, with a way to Settings, and Ctrl+click still reaches Jama", async () => {

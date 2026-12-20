@@ -4,7 +4,9 @@
 // where it sits, its children, and what it traces up and down to. Every item
 // named in it opens in the same panel, with back and forward; its first page
 // lists the projects, so Jama can be walked from the top without an ID to
-// start from. Read-only.
+// start from, and a tree of them can be shown beside the item (web/ui/
+// jamatree.ts, a chunk of its own, fetched when the tree is first shown).
+// Read-only.
 //
 // Made to feel instant:
 // - What is already known is drawn at once (the row that was clicked, the
@@ -54,6 +56,10 @@ const WARM_GAP_MS = 1500;
 const MAX_KEPT = 300;
 const MAX_HISTORY = 60;
 const MAX_RECENT = 12;
+/** The tree's column: how much wider the panel is with the tree, until it's dragged (in a panel too narrow for both, the tree goes above the item instead: jamareader.css). */
+const TREE_WIDTH = 260;
+/** For getList: asked for by the tree, which outlasts the page that's showing. */
+const EVER = -1;
 
 const svg = (d: string) =>
   `<svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${d}</svg>`;
@@ -61,6 +67,7 @@ const ICON = {
   back: svg('<path d="M9.8 3.5L5.3 8l4.5 4.5"/>'),
   forward: svg('<path d="M6.2 3.5L10.7 8l-4.5 4.5"/>'),
   folder: svg('<path d="M2 4.5A1.5 1.5 0 0 1 3.5 3h2.8l1.4 1.5h4.8A1.5 1.5 0 0 1 14 6v5.5a1.5 1.5 0 0 1-1.5 1.5h-9A1.5 1.5 0 0 1 2 11.5z"/>'),
+  tree: svg('<path d="M3.5 2.5v9h4M3.5 6h4"/><rect x="8.5" y="4.3" width="5" height="3.4" rx="0.9"/><rect x="8.5" y="9.8" width="5" height="3.4" rx="0.9"/>'),
   /** Three linked items: the reader's button in the status bar. */
   trace: svg('<circle cx="3.8" cy="4" r="1.8"/><circle cx="12.2" cy="8" r="1.8"/><circle cx="3.8" cy="12" r="1.8"/><path d="M5.5 4.8l5 2.4M5.5 11.2l5-2.4"/>'),
 };
@@ -109,7 +116,11 @@ interface Recent {
 }
 interface Saved {
   open: boolean;
+  /** The tree shows beside the item. */
+  tree: boolean;
   width: number;
+  /** Its width while the tree shows, once that has been chosen by dragging (0: the tree's column wider than `width`). */
+  wide: number;
   at: Place | null;
   recent: Recent[];
 }
@@ -126,7 +137,7 @@ const LIST_NONE: Record<ListKey, string> = { upstream: "Nothing upstream.", down
 const PLAIN_TAGS = new Set(["br", "hr", "u", "s", "sub", "sup", "code", "pre", "ul", "ol", "li", "tr"]);
 
 function readSaved(): Saved {
-  const d: Saved = { open: false, width: DEFAULT_WIDTH, at: null, recent: [] };
+  const d: Saved = { open: false, tree: false, width: DEFAULT_WIDTH, wide: 0, at: null, recent: [] };
   try {
     const r = JSON.parse(localStorage.getItem(KEY) ?? "{}") as Partial<Saved>;
     const at = r.at as Place | null | undefined;
@@ -140,7 +151,9 @@ function readSaved(): Saved {
             : null;
     return {
       open: r.open === true,
+      tree: r.tree === true,
       width: typeof r.width === "number" && r.width >= MIN_WIDTH && r.width <= 2000 ? r.width : d.width,
+      wide: typeof r.wide === "number" && r.wide >= MIN_WIDTH && r.wide <= 2000 ? r.wide : 0,
       at: place,
       recent: Array.isArray(r.recent)
         ? r.recent.filter((x): x is Recent => !!x && typeof x.ref === "string" && typeof x.key === "string" && typeof x.name === "string" && typeof x.type === "string").slice(0, MAX_RECENT)
@@ -169,6 +182,13 @@ export class JamaPanel {
   private readonly el: HTMLElement;
   private readonly body: HTMLElement;
   private readonly find: HTMLInputElement;
+  private readonly main: HTMLElement;
+  private readonly treeEl: HTMLElement;
+  private readonly treeBtn: HTMLButtonElement;
+  private tree: import("./jamatree.ts").JamaTree | null = null;
+  /** Which Jama the tree was read from (its address, and whether there's a client to read it with). */
+  private site = "";
+  private treeLoading: Promise<void> | null = null;
   private readonly grip: HTMLElement;
   private readonly status: HTMLElement;
   private readonly backBtn: HTMLButtonElement;
@@ -219,9 +239,12 @@ export class JamaPanel {
     this.refreshBtn = h("button", { type: "button", class: "icon-btn jr-refresh", title: "Read it from Jama again", "aria-label": "Read it from Jama again", html: icons.sync, onclick: () => this.refresh() });
     this.openLink = h("a", { class: "icon-btn jr-open", title: "Open in Jama", "aria-label": "Open in Jama", target: "_blank", rel: "noopener noreferrer", html: icons.popout });
     const close = h("button", { type: "button", class: "icon-btn jr-close", title: "Close (Esc)", "aria-label": "Close the Jama reader", html: icons.close, onclick: () => this.hide() });
-    const bar = h("div", { class: "jr-bar" }, this.backBtn, this.forwardBtn, this.find, this.refreshBtn, this.openLink, close);
+    this.treeBtn = h("button", { type: "button", class: "icon-btn jr-tree-btn", title: "Tree: the projects and what's in them, beside the item", "aria-label": "Tree", "aria-pressed": String(this.saved.tree), html: ICON.tree, onclick: (e: Event) => this.showTree(!this.treeOn, (e as MouseEvent).detail === 0) });
+    const bar = h("div", { class: "jr-bar" }, this.treeBtn, this.backBtn, this.forwardBtn, this.find, this.refreshBtn, this.openLink, close);
     // Takes the keyboard when something in it was clicked (so Esc, Back and the scrolling keys stay with the panel).
     this.body = h("div", { class: "jr-body", tabindex: "-1" });
+    this.treeEl = h("div", { class: "jr-tree", role: "tree", tabindex: "-1", "aria-label": "Jama: the projects and what's in them", hidden: !this.saved.tree });
+    this.main = h("div", { class: this.saved.tree ? "jr-main jr-with-tree" : "jr-main" }, this.treeEl, this.body);
     this.grip = h("div", {
       class: "jr-grip",
       role: "separator",
@@ -233,8 +256,9 @@ export class JamaPanel {
     });
     // Said to a screen reader as things arrive; never seen.
     this.status = h("div", { class: "jr-sr", role: "status" });
-    this.el.replaceChildren(this.grip, bar, this.body, this.status);
-    this.setWidth(this.saved.width);
+    this.site = this.siteNow();
+    this.el.replaceChildren(this.grip, bar, this.main, this.status);
+    this.setWidth(this.wanted());
     this.nearView = new IntersectionObserver(
       (seen) => {
         for (const s of seen) {
@@ -264,6 +288,10 @@ export class JamaPanel {
     this.body.addEventListener("pointerover", this.onOver);
     this.body.addEventListener("pointerout", this.onOut);
     this.body.addEventListener("scroll", this.onScroll, { passive: true });
+    // The tree's rows are fetched ahead like any others.
+    this.treeEl.addEventListener("pointerover", this.onOver);
+    this.treeEl.addEventListener("pointerout", this.onOut);
+    this.treeEl.addEventListener("scroll", this.onScroll, { passive: true });
     this.gripEvents();
     window.addEventListener("resize", this.onResize);
     window.addEventListener("focus", this.onWake);
@@ -323,10 +351,13 @@ export class JamaPanel {
     if (this.visible) return;
     this.el.hidden = false;
     this.deps.root.classList.add("jama-open");
-    this.setWidth(this.saved.width);
+    // (Wanted, but its code couldn't be fetched last time: tried again.)
+    this.placeTree(this.saved.tree);
+    this.setWidth(this.wanted());
     this.save({ open: true });
     this.deps.relayout();
     this.deps.onShown?.(true);
+    if (this.saved.tree) this.withTree();
   }
 
   /** `remember`: false when it's being put away for now (Home mode) and should come back by itself. */
@@ -354,10 +385,19 @@ export class JamaPanel {
   settingsChanged(): void {
     this.views.clear();
     this.lists.clear();
+    // Settings says this whenever it closes, whatever was changed in it. The tree stays as it was opened
+    // unless it's another Jama now (its levels are read again as they're opened, or as the reader reads them).
+    const site = this.siteNow();
+    if (site !== this.site) this.tree?.reset();
+    this.site = site;
     this.outdated = true;
     if (!this.visible) return;
     this.keepScroll();
     this.draw();
+  }
+
+  private siteNow(): string {
+    return `${this.deps.jamaUrl()}\n${this.deps.ready()}`;
   }
 
   /** The add-on was switched off. */
@@ -370,6 +410,8 @@ export class JamaPanel {
     window.removeEventListener("focus", this.onWake);
     this.sidebarWatch.disconnect();
     this.nearView.disconnect();
+    this.tree?.dispose();
+    this.tree = null;
     this.el.removeEventListener("keydown", this.onKey);
     this.el.removeEventListener("mouseup", this.onMouseUp);
     this.el.replaceChildren();
@@ -395,6 +437,111 @@ export class JamaPanel {
   private readonly onWake = (): void => {
     if (this.visible && !document.hidden) this.recheck?.();
   };
+
+  /** The tree is showing (what's remembered, `saved.tree`, is that it's wanted: its code may not have arrived). */
+  private get treeOn(): boolean {
+    return !this.treeEl.hidden;
+  }
+
+  /** How wide it would like to be: as it was left, with the tree and without. */
+  private wanted(): number {
+    return this.treeOn ? this.saved.wide || this.saved.width + TREE_WIDTH : this.saved.width;
+  }
+
+  /** A width was chosen (dragged, or by the keys): remembered for the way it's showing. */
+  private chose(width: number): void {
+    this.save(this.treeOn ? { wide: width } : { width });
+  }
+
+  // --- the tree ----------------------------------------------------------------------------
+
+  /**
+   * Show or hide the tree beside the item (the button in the bar). Its code is fetched the first
+   * time it shows. `keys`: the button was pressed from the keyboard, which goes on into the tree.
+   */
+  private showTree(on: boolean, keys = false): void {
+    this.save({ tree: on });
+    this.placeTree(on);
+    if (this.visible) {
+      this.setWidth(this.wanted());
+      this.deps.relayout();
+    }
+    if (on) this.withTree(keys);
+  }
+
+  /** The tree's place in the panel: there, or not. */
+  private placeTree(on: boolean): void {
+    this.treeBtn.setAttribute("aria-pressed", String(on));
+    this.treeEl.hidden = !on;
+    this.main.classList.toggle("jr-with-tree", on);
+  }
+
+  /** The tree is to show: fetch its code if this is the first time, and tell it what's being read. */
+  private withTree(keys = false): void {
+    void this.loadTree().then(
+      () => {
+        if (!this.treeOn || !this.tree) return;
+        this.follow();
+        if (keys) this.tree.focus();
+      },
+      () => undefined, // said by loadTree
+    );
+  }
+
+  private loadTree(): Promise<void> {
+    if (this.treeLoading) return this.treeLoading;
+    const loading = import("./jamatree.ts").then(({ JamaTree }) => {
+      if (this.disposed || this.tree) return;
+      this.tree = new JamaTree({
+        el: this.treeEl,
+        // Through the reader's own lists: what the tree reads, the item pages have too, and the other way about.
+        list: (id, kind, startAt, fresh, draw, fail, done) => void this.getList(id, kind, startAt, EVER, fresh ? "force" : "draw", draw, fail, done),
+        known: (id) => this.lists.get(`${id}:children:0`)?.v.total ?? null,
+        open: (row) => (row.isProject ? this.go({ kind: "project", id: row.jamaId, name: row.name }) : this.go({ kind: "item", ref: String(row.jamaId) }, row)),
+        outside: (row) => {
+          const base = this.deps.jamaUrl();
+          if (base) window.open(`${base}/perspective.req#/items/${row.jamaId}`, "_blank", "noopener,noreferrer");
+        },
+        register: (el, row) => this.rows.set(el, row),
+        say: (text) => this.say(text),
+        folderIcon: ICON.folder,
+      });
+    });
+    this.treeLoading = loading;
+    loading.catch(() => {
+      // Offline before it was ever fetched. It is put away for now, and still wanted: the button, or the
+      // panel shown again, tries again.
+      if (this.treeLoading === loading) this.treeLoading = null;
+      if (this.disposed || !this.treeOn) return;
+      this.placeTree(false);
+      if (this.visible) {
+        this.setWidth(this.wanted());
+        this.deps.relayout();
+      }
+      toast("The tree couldn't be loaded. Check the connection and try again.", "warn");
+    });
+    return loading;
+  }
+
+  /** Tell the tree what's showing, so it can open the way down to it and mark it. */
+  private follow(): void {
+    if (!this.tree || !this.treeOn) return;
+    const place = this.stack[this.at];
+    if (!place || place.kind === "home" || place.kind === "search" || !this.deps.ready()) return void this.tree.reveal(null);
+    if (place.kind === "project") return void this.tree.reveal({ projectId: place.id, path: [], item: null });
+    // An item, once it has been read. The way down to it comes separately (and calls this again): until
+    // then its row is marked if the tree happens to have it, rather than the last item's.
+    const v = this.shown;
+    if (!v) return;
+    const path = this.lists.get(`${v.jamaId}:path:0`)?.v.items;
+    if (!path) return this.tree.select(v.jamaId);
+    void this.tree.reveal({ projectId: v.projectId, path, item: { jamaId: v.jamaId, documentKey: v.documentKey, globalId: v.globalId, name: v.name, type: v.type, ...(v.container ? { container: true } : {}) } });
+  }
+
+  /** An item is being opened that hasn't been read yet: its row is marked if the tree has it, until `follow` can find it. */
+  private mark(id: number | null): void {
+    if (this.treeOn) this.tree?.select(id);
+  }
 
   // --- width -----------------------------------------------------------------------------
 
@@ -425,7 +572,7 @@ export class JamaPanel {
   /** The window or the sidebar changed size: give way, or take back what was chosen. */
   private readonly onResize = (): void => {
     if (!this.visible) return;
-    this.setWidth(this.saved.width);
+    this.setWidth(this.wanted());
     this.deps.relayout();
   };
   private readonly sidebarWatch = new ResizeObserver(() => this.onResize());
@@ -437,7 +584,7 @@ export class JamaPanel {
       e.preventDefault();
       grip.setPointerCapture(e.pointerId);
       this.deps.root.classList.add("resizing");
-      let width = this.saved.width;
+      let width = this.wanted();
       // While dragging, the room doesn't change: measured once.
       const max = this.maxWidth();
       const right = this.deps.root.getBoundingClientRect().right;
@@ -449,7 +596,7 @@ export class JamaPanel {
         grip.removeEventListener("pointerup", up);
         grip.removeEventListener("pointercancel", up);
         this.deps.root.classList.remove("resizing");
-        this.save({ width });
+        this.chose(width);
         this.deps.relayout();
       };
       grip.addEventListener("pointermove", move);
@@ -457,14 +604,15 @@ export class JamaPanel {
       grip.addEventListener("pointercancel", up);
     });
     grip.addEventListener("dblclick", () => {
-      this.save({ width: this.setWidth(DEFAULT_WIDTH) });
+      this.save(this.treeOn ? { wide: 0 } : { width: DEFAULT_WIDTH });
+      this.setWidth(this.wanted());
       this.deps.relayout();
     });
     grip.addEventListener("keydown", (e) => {
       if (e.key !== "ArrowLeft" && e.key !== "ArrowRight") return;
       e.preventDefault();
       e.stopPropagation();
-      this.save({ width: this.setWidth(this.saved.width + (e.key === "ArrowLeft" ? 24 : -24)) });
+      this.chose(this.setWidth(this.wanted() + (e.key === "ArrowLeft" ? 24 : -24)));
       this.deps.relayout();
     });
   }
@@ -561,6 +709,9 @@ export class JamaPanel {
     else if (place.kind === "search") this.drawSearch(place, token, force);
     else if (place.kind === "project") this.drawProject(place, token, force);
     else this.drawItem(place, token, known, force);
+    // (An item's page tells the tree itself, once it has the item: until then, its row if the tree has one.)
+    if (place.kind !== "item" || !this.deps.ready()) this.follow();
+    else if (!this.views.has(place.ref)) this.mark(known?.jamaId ?? (/^\d+$/.test(place.ref) ? Number(place.ref) : null));
     if (keepKeys) this.body.focus({ preventScroll: true });
   }
 
@@ -705,6 +856,7 @@ export class JamaPanel {
       this.openLink.hidden = false;
       if (!this.stepping) this.remember(v);
       stamp(v);
+      this.follow();
     };
     const got = (v: JamaViewDto): void => {
       this.keepView(ref, v);
@@ -745,6 +897,7 @@ export class JamaPanel {
           for (const [k, kv] of this.views) if (k === ref || kv.v.jamaId === gone) this.views.delete(k);
           if (token === this.nav) {
             drawn = this.shown = null;
+            this.mark(null);
             for (const k of LISTS) sections[k].hidden = true;
             unchecked.hidden = true;
             foot.replaceChildren();
@@ -885,34 +1038,40 @@ export class JamaPanel {
   /**
    * Ask for a list the way items are asked for: drawn from memory at once, checked when old.
    * `draw` is given each answer that differs from what it was last given; `fail` is told
-   * whether something is showing (then it stays, and the failure is only a remark).
+   * whether something is showing (then it stays, and the failure is only a remark); `done`, when
+   * nothing more will come.
    */
-  private async getList(id: number, kind: JamaListKind, startAt: number, token: number, ask: Ask, draw: (l: JamaListDto) => void, fail: (err: Error, showing: boolean) => void): Promise<void> {
+  private async getList(id: number, kind: JamaListKind, startAt: number, token: number, ask: Ask, draw: (l: JamaListDto) => void, fail: (err: Error, showing: boolean) => void, done?: () => void): Promise<void> {
     const key = `${id}:${kind}:${startAt}`;
     const kept = this.lists.get(key);
     let showing: JamaListDto | null = null;
+    /** Still wanted: the page it was for is still the one showing (the tree's are wanted for as long as there's a panel). */
+    const alive = (): boolean => (token === EVER ? !this.disposed : token === this.nav);
     const give = (l: JamaListDto): void => {
-      if (token !== this.nav || (showing && showing.hash === l.hash)) return;
+      if (!alive() || (showing && showing.hash === l.hash)) return;
       showing = l;
       draw(l);
+      // A level the tree shows too: it takes what was just read (and an item found to have children gets its arrow).
+      if (token !== EVER && (kind === "children" || kind === "roots" || kind === "projects")) this.tree?.listed(kind, id, startAt);
     };
     if (kept) {
       if (ask === "quiet") showing = kept.v;
       else give(kept.v);
-      if (ask !== "force" && Date.now() - kept.at < RECHECK_MS) return;
+      if (ask !== "force" && Date.now() - kept.at < RECHECK_MS) return void done?.();
     }
     try {
       const l = await jama.list(id, kind, startAt, ask === "force");
       this.keep(this.lists, key, l);
       give(l);
-      if (l.stale && ask !== "force" && token === this.nav) {
+      if (l.stale && ask !== "force" && alive()) {
         const now = await jama.list(id, kind, startAt, true);
         this.keep(this.lists, key, now);
         give(now);
       }
     } catch (err) {
-      if (token === this.nav) fail(err as Error, showing !== null);
+      if (alive()) fail(err as Error, showing !== null);
     }
+    done?.();
   }
 
   private loadPath(id: number, token: number, path: HTMLElement, ask: Ask): void {
@@ -922,8 +1081,14 @@ export class JamaPanel {
       0,
       token,
       ask,
-      (l) => this.fillPath(path, this.shown?.project ?? (path.querySelector(".jr-project")?.textContent ?? ""), l.items, this.shown?.projectId ?? null),
-      () => undefined, // the item reads fine without knowing where it sits
+      (l) => {
+        this.fillPath(path, this.shown?.project ?? (path.querySelector(".jr-project")?.textContent ?? ""), l.items, this.shown?.projectId ?? null);
+        this.follow();
+      },
+      (_err, showing) => {
+        // The item reads fine without knowing where it sits; the tree can only mark it if it's already there.
+        if (!showing && token === this.nav && this.shown) this.mark(this.shown.jamaId);
+      },
     );
   }
 
@@ -1266,7 +1431,7 @@ export class JamaPanel {
 
   private readonly onOver = (e: PointerEvent): void => {
     if (e.pointerType === "touch" || this.deps.performance()) return;
-    const rowEl = this.target(e, ".jr-row, .jr-crumb-link");
+    const rowEl = this.target(e, ".jr-row, .jr-crumb-link, .jt-row");
     const row = rowEl && this.rows.get(rowEl);
     if (!row || row.isProject || (e.relatedTarget instanceof Node && rowEl.contains(e.relatedTarget))) return;
     this.cancelWarm();
@@ -1291,7 +1456,7 @@ export class JamaPanel {
   };
 
   private readonly onOut = (e: PointerEvent): void => {
-    const rowEl = this.target(e, ".jr-row, .jr-crumb-link");
+    const rowEl = this.target(e, ".jr-row, .jr-crumb-link, .jt-row");
     if (rowEl && !(e.relatedTarget instanceof Node && rowEl.contains(e.relatedTarget))) this.cancelWarm();
   };
 
