@@ -54,10 +54,14 @@ export interface ConfluencePage {
 }
 
 /** A site address as typed to the API base: Cloud sites get their /wiki. */
+/**
+ * A Confluence site's address as kept. http:// is allowed on purpose (owner, 20 Dec 2026): a company
+ * Confluence inside its network may serve only that, though the token then goes unencrypted.
+ */
 export function normalizeSiteUrl(raw: unknown): string {
   const s = String(raw ?? "").trim();
   if (!s) return "";
-  if (/^[a-z][a-z0-9+.-]*:\/\//i.test(s) && !/^https?:\/\//i.test(s)) throw new ConfluenceError("Confluence address: use an https:// address", 400);
+  if (/^[a-z][a-z0-9+.-]*:\/\//i.test(s) && !/^https?:\/\//i.test(s)) throw new ConfluenceError("Confluence address: use an https:// (or http://) address", 400);
   let u: URL;
   try {
     u = new URL(/^https?:\/\//i.test(s) ? s : `https://${s}`);
