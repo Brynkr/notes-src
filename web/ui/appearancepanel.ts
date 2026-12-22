@@ -2,8 +2,8 @@
 // options. Every change applies immediately and is remembered on this device.
 // Its own chunk: the top bar loads it the first time the panel opens.
 
-import { PODCAST_BACK, PODCAST_FORWARD, APP_ICONS, CARTOON_ICONS, ICON_HUE_STEP, iconFile, cleanFontName, CURSORS, DEFAULTS, FONTS, LOOK_KEYS, PLAIN_LOOK, HOVERS, type HoverLevel, type Appearance, type CursorStyle, type AppearanceStore, type EditorFont } from "../appearance/prefs.ts";
-import { SYNTAX_PALETTES, syntaxColors, SYSTEM_THEME, THEMES, type SyntaxPalette, type Theme } from "../appearance/themes.ts";
+import { HIGHLIGHT_MARKERS, type HighlightChoice, type HighlightPref, PODCAST_BACK, PODCAST_FORWARD, APP_ICONS, CARTOON_ICONS, ICON_HUE_STEP, iconFile, cleanFontName, CURSORS, DEFAULTS, FONTS, LOOK_KEYS, PLAIN_LOOK, HOVERS, type HoverLevel, type Appearance, type CursorStyle, type AppearanceStore, type EditorFont } from "../appearance/prefs.ts";
+import { HIGHLIGHT_COLORS, type HighlightColor, SYNTAX_PALETTES, syntaxColors, SYSTEM_THEME, THEMES, type SyntaxPalette, type Theme } from "../appearance/themes.ts";
 import { h, icons, isMac, modKey } from "./dom.ts";
 import type { Available } from "./appearance.ts";
 
@@ -171,6 +171,16 @@ export class AppearancePanel {
         this.fontField("Your own note font", a.customFont, "e.g. Iowan Old Style", (v) => this.store.set({ customFont: v })),
         this.fontField("Your own code font", a.customMono, "e.g. JetBrains Mono", (v) => this.store.set({ customMono: v })),
         h("p", { class: "ap-hint" }, "A font installed on this device, by name. Leave empty to use the choices above."),
+      ),
+      this.section(
+        "Coloured highlights",
+        this.switchRow("Colour text between markers", a.highlights, (v) => this.store.set({ highlights: v }), "ap-highlights"),
+        ...(a.highlights
+          ? [
+              ...(Object.keys(HIGHLIGHT_MARKERS) as HighlightPref[]).map((pref) => this.highlightRow(pref, a[pref])),
+              h("p", { class: "ap-hint" }, "Put a marker right before and right after the text, on one line, with no space inside it. Code and web addresses are left alone."),
+            ]
+          : []),
       ),
       this.section(
         "Layout",
@@ -459,6 +469,37 @@ export class AppearancePanel {
           h("span", { class: "ap-syn-sample", "aria-hidden": "true" }, ...sample.map(([text, color]) => h("span", { style: `color:${color}` }, text))),
         );
       }),
+    );
+  }
+
+  /** A highlight marker: a sample of it as it looks in a note, and its colour (or off). */
+  private highlightRow(pref: HighlightPref, value: HighlightChoice): HTMLElement {
+    const pair = HIGHLIGHT_MARKERS[pref].repeat(2);
+    const choice = (c: HighlightChoice, name: string) =>
+      h("button", {
+        class: `ap-hl-choice ap-hl-${c}`,
+        role: "radio",
+        title: name,
+        "aria-label": name,
+        "aria-checked": String(c === value),
+        "aria-pressed": String(c === value),
+        style: c === "off" ? "" : `--hl: var(--hl-${c})`,
+        onclick: () => {
+          this.store.set({ [pref]: c });
+          // The panel was redrawn: keep the keyboard where it was.
+          this.el.querySelector<HTMLElement>(`[data-highlight="${pref}"] .ap-hl-${c}`)?.focus();
+        },
+      });
+    return h(
+      "div",
+      { class: "ap-row", "data-highlight": pref },
+      h("span", { class: "ap-label" }, h("span", { class: "ap-hl-sample", style: value === "off" ? "" : `background:var(--hl-${value})` }, `${pair}text${pair}`)),
+      h(
+        "div",
+        { class: "ap-hl-choices", role: "radiogroup", "aria-label": `Colour for ${pair}` },
+        choice("off", "Off"),
+        ...(Object.keys(HIGHLIGHT_COLORS) as HighlightColor[]).map((c) => choice(c, HIGHLIGHT_COLORS[c])),
+      ),
     );
   }
 

@@ -35,7 +35,7 @@ import { JAMA_ID, jamaUrl, setJamaPreview, setJamaReader, setJamaUrl } from "./e
 import { Sidebar } from "./ui/sidebar.ts";
 import { ConflictBanner, originalOf, StatusBar } from "./ui/statusbar.ts";
 import { QuickSwitcher } from "./ui/switcher.ts";
-import { APP_ICONS, AppearanceStore, iconFile, IDE_LEVELS, obsidianOn, TAB_SIZES, type Appearance } from "./appearance/prefs.ts";
+import { APP_ICONS, AppearanceStore, highlightMarkers, iconFile, IDE_LEVELS, obsidianOn, TAB_SIZES, type Appearance } from "./appearance/prefs.ts";
 import { setWindowIcon } from "./native.ts";
 import { explainGitProblem } from "../shared/gitproblems.ts";
 import { setAudiobooksAvailable, setMusicAvailable, setPodcastsAvailable, TopBar } from "./ui/appearance.ts";
@@ -648,6 +648,7 @@ function editorPrefs(a = appearance.value): EditorPrefs {
     tabSize: a.tabSize,
     bulletTab: a.bulletTab,
     underscoreRules: a.underscoreRules,
+    highlights: highlightMarkers(a),
     obsidian: obsidianEditor(a),
     minimap: ide.value && a.minimap && !a.performance,
     performance: a.performance,
@@ -1583,7 +1584,7 @@ appearance.onChange((a, changed) => {
     grid.redrawHeaders();
   }
   const obsidian = changed.some((k) => k === "obsidian" || k.startsWith("obs"));
-  if (obsidian || changed.some((k) => k === "lineNumbers" || k === "activeLine" || k === "spellcheck" || k === "closeBrackets" || k === "tabSize" || k === "bulletTab" || k === "underscoreRules" || k === "minimap" || k === "performance")) {
+  if (obsidian || changed.some((k) => k === "lineNumbers" || k === "activeLine" || k === "spellcheck" || k === "closeBrackets" || k === "tabSize" || k === "bulletTab" || k === "underscoreRules" || k === "highlights" || k.startsWith("hl") || k === "minimap" || k === "performance")) {
     grid.applyEditorPrefs(editorPrefs(a));
   }
   if (obsidian) {

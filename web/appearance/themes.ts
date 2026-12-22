@@ -316,6 +316,49 @@ export function colorblindColors(t: Theme): Pick<ThemeColors, "ok" | "bad" | "wa
   };
 }
 
+/** The colours a highlight marker ("!!text!!") can have, as named in Appearance. */
+export const HIGHLIGHT_COLORS = { red: "Red", orange: "Orange", yellow: "Yellow", green: "Green", blue: "Light blue", purple: "Purple", grey: "Grey" } as const;
+export type HighlightColor = keyof typeof HIGHLIGHT_COLORS;
+
+/** Each highlight's hue and saturation, and how much of it to lay over a light and a dark page. */
+const HIGHLIGHTS: Record<HighlightColor, [h: number, s: number, light: number, dark: number]> = {
+  red: [0, 85, 0.34, 0.42],
+  orange: [28, 95, 0.42, 0.4],
+  yellow: [52, 100, 0.6, 0.36],
+  green: [130, 65, 0.36, 0.36],
+  blue: [200, 90, 0.34, 0.38],
+  purple: [275, 75, 0.3, 0.42],
+  grey: [0, 0, 0.3, 0.36],
+};
+
+/** What `alpha` of `over` on `under` looks like. */
+export function blend(over: string, under: string, alpha: number): string {
+  const part = (hex: string, i: number) => parseInt(hex.slice(i, i + 2), 16);
+  return "#" + [1, 3, 5].map((i) => Math.round(part(over, i) * alpha + part(under, i) * (1 - alpha)).toString(16).padStart(2, "0")).join("");
+}
+
+/**
+ * The highlights' backgrounds on a theme. See-through, so a selection under
+ * one still shows, and thinned until the text on it reads well: 6:1 for the
+ * text itself, 3:1 for links and for the markers.
+ */
+export function highlightColors(t: Theme): Record<HighlightColor, { color: string; alpha: number }> {
+  const { bg, ink, accent, muted } = t.colors;
+  const out = {} as Record<HighlightColor, { color: string; alpha: number }>;
+  for (const id of Object.keys(HIGHLIGHTS) as HighlightColor[]) {
+    const [h, s, light, dark] = HIGHLIGHTS[id];
+    const color = hslToHex(h, s, 50);
+    let alpha = t.dark ? dark : light;
+    const reads = () => {
+      const page = blend(color, bg, alpha);
+      return contrast(ink, page) >= 6 && contrast(accent, page) >= 3 && contrast(muted, page) >= 3;
+    };
+    while (alpha > 0.1 && !reads()) alpha = Math.round((alpha - 0.01) * 100) / 100;
+    out[id] = { color, alpha };
+  }
+  return out;
+}
+
 /** Roles that a syntax palette colours, in code and in Markdown notes. */
 export const SYNTAX_ROLES = ["keyword", "string", "number", "type", "function", "comment", "punct", "meta", "heading", "strong", "emphasis", "link", "url", "quote", "code"] as const;
 export type SyntaxRole = (typeof SYNTAX_ROLES)[number];

@@ -2,7 +2,7 @@
 // density, editor options and text zoom. Saved per device (localStorage),
 // applied as CSS variables and data attributes on <html>.
 
-import { colorblindColors, DARK_DEFAULT, LIGHT_DEFAULT, scrimOf, SYNTAX_PALETTES, SYNTAX_ROLES, syntaxColors, SYSTEM_THEME, themeById, type SyntaxPalette, type Theme } from "./themes.ts";
+import { colorblindColors, DARK_DEFAULT, HIGHLIGHT_COLORS, highlightColors, LIGHT_DEFAULT, scrimOf, SYNTAX_PALETTES, SYNTAX_ROLES, syntaxColors, SYSTEM_THEME, themeById, type HighlightColor, type SyntaxPalette, type Theme } from "./themes.ts";
 
 export const FONTS = {
   serif: { name: "Book serif", stack: 'Charter, "Bitstream Charter", "Iowan Old Style", "Sitka Text", Cambria, Georgia, serif' },
@@ -37,6 +37,23 @@ export type HoverLevel = keyof typeof HOVERS;
 export const HEADING_WEIGHTS = ["500", "600", "700", "800"] as const;
 export const BOLD_WEIGHTS = ["600", "700", "800"] as const;
 export const TEXT_WEIGHTS = ["300", "400", "500"] as const;
+
+/** Highlight markers (Appearance → Coloured highlights): the pref with each one's colour, and the character it is a pair of. */
+export const HIGHLIGHT_MARKERS = { hlDollar: "$", hlBang: "!", hlQuestion: "?", hlAt: "@", hlDots: "." } as const;
+export type HighlightPref = keyof typeof HIGHLIGHT_MARKERS;
+export type HighlightChoice = HighlightColor | "off";
+const HIGHLIGHT_CHOICES = [...(Object.keys(HIGHLIGHT_COLORS) as HighlightColor[]), "off"] as const;
+
+/** The markers that are on, with their colours (for the editor); null when highlighting is off. */
+export function highlightMarkers(a: Appearance): Record<string, HighlightColor> | null {
+  if (!a.highlights) return null;
+  const on: Record<string, HighlightColor> = {};
+  for (const pref of Object.keys(HIGHLIGHT_MARKERS) as HighlightPref[]) {
+    const color = a[pref];
+    if (color !== "off") on[HIGHLIGHT_MARKERS[pref]] = color;
+  }
+  return on;
+}
 
 /** A font name typed by the owner, safe to put in a CSS font-family list ("" if not). */
 export function cleanFontName(name: unknown): string {
@@ -127,6 +144,14 @@ export interface Appearance {
   linkUnderline: boolean;
   /** A line of three underscores ("___") drawn as a rule across the note. */
   underscoreRules: boolean;
+  /** Text between a pair of markers ("!!like this!!") drawn on a colour, in notes. */
+  highlights: boolean;
+  /** Each marker's colour, or off: !! ?? @@ $$ and two dots. */
+  hlBang: HighlightChoice;
+  hlQuestion: HighlightChoice;
+  hlAt: HighlightChoice;
+  hlDollar: HighlightChoice;
+  hlDots: HighlightChoice;
   /** A font installed on this device, by name; used for notes instead of the choice above when set. */
   customFont: string;
   /** Same for code (IDE mode, code blocks). */
@@ -298,6 +323,12 @@ export const DEFAULTS: Appearance = {
   italicQuotes: true,
   linkUnderline: true,
   underscoreRules: true,
+  highlights: true,
+  hlBang: "red",
+  hlQuestion: "blue",
+  hlAt: "yellow",
+  hlDollar: "green",
+  hlDots: "purple",
   customFont: "",
   customMono: "",
   performance: false,
@@ -432,6 +463,12 @@ export function validate(raw: unknown): Appearance {
     italicQuotes: typeof r.italicQuotes === "boolean" ? r.italicQuotes : d.italicQuotes,
     linkUnderline: typeof r.linkUnderline === "boolean" ? r.linkUnderline : d.linkUnderline,
     underscoreRules: typeof r.underscoreRules === "boolean" ? r.underscoreRules : d.underscoreRules,
+    highlights: typeof r.highlights === "boolean" ? r.highlights : d.highlights,
+    hlBang: oneOf(r.hlBang, HIGHLIGHT_CHOICES, d.hlBang),
+    hlQuestion: oneOf(r.hlQuestion, HIGHLIGHT_CHOICES, d.hlQuestion),
+    hlAt: oneOf(r.hlAt, HIGHLIGHT_CHOICES, d.hlAt),
+    hlDollar: oneOf(r.hlDollar, HIGHLIGHT_CHOICES, d.hlDollar),
+    hlDots: oneOf(r.hlDots, HIGHLIGHT_CHOICES, d.hlDots),
     customFont: cleanFontName(r.customFont),
     customMono: cleanFontName(r.customMono),
     performance: typeof r.performance === "boolean" ? r.performance : d.performance,
@@ -575,6 +612,7 @@ export class AppearanceStore {
       "--r-md": RADII[a.corners][1],
       "--r-lg": RADII[a.corners][2],
     };
+    for (const [id, { color, alpha }] of Object.entries(highlightColors(t))) vars[`--hl-${id}`] = `color-mix(in srgb, ${color} ${Math.round(alpha * 100)}%, transparent)`;
     for (const [k, v] of Object.entries(vars)) root.style.setProperty(k, v);
     if (a.codeBackground) root.style.removeProperty("--code-bg");
     else root.style.setProperty("--code-bg", "transparent");

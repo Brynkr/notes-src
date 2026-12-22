@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { colorblindColors, contrast, SYNTAX_PALETTES, SYNTAX_ROLES, syntaxColors, THEMES, type SyntaxPalette } from "../../web/appearance/themes.ts";
+import { blend, colorblindColors, contrast, HIGHLIGHT_COLORS, highlightColors, type HighlightColor, SYNTAX_PALETTES, SYNTAX_ROLES, syntaxColors, THEMES, type SyntaxPalette } from "../../web/appearance/themes.ts";
 
 // WCAG: 4.5:1 for normal text, 3:1 for large text and UI parts.
 const RULES: [keyof (typeof THEMES)[number]["colors"], keyof (typeof THEMES)[number]["colors"], number][] = [
@@ -72,6 +72,25 @@ test("syntax palettes: readable on every theme, and the main roles stay apart", 
       }
       const main = [colors!.keyword, colors!.string, colors!.number, colors!.comment];
       if (new Set(main).size !== main.length) problems.push(`${t.id}/${id}: keyword/string/number/comment not distinct: ${main.join(" ")}`);
+    }
+  }
+  assert.deepEqual(problems, []);
+});
+
+test("coloured highlights: text, links and markers readable on them in every theme, and each a colour of its own", () => {
+  const problems: string[] = [];
+  const apart = (a: string, b: string) => Math.hypot(...[1, 3, 5].map((i) => parseInt(a.slice(i, i + 2), 16) - parseInt(b.slice(i, i + 2), 16)));
+  for (const t of THEMES) {
+    const hl = highlightColors(t);
+    const pages = (Object.keys(HIGHLIGHT_COLORS) as HighlightColor[]).map((id) => [id, blend(hl[id].color, t.colors.bg, hl[id].alpha)] as const);
+    for (const [id, page] of pages) {
+      for (const [fg, min] of [["ink", 6], ["accent", 3], ["muted", 3]] as const) {
+        const ratio = contrast(t.colors[fg], page);
+        if (ratio < min) problems.push(`${t.id}: ${fg} on ${id} = ${ratio.toFixed(2)} (needs ${min})`);
+      }
+      for (const [other, page2] of [...pages, ["the page", t.colors.bg] as const]) {
+        if (other !== id && apart(page, page2) < 22) problems.push(`${t.id}: ${id} (${page}) and ${other} (${page2}) look alike`);
+      }
     }
   }
   assert.deepEqual(problems, []);

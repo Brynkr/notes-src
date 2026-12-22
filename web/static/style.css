@@ -1145,6 +1145,21 @@ html[data-image-viewer="on"] .cm-image img { cursor: zoom-in; }
 .ap-syn-name { font-size: 12.5px; }
 .ap-syn-sample { font: 12px var(--mono); white-space: nowrap; overflow: hidden; }
 .ap-syn-sample span { margin-right: 6px; }
+/* Coloured highlights in notes (web/editor/highlights.ts). See-through, so a selection still shows: highlightColors in themes.ts. */
+.cm-hl-red { background: var(--hl-red); }
+.cm-hl-orange { background: var(--hl-orange); }
+.cm-hl-yellow { background: var(--hl-yellow); }
+.cm-hl-green { background: var(--hl-green); }
+.cm-hl-blue { background: var(--hl-blue); }
+.cm-hl-purple { background: var(--hl-purple); }
+.cm-hl-grey { background: var(--hl-grey); }
+.ap-hl-sample { padding: 1px 0; border-radius: 3px; color: var(--ink); white-space: nowrap; }
+.ap-hl-choices { display: flex; gap: 7px; }
+.ap-hl-choice { width: 22px; height: 22px; padding: 0; border: 1px solid var(--line); border-radius: var(--r-sm); background: var(--hl, transparent); cursor: pointer; }
+.ap-hl-choice:hover { border-color: var(--accent); }
+.ap-hl-choice[aria-pressed="true"] { box-shadow: 0 0 0 2px var(--bg), 0 0 0 4px var(--accent); }
+.ap-hl-choice:focus-visible { outline: 2px solid var(--accent); outline-offset: 5px; }
+.ap-hl-off { background: linear-gradient(to top right, transparent calc(50% - 1px), var(--muted) calc(50% - 1px), var(--muted) calc(50% + 1px), transparent calc(50% + 1px)); }
 .ap-hint { margin: -2px 0 6px; font-size: 12px; color: var(--muted); }
 
 /* Settings → Keyboard shortcuts */

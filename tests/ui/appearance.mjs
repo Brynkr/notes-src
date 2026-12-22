@@ -19,7 +19,7 @@ fs.mkdirSync(repo);
 execFileSync("git", ["init", "-q", "-b", "main"], { cwd: repo });
 fs.writeFileSync(
   path.join(repo, "20261127-091500-weekend-plan.md"),
-  "# Weekend plan\n\n## Saturday\n\n- [x] Farmers market, early\n- [ ] Fix the **bike chain**\n- [ ] Call Mum\n\nWalk the *Tāwharanui* loop, then the [[Pi setup]] to-dos.\n\n> Low tide is around 2 pm.\n\n`tide --today`\n\n___\n\nSunday: nothing planned.\n",
+  "# Weekend plan\n\n## Saturday\n\n- [x] Farmers market, early\n- [ ] Fix the **bike chain**\n- [ ] Call Mum\n\nWalk the *Tāwharanui* loop, then the [[Pi setup]] to-dos.\n\n> Low tide is around 2 pm.\n\n`tide --today`\n\n___\n\nSunday: nothing planned.\n\nPack !!sunscreen!!, ??a hat??, @@lunch@@, $$20 dollars$$ and ..a book.. Not `!!code!!`, or this?? Or that??\n",
 );
 fs.writeFileSync(path.join(repo, "20261126-203000-pi-setup.md"), "# Pi setup\n\nNotes server runs as a user service.\n");
 // With nothing remembered, the page opens the most recently modified note. The
@@ -70,7 +70,7 @@ try {
     assert.equal(await page.$eval(".zoom-value", (e) => e.textContent), "100%");
     await openPanel();
     const sections = await page.$$eval(".ap-section h3", (els) => els.map((e) => e.textContent));
-    assert.deepEqual(sections, ["Theme", "Font", "Syntax colours", "Text", "Text styling", "Layout", "App icon", "Look", "Editor", "Obsidian extras", "Image viewer", "Jama reader", "Dictation", "Music, podcasts and audiobooks"], "themes first, fonts next");
+    assert.deepEqual(sections, ["Theme", "Font", "Syntax colours", "Text", "Text styling", "Coloured highlights", "Layout", "App icon", "Look", "Editor", "Obsidian extras", "Image viewer", "Jama reader", "Dictation", "Music, podcasts and audiobooks"], "themes first, fonts next");
     assert.equal((await page.$$(".ap-theme")).length, 32);
     await page.screenshot({ path: path.join(SHOTS, "20-appearance-panel.png") });
   });
@@ -304,6 +304,34 @@ try {
     await waitFor(async () => (await rules()).length === 0, "no rule lines when switched off");
     await page.$$eval(".ap-toggle", (els) => els.find((l) => l.textContent.includes("Draw ___ as a line")).querySelector("input").click());
     await waitFor(async () => (await rules()).length === 1, "back on");
+    await page.keyboard.press("Escape");
+  });
+
+  await step("coloured highlights: a colour for each marker, changed or switched off in the panel, remembered", async () => {
+    const marks = () => page.$$eval(".pane .cm-hl", (els) => els.map((e) => [e.textContent, [...e.classList].find((c) => c.startsWith("cm-hl-")).slice(6)]));
+    const texts = ["!!sunscreen!!", "??a hat??", "@@lunch@@", "$$20 dollars$$", "..a book.."];
+    const expect = (...colors) => texts.map((t, i) => [t, colors[i]]).filter(([, c]) => c);
+    assert.deepEqual(await marks(), expect("red", "blue", "yellow", "green", "purple"), "the defaults; code and ordinary ?? are left alone");
+    const drawn = await page.$$eval(".pane .cm-hl", (els) => els.map((e) => getComputedStyle(e).backgroundColor));
+    assert.equal(new Set(drawn).size, 5, `five colours: ${drawn}`);
+    assert.ok(!drawn.includes("rgba(0, 0, 0, 0)"), "all of them drawn");
+    await openPanel();
+    const row = '.ap-row[data-highlight="hlBang"]';
+    await page.$eval(row, (e) => e.scrollIntoView({ block: "center" }));
+    await page.screenshot({ path: path.join(SHOTS, "37b-highlights.png") });
+    await page.click(`${row} .ap-hl-orange`);
+    await page.click('.ap-row[data-highlight="hlDots"] .ap-hl-off');
+    await waitFor(async () => JSON.stringify(await marks()) === JSON.stringify(expect("orange", "blue", "yellow", "green", null)), "!! in orange, dots off");
+    const saved = await page.evaluate(() => JSON.parse(localStorage.getItem("notes-app:appearance:v1")));
+    assert.deepEqual([saved.hlBang, saved.hlDots], ["orange", "off"], "remembered on this device");
+    await page.click("input.ap-highlights");
+    await waitFor(async () => (await marks()).length === 0, "all off");
+    assert.equal(await page.$(row), null, "their rows go too");
+    await page.click("input.ap-highlights");
+    await waitFor(async () => (await marks()).length === 4, "back on, as they were");
+    await page.click(`${row} .ap-hl-red`);
+    await page.click('.ap-row[data-highlight="hlDots"] .ap-hl-purple');
+    await waitFor(async () => (await marks()).length === 5, "the defaults again");
     await page.keyboard.press("Escape");
   });
 

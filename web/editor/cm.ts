@@ -24,6 +24,7 @@ import { noteImages } from "./images.ts";
 import { taskCheckboxes } from "./tasks.ts";
 import { markdownTables } from "./tables.ts";
 import { underscoreRules } from "./rules.ts";
+import { colouredHighlights, type HighlightMarkers } from "./highlights.ts";
 import { frontMatter, frontMatterTags as fm } from "./frontmatter.ts";
 import { tabKey, tabOptions } from "./tabkey.ts";
 import { hurryOnKey, linkAtCursor, loadTypingAids, setHeadingCompleter, wikiLinks, type LinkHost } from "./wikilinks.ts";
@@ -162,6 +163,8 @@ export interface EditorPrefs {
   bulletTab: boolean;
   /** Notes: a line of three underscores is drawn as a rule. */
   underscoreRules: boolean;
+  /** Notes: the colour of each highlight marker that is on ("!!text!!"); null = highlighting off. */
+  highlights: HighlightMarkers | null;
   /** Obsidian extras for notes' editors (web/editor/obsidian.ts, loaded on demand); null = off. */
   obsidian: ObsidianEditorOpts | null;
   /**
@@ -302,6 +305,7 @@ function prefsExtension(p: EditorPrefs, code: boolean): Extension {
     p.lineNumbers || code ? [lineNumbers(), highlightActiveLineGutter()] : [],
     p.activeLine && !p.performance ? highlightActiveLine() : [],
     p.underscoreRules && !code ? underscoreRules : [],
+    code ? [] : colouredHighlights(p.highlights),
     // Low: a language's own unit (Python) and a code file's known indent come first.
     Prec.low(indentUnit.of(" ".repeat(p.tabSize))),
     tabOptions({ atCursor: !code, bullets: p.bulletTab }),

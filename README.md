@@ -122,6 +122,7 @@ Don't forward port 4747 on your router, and don't use `tailscale funnel` (that p
 | Home / Work | the **Home \| Work** switch under "Notes", or **Alt+M**. Each is a folder (`Home/`, `Work/`) with its own list, search, daily note and Trash |
 | Today's note | **Alt+D**, or the calendar button: opens (or creates) a note titled with today's date |
 | Checklists | `- [ ] item` shows a checkbox; click or tap it to tick |
+| Coloured highlights | `$$green$$`, `!!red!!`, `??light blue??`, `@@yellow@@` and `..purple..`: the text is drawn on that colour. The markers touch the text, on one line. **Appearance → Coloured highlights** changes each marker's colour, or turns one or all of them off (per device) |
 | Images | paste or drop an image into a note, or use the picture button on the note. It's shrunk (to 1600 px, WebP), saved in `Home/images/` or `Work/images/`, and shown under its `![](…)` line. Synced like notes |
 | Jama links | set your Jama address in **Settings → Links**; IDs like `PROJ-REQ-123` and `GID-4567` become links. **Ctrl/⌘+click** (or **Alt+Enter**) opens Jama's search for that ID |
 | Several cursors | **Ctrl+Alt+↑/↓** (or Alt+Shift+↑/↓; ⌃⇧↑/↓ on a Mac) adds a cursor on the line above/below; **Ctrl+D** adds the next match, **Alt+F3** all matches, **Ctrl+Shift+L** a cursor on every selected line; **Alt+drag** selects a column; **Esc** goes back to one cursor |
