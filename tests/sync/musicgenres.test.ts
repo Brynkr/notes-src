@@ -63,7 +63,7 @@ test("music genres: given on one computer, they reach the other; taken off there
   assert.equal((await B.sync()).state, "synced");
   assert.equal((await A.sync()).state, "synced");
   await a.pulled();
-  assert.deepEqual((await a.list()).artists, { Radiohead: ["Rock", "Electronic", "Alt rock"] });
+  assert.deepEqual((await a.list()).artists, { Lorde: [], Radiohead: ["Rock", "Electronic", "Alt rock"] });
 
   // Each wrote only its own file; no conflict copies, no markers, nothing in the note list's folders.
   for (const m of [A, B]) {

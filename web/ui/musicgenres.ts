@@ -1,9 +1,13 @@
-// The music player's genres as playlists: which artists each genre has, and its
-// songs. Pure (no DOM), part of the music chunk; the server keeps only artist →
-// genres (server/musicgenres.ts), the songs come from the library here.
+// The music player's genres, each a playlist and a filter: which artists each has, and
+// its songs. Pure (no DOM), part of the music chunk; the server keeps only the genres
+// the owner gave artists (server/musicgenres.ts), the songs come from the library here.
+//
+// An artist nobody has given genres has the broad ones their songs' tags say
+// (genrefamilies.ts); once changed, what the owner gave is all they have.
 
 import type { MusicTrackDto } from "../../shared/types.ts";
 import { cleanGenre } from "../../shared/musicgenres.ts";
+import { familiesOfGenre, familiesOfTag, familyNamed } from "./genrefamilies.ts";
 
 /** The artist a song is listed under (as the Artists tab and the artist page have it). */
 export const artistOf = (t: MusicTrackDto): string => t.albumArtist || t.artist || "Unknown artist";
@@ -11,7 +15,7 @@ export const artistOf = (t: MusicTrackDto): string => t.albumArtist || t.artist 
 export interface Genre {
   /** Its name in lower case: genres are one whatever their case. */
   key: string;
-  /** As first written. */
+  /** As first written (a broad genre: its own spelling). */
   name: string;
   /** Its artists, in the order given. */
   artists: string[];
@@ -19,10 +23,44 @@ export interface Genre {
   songs: number;
 }
 
-export const genreKey = (name: string): string => name.toLowerCase();
+/** What a genre is known by: one whatever its case, and "hip hop" is Hip-Hop. */
+export const genreKey = (name: string): string => (familyNamed(name) ?? name).toLowerCase();
+
+/** The album artist of compilations: not an artist, so its songs go by who sings them. */
+export const isVarious = (artist: string): boolean => /^(?:various(?: artists)?|v\.?a\.?|varios(?: artistas)?|artisti vari)$/i.test(artist);
+
+/** A genre fewer than this share of an artist's tagged songs say isn't one of theirs (a mistagged song, a one-off). */
+const AUTO_SHARE = 0.2;
+
+/** The broad genres of each artist by their songs' tags, the most common first. Artists whose tags say none aren't in it. */
+export function autoGenres(tracks: MusicTrackDto[]): Record<string, string[]> {
+  const counts = new Map<string, { songs: number; of: Map<string, number> }>();
+  for (const t of tracks) {
+    const families = familiesOfTag(t.genre);
+    if (!families.length) continue;
+    const listed = artistOf(t);
+    const artist = isVarious(listed) ? t.artist : listed;
+    if (!artist || isVarious(artist)) continue;
+    let c = counts.get(artist);
+    if (!c) counts.set(artist, (c = { songs: 0, of: new Map() }));
+    c.songs++;
+    for (const f of families) c.of.set(f, (c.of.get(f) ?? 0) + 1);
+  }
+  const out: Record<string, string[]> = Object.create(null);
+  for (const [artist, c] of counts) {
+    const all = [...c.of].sort((a, b) => b[1] - a[1]);
+    const enough = all.filter(([, n]) => n >= c.songs * AUTO_SHARE);
+    out[artist] = (enough.length ? enough : all.slice(0, 1)).map(([f]) => f);
+  }
+  return out;
+}
+
+/** Every artist's genres: the owner's where they gave any (or took them all off: none), else the automatic ones. */
+export const allGenres = (given: Record<string, string[]>, auto: Record<string, string[]>): Record<string, string[]> => Object.assign(Object.create(null), auto, given);
 
 /**
- * Every genre given, with its artists and how many songs, in one pass over the library.
+ * Every genre, with its artists and how many songs, in one pass over the library. An artist
+ * is in the broad genre of a narrower one too: "Rap" makes them Hip-Hop as well.
  * A song counts for an artist the way the artist page shows it: listed under them
  * (album artist, else artist), or sung by them on someone else's album.
  */
@@ -31,12 +69,15 @@ export function genreIndex(artists: Record<string, string[]>, tracks: MusicTrack
   const ofArtist = new Map<string, string[]>();
   for (const a of Object.keys(artists).sort()) {
     const keys: string[] = [];
-    for (const name of artists[a]) {
-      const key = genreKey(name);
-      let g = out.get(key);
-      if (!g) out.set(key, (g = { key, name, artists: [], songs: 0 }));
-      if (!g.artists.includes(a)) g.artists.push(a);
-      keys.push(key);
+    for (const given of artists[a]) {
+      for (const name of new Set([familyNamed(given) ?? given, ...familiesOfGenre(given)])) {
+        const key = genreKey(name);
+        if (keys.includes(key)) continue;
+        let g = out.get(key);
+        if (!g) out.set(key, (g = { key, name, artists: [], songs: 0 }));
+        g.artists.push(a);
+        keys.push(key);
+      }
     }
     if (keys.length) ofArtist.set(a, keys);
   }
@@ -55,6 +96,35 @@ export function genreTracks(artists: readonly string[], tracks: MusicTrackDto[])
   if (!artists.length) return [];
   const set = new Set(artists);
   return tracks.filter((t) => set.has(artistOf(t)) || set.has(t.artist));
+}
+
+/** The filter's choice for songs whose artist has no genre (no genre can be called this: cleanGenre). */
+export const NO_GENRE = " none";
+
+/** The genres to filter by, by name: the broad ones and the owner's own, not the narrower ones inside a broad one; only those with songs here. */
+export function filterGenres(index: Map<string, Genre>): Genre[] {
+  return [...index.values()].filter((g) => g.songs > 0 && (familyNamed(g.name) || !familiesOfGenre(g.name).length)).sort((a, b) => a.name.localeCompare(b.name, undefined, { sensitivity: "base" }));
+}
+
+/** What a filter lets through: its songs (the same ones as the genre's playlist), and the names the Artists tab lists. */
+export function genreFilter(key: string, index: Map<string, Genre>, genres: Record<string, string[]>): { song: (t: MusicTrackDto) => boolean; artist: (name: string) => boolean } {
+  if (key === NO_GENRE) {
+    const none = (a: string) => !genres[a]?.length;
+    return { song: (t) => none(artistOf(t)) && (!isVarious(artistOf(t)) || none(t.artist)), artist: none };
+  }
+  const set = new Set(index.get(key)?.artists);
+  // Someone in the genre singing on another artist's album doesn't put that artist in it; a compilation stays, for its songs.
+  return { song: (t) => set.has(artistOf(t)) || set.has(t.artist), artist: (a) => set.has(a) || isVarious(a) };
+}
+
+/** Genres to offer an artist from their songs' tags: broad where the tag is known, else as written; not the ones they have. */
+export function suggestGenres(fromTags: readonly string[], mine: readonly string[]): string[] {
+  const out: string[] = [];
+  for (const t of fromTags) {
+    const families = familiesOfTag(t);
+    for (const name of families.length ? families : [t]) if (![...mine, ...out].some((g) => genreKey(g) === genreKey(name))) out.push(name);
+  }
+  return out;
 }
 
 /** The genres in a song file's genre tag: "Rock; Indie" and "Rock, Indie" are two. */
@@ -88,10 +158,10 @@ export function tagIndex(tracks: MusicTrackDto[]): { artistsOf: Map<string, Set<
   return { artistsOf, genresOf };
 }
 
-/** A genre as typed, written the way it already is if it exists in another case ("rock" → "Rock"); "" = not a genre. */
+/** A genre as typed, written the way it already is if it exists in another case ("rock" → "Rock", "hip hop" → "Hip-Hop"); "" = not a genre. */
 export function spellGenre(index: Map<string, Genre>, typed: string): string {
   const g = cleanGenre(typed);
-  return g ? (index.get(genreKey(g))?.name ?? g) : "";
+  return g ? (familyNamed(g) ?? index.get(genreKey(g))?.name ?? g) : "";
 }
 
 /** An artist's genres with one more (unchanged if they have it already). */
@@ -102,6 +172,19 @@ export function withGenre(current: readonly string[], name: string): string[] {
 /** An artist's genres without one. */
 export function withoutGenre(current: readonly string[], key: string): string[] {
   return current.filter((g) => genreKey(g) !== key);
+}
+
+/** An artist's genres that keep them out of a genre: a broad one's narrower ones go too (out of Hip-Hop is out of "Rap"). */
+export function outOfGenre(current: readonly string[], key: string): string[] {
+  return current.filter((g) => genreKey(g) !== key && !familiesOfGenre(g).some((f) => genreKey(f) === key));
+}
+
+/** Is a genre only what the owner gave, by its own name? Then it can be renamed and deleted; one that comes from tags or narrower genres would be back. */
+export function isOwnGenre(g: Genre, given: Record<string, string[]>): boolean {
+  return g.artists.every((a) => {
+    const list = given[a];
+    return !!list?.some((x) => genreKey(x) === g.key) && outOfGenre(list, g.key).length === withoutGenre(list, g.key).length;
+  });
 }
 
 /** The changes (artist → genres) that take a genre off every artist. */
@@ -140,10 +223,10 @@ export function newArtistName(before: MusicTrackDto[], after: MusicTrackDto[], f
   return null;
 }
 
-/** The changes that move an artist's genres to their new name (after Rename artist…), joined with any the new name has. */
+/** The changes that move the genres an artist was given to their new name (after Rename artist…), joined with any the new name was given. "None" moves too. */
 export function renameArtistChanges(artists: Record<string, string[]>, from: string, to: string): Record<string, string[]> {
   const had = artists[from];
-  if (!had?.length || from === to) return {};
+  if (!had || from === to || (!had.length && artists[to])) return {};
   let next = (artists[to] ?? []).slice();
   for (const g of had) next = withGenre(next, g);
   return { [from]: [], [to]: next };

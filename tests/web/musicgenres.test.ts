@@ -2,13 +2,21 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { MusicTrackDto } from "../../shared/types.ts";
 import {
+  allGenres,
+  autoGenres,
+  filterGenres,
+  genreFilter,
   genreIndex,
   genreTracks,
+  isOwnGenre,
   newArtistName,
+  NO_GENRE,
+  outOfGenre,
   removeGenreChanges,
   renameArtistChanges,
   renameGenreChanges,
   spellGenre,
+  suggestGenres,
   tagGenres,
   tagIndex,
   withGenre,
@@ -35,11 +43,62 @@ test("genre index: each genre's artists in the order given and its song count; o
   const idx = genreIndex({ Radiohead: ["Rock", "Electronic"], Bjork: ["electronic", "Pop"] }, tracks);
   assert.deepEqual([...idx.keys()].sort(), ["electronic", "pop", "rock"]);
   const el = idx.get("electronic")!;
-  assert.equal(el.name, "electronic", "the first spelling (artists in sorted order: Bjork first)");
+  assert.equal(el.name, "Electronic", "a broad genre has its own spelling");
+  assert.equal(genreIndex({ A: ["night music"], B: ["Night Music"] }, tracks).get("night music")!.name, "night music", "others the first one given");
   assert.deepEqual(el.artists, ["Bjork", "Radiohead"]);
   assert.equal(el.songs, 4, "Radiohead's two, Bjork's own and the compilation song she sings");
   assert.equal(idx.get("rock")!.songs, 2);
   assert.equal(genreIndex({}, tracks).size, 0);
+});
+
+test("automatic genres: broad ones from the songs' tags, the most common first, without one-offs; a compilation's go to its singers", () => {
+  const rap = ["Rap/Hip Hop", "Rap", "Hip-Hop/Rap", "Alternative Rap", "Hip Hop Rap", "Rap, Hip-Hop"].map((genre) => song("Nas", { genre }));
+  const lib = [
+    ...rap,
+    song("Nas", { genre: "Blues" }),
+    song("Eno", { genre: "Ambient" }),
+    song("Eno", { genre: "Ambient / Electronic" }),
+    song("Etta", { genre: "Soul", albumArtist: "Various Artists" }),
+    song("Quiet"),
+    song("Odd", { genre: "Unknown" }),
+  ];
+  const auto = autoGenres(lib);
+  assert.deepEqual({ ...auto }, { Nas: ["Hip-Hop"], Eno: ["Ambient", "Electronic"], Etta: ["R&B"] });
+  // What the owner gave is all an artist has; none given is none.
+  const all = allGenres({ Eno: ["Ambient"], Etta: [], Quiet: ["Night music", "Rap"] }, auto);
+  assert.deepEqual({ ...all }, { Nas: ["Hip-Hop"], Eno: ["Ambient"], Etta: [], Quiet: ["Night music", "Rap"] });
+
+  // The filter: broad genres and the owner's own; "Rap" is inside Hip-Hop.
+  const idx = genreIndex(all, lib);
+  assert.deepEqual(filterGenres(idx).map((g) => `${g.name} ${g.songs}`), ["Ambient 2", "Hip-Hop 8", "Night music 1"]);
+  assert.deepEqual(idx.get("rap")!.artists, ["Quiet"], "still a playlist of its own");
+  const hip = genreFilter("hip-hop", idx, all);
+  assert.deepEqual([...new Set(lib.filter(hip.song).map((t) => t.artist))], ["Nas", "Quiet"]);
+  assert.equal(hip.artist("Eno"), false);
+  const none = genreFilter(NO_GENRE, idx, all);
+  assert.deepEqual(lib.filter(none.song).map((t) => t.artist), ["Etta", "Odd"]);
+});
+
+test("a genre filter counts the same songs it lets through, singers on others' albums too, but lists only its artists", () => {
+  const lib = [song("X", { genre: "Rap" }), song("Y", { genre: "Jazz" }), song("Y", { albumArtist: "X" }), song("Y", { albumArtist: "Various Artists" })];
+  const all = allGenres({}, autoGenres(lib));
+  const idx = genreIndex(all, lib);
+  const jazz = genreFilter("jazz", idx, all);
+  assert.equal(lib.filter(jazz.song).length, 3);
+  assert.equal(idx.get("jazz")!.songs, 3);
+  assert.deepEqual(["X", "Y", "Various Artists"].filter(jazz.artist), ["Y", "Various Artists"]);
+});
+
+test("changing broad genres: out of one is out of its narrower ones; only the owner's own can be renamed or deleted", () => {
+  assert.deepEqual(outOfGenre(["Rap", "Hip-Hop", "Jazz"], "hip-hop"), ["Jazz"]);
+  assert.deepEqual(outOfGenre(["Rap", "Hip-Hop"], "rap"), ["Hip-Hop"]);
+  const given = { A: ["Hip-Hop", "Night music"], B: ["Rap", "Night music"] };
+  const idx = genreIndex(allGenres(given, { C: ["Jazz"] }), tracks);
+  assert.equal(isOwnGenre(idx.get("night music")!, given), true);
+  assert.equal(isOwnGenre(idx.get("hip-hop")!, given), false, "B is in it by Rap");
+  assert.equal(isOwnGenre(idx.get("jazz")!, given), false, "from tags");
+  assert.equal(spellGenre(idx, "hip hop"), "Hip-Hop");
+  assert.deepEqual(suggestGenres(["Alternative Rap", "Rap", "Jazz", "Seggae"], ["Jazz"]), ["Hip-Hop", "Seggae"]);
 });
 
 test("genre songs: listed under the artist or sung by them; none for no artists", () => {
@@ -73,6 +132,8 @@ test("genre spelling and changes: add, take off, rename (merging), delete, follo
   assert.deepEqual(renameGenreChanges(artists, "electronic", "Rock"), { Radiohead: ["Rock"], Bjork: ["Rock"] });
   assert.deepEqual(renameArtistChanges(artists, "Bjork", "Björk"), { Bjork: [], Björk: ["Electronic"] });
   assert.deepEqual(renameArtistChanges({ ...artists, Björk: ["Pop"] }, "Bjork", "Björk"), { Bjork: [], Björk: ["Pop", "Electronic"] });
+  assert.deepEqual(renameArtistChanges({ Bjork: [] }, "Bjork", "Björk"), { Bjork: [], Björk: [] }, "none stays none");
+  assert.deepEqual(renameArtistChanges({ Bjork: [], Björk: ["Pop"] }, "Bjork", "Björk"), {});
   assert.deepEqual(renameArtistChanges(artists, "Nobody", "Someone"), {});
   assert.deepEqual(renameArtistChanges(artists, "Lorde", "Lorde"), {});
 });

@@ -494,7 +494,7 @@ export interface MusicGenresDto {
   available: boolean;
   /** Sync is on, so they go to the other computers with the notes. */
   synced: boolean;
-  /** Artist (as the library shows it: album artist, else artist) → their genres, in the order given. Artists with none aren't listed. */
+  /** Artist (as the library shows it: album artist, else artist) → their genres, in the order given; [] = all taken off. An artist not listed has the ones their songs' tags say (web/ui/musicgenres.ts). */
   artists: Record<string, string[]>;
 }
 

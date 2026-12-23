@@ -1152,3 +1152,9 @@ The owner asked for three things: running `rv <product> <test> <flags>` from a r
 - *Performance:* `@codemirror/search` left start-up and the start-up chunks are preloaded: 603 → 591 KB, budget now 610. Old and new measured in turns: opening, typing, saving and IDE mode are the same within noise.
 - *Bug:* a folder removed from IDE mode during its first scan was watched until restart (`NoteWatcher.start` after `stop`); this also hung `lsp.test.ts`.
 - *Tests:* new `tests/ui/everyday.mjs`; `ide`, `idepro`, `extras` and `viewers` had steps that failed on Windows or were older than the behaviour, and pass now. Not tried on a real phone, a Mac or the Pi.
+
+**24 Dec 2026: broad music genres with a filter; episode search.** Owner: filter by "a general genre and have a wide range of artists under that subset", several tags per artist, editable; search titles on a podcast's page.
+- *Genres:* an artist nobody gave genres has the broad ones their songs' tags say (24 families, `web/ui/genrefamilies.ts`; at least a fifth of their tagged songs). The first change on their page makes the list the owner's, for good. A given narrower genre ("Rap") keeps its own playlist and counts as its family too; the owner's own names ("House party") don't.
+- *Contract:* `[]` from `GET /api/music/genres` is now listed and means "none, whatever the tags say"; the file format is unchanged. Automatic genres are never written.
+- *Filter:* a genre box in the library's header narrows Albums, Artists, Songs, Folders and Shuffle; "No genre" finds artists without. Rename and Delete show only for genres wholly given by the owner (one from tags would come back).
+- *Not done:* looking genres up online for untagged files (would send artist names out); choosing several genres at once.

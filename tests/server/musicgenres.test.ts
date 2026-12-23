@@ -38,7 +38,7 @@ test("music genres: nothing is read until asked; then every computer's file, mer
   assert.deepEqual(events, [], "no event for a page that never asked");
   const list = await g.list();
   assert.equal(repo.reads, 1);
-  assert.deepEqual(list.artists, { Radiohead: ["Rock", "Electronic"] }, "the later setting; an artist with none isn't listed");
+  assert.deepEqual(list.artists, { Lorde: [], Radiohead: ["Rock", "Electronic"] }, "the later setting; none given is listed as none");
   assert.equal(list.available, true);
   assert.equal(list.synced, true);
   await g.list();
@@ -73,7 +73,19 @@ test("music genres: a change shows at once, is written a moment later in one wri
   await g.stop();
   assert.equal(repo.writes, 2, "stop writes what's waiting");
   assert.deepEqual(parseGenres(repo.files["A.json"]).Bjork.genres, []);
-  assert.deepEqual((await g.list()).artists, { Radiohead: ["Rock", "Alt rock"] });
+  assert.deepEqual((await g.list()).artists, { Bjork: [], Radiohead: ["Rock", "Alt rock"] });
+});
+
+test("music genres: none is kept for an artist never given any (it takes off the ones their songs' tags say)", async () => {
+  const repo = fakeRepo({});
+  const g = new MusicGenres({ writeDelay: 5 });
+  await g.setRepo(repo);
+  assert.deepEqual((await g.set({ Lorde: [] })).artists, { Lorde: [] });
+  const { version } = await g.list();
+  await g.set({ Lorde: [] });
+  assert.equal((await g.list()).version, version, "the same again: no change");
+  await g.stop();
+  assert.deepEqual(parseGenres(repo.files["A.json"]).Lorde.genres, []);
 });
 
 test("music genres: a change here beats an older one from another computer, even with that computer's clock ahead", async () => {

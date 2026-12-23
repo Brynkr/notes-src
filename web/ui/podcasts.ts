@@ -15,6 +15,7 @@ import type { DirectoryPodcastDto, EpisodeDto, EpisodeStateDto, PodcastDto, Podc
 import type { Appearance } from "../appearance/prefs.ts";
 import { api } from "../api.ts";
 import { h, icons, toast } from "./dom.ts";
+import { matchEpisodes } from "./episodesearch.ts";
 import { formatLength, formatTime, ICONS, showSleep, skipIcon, sleepSelect, SPEEDS, speedSelect } from "./playerparts.ts";
 
 export { formatLength, formatTime };
@@ -880,7 +881,9 @@ export class PodcastBar {
 // --- the podcast view ----------------------------------------------------------------------------------
 
 type Tab = Appearance["podcastView"];
-type Page = { kind: "podcast"; url: string; hint?: DirectoryPodcastDto } | { kind: "episode"; id: string };
+/** A podcast's page keeps what's typed in its episode search (`find`), so coming back from an episode shows the same results. */
+type PodcastPage = { kind: "podcast"; url: string; hint?: DirectoryPodcastDto; find?: string };
+type Page = PodcastPage | { kind: "episode"; id: string };
 
 const FIRST_ROWS = 80;
 const MORE_ROWS = 200;
@@ -917,6 +920,8 @@ export class PodcastView {
   private updatesFilter: "all" | "unplayed" = "unplayed";
   private feedFilter: "all" | "unplayed" | "downloaded" = "all";
   private feedOldestFirst = false;
+  /** The cursor in the episode search, while its page is being fetched again (render puts it back). */
+  private typing: { start: number; end: number } | null = null;
   private observers: IntersectionObserver[] = [];
   private adding = false;
   private readonly fileInput: HTMLInputElement;
@@ -1006,13 +1011,23 @@ export class PodcastView {
     this.onClosed();
   }
 
-  /** Esc: back a page, else close. */
+  /** Esc: the episode search being typed in clears first, else back a page, else close. */
   escape(): void {
     if (this.adding) {
       this.adding = false;
       this.renderStatus();
-    } else if (this.pages.length) this.backPage();
+    } else if (this.clearEpisodeSearch()) return;
+    else if (this.pages.length) this.backPage();
     else this.close();
+  }
+
+  /** Empty the episode search if the cursor is in it and it has something typed. */
+  private clearEpisodeSearch(): boolean {
+    const box = document.activeElement;
+    if (!(box instanceof HTMLInputElement) || !box.classList.contains("pod-ep-search") || !box.value) return false;
+    box.value = "";
+    box.dispatchEvent(new Event("input"));
+    return true;
   }
 
   setPrefsValue(p: Appearance): void {
@@ -1378,8 +1393,19 @@ export class PodcastView {
     for (const o of this.observers) o.disconnect();
     this.observers = [];
     const scroll = this.body.scrollTop;
+    // Typing in the episode search goes on through a redraw (new episodes, a download finishing).
+    const box = document.activeElement;
+    if (box instanceof HTMLInputElement && box.classList.contains("pod-ep-search")) this.typing = { start: box.selectionStart ?? box.value.length, end: box.selectionEnd ?? box.value.length };
     this.body.replaceChildren(this.content());
     this.body.scrollTop = scroll;
+    const typing = this.typing;
+    if (!typing) return;
+    const again = this.body.querySelector<HTMLInputElement>(".pod-ep-search");
+    if (!again && top?.kind === "podcast") return; // still loading: when it's back
+    this.typing = null;
+    if (!again || (document.activeElement && document.activeElement !== document.body)) return;
+    again.focus({ preventScroll: true });
+    again.setSelectionRange(typing.start, typing.end);
   }
 
   private renderStatus(): void {
@@ -1427,7 +1453,7 @@ export class PodcastView {
 
   private content(): Node {
     const top = this.pages[this.pages.length - 1];
-    if (top?.kind === "podcast") return this.podcastPage(top.url, top.hint);
+    if (top?.kind === "podcast") return this.podcastPage(top);
     if (top?.kind === "episode") return this.episodePage(top.id);
     if (!this.loaded && !this.error) return this.empty("Loading…");
     switch (this.tab) {
@@ -1614,7 +1640,8 @@ export class PodcastView {
     return h("button", { class: "icon-btn pod-back", "data-act": "back", title: "Back (Esc)", "aria-label": "Back", html: ICONS.back });
   }
 
-  private podcastPage(url: string, hint?: DirectoryPodcastDto): Node {
+  private podcastPage(page: PodcastPage): Node {
+    const { url, hint } = page;
     const have = this.feeds.get(url);
     if (have === undefined) {
       this.feeds.set(url, "");
@@ -1674,10 +1701,44 @@ export class PodcastView {
     const desc = known?.description ? h("p", { class: "pod-detail-desc" }, known.description) : null;
     if (typeof have === "string" && have) return h("div", {}, head, this.empty(have));
     if (!f) return h("div", {}, head, desc, this.empty("Loading episodes…"));
-    let eps = f.episodes.slice();
-    if (this.feedFilter === "unplayed") eps = eps.filter((e) => !this.player.state(e.id)?.played);
-    else if (this.feedFilter === "downloaded") eps = eps.filter((e) => this.player.lib.downloads[e.id]?.done);
-    if (this.feedOldestFirst) eps.reverse();
+    const count = h("h3", {});
+    const list = h("div", { class: "pod-found" });
+    const unplayed = f.episodes.filter((e) => !this.player.state(e.id)?.played);
+    const markAll =
+      following && unplayed.length
+        ? h("button", { class: "btn btn-small pod-mark-all", title: "Mark every episode of this podcast as played", onclick: () => void this.player.markPlayed(unplayed.map((e) => e.id), true) }, "Mark all played")
+        : null;
+    // The list on its own, so typing in the search box doesn't draw the page (and the box) again.
+    const fill = () => {
+      const typed = (page.find ?? "").trim();
+      const found = matchEpisodes(f.episodes, typed);
+      let eps = found;
+      if (this.feedFilter === "unplayed") eps = eps.filter((e) => !this.player.state(e.id)?.played);
+      else if (this.feedFilter === "downloaded") eps = eps.filter((e) => this.player.lib.downloads[e.id]?.done);
+      if (this.feedOldestFirst) eps = eps.slice().reverse();
+      const all = `${f.episodes.length} episode${f.episodes.length === 1 ? "" : "s"}`;
+      count.textContent = typed ? `${eps.length} of ${all}` : all;
+      if (markAll) markAll.hidden = !!typed; // it means every episode, not the ones found
+      for (const o of this.observers) o.disconnect();
+      this.observers = [];
+      list.replaceChildren(
+        eps.length
+          ? this.lazy(h("div", { class: "pod-list" }), eps, (e) => this.episodeRow(e))
+          : !typed
+            ? this.empty("No episodes here.")
+            : found.length
+              ? this.empty(
+                  `No ${this.feedFilter} episode's title matches “${typed}”, but ${found.length === 1 ? "one other does" : `${found.length} others do`}.`,
+                  h("button", { class: "btn pod-find-all", onclick: () => ((this.feedFilter = "all"), this.render()) }, "Show all matches"),
+                )
+              : this.empty(`No episode's title matches “${typed}”.`),
+      );
+    };
+    const search = h("input", { type: "search", class: "text-input pod-ep-search", placeholder: "Search episodes", "aria-label": `Search the episodes of ${title}`, spellcheck: "false", value: page.find ?? "" }) as HTMLInputElement;
+    search.addEventListener("input", () => {
+      page.find = search.value;
+      fill();
+    });
     const filter = h(
       "div",
       { class: "segmented pod-filter" },
@@ -1685,7 +1746,7 @@ export class PodcastView {
         h("button", { "aria-pressed": String(this.feedFilter === x), onclick: () => ((this.feedFilter = x), this.render()) }, x === "all" ? "All" : x === "unplayed" ? "Unplayed" : "Downloaded"),
       ),
     );
-    const unplayed = f.episodes.filter((e) => !this.player.state(e.id)?.played);
+    fill();
     return h(
       "div",
       { class: "pod-detail" },
@@ -1694,15 +1755,14 @@ export class PodcastView {
       h(
         "div",
         { class: "pod-toolbar" },
-        h("h3", {}, `${f.episodes.length} episode${f.episodes.length === 1 ? "" : "s"}`),
+        count,
         filter,
         h("button", { class: "btn btn-small", onclick: () => ((this.feedOldestFirst = !this.feedOldestFirst), this.render()) }, this.feedOldestFirst ? "Oldest first" : "Newest first"),
+        search,
         h("span", { class: "spacer" }),
-        following && unplayed.length
-          ? h("button", { class: "btn btn-small", title: "Mark every episode of this podcast as played", onclick: () => void this.player.markPlayed(unplayed.map((e) => e.id), true) }, "Mark all played")
-          : null,
+        markAll,
       ),
-      eps.length ? this.lazy(h("div", { class: "pod-list" }), eps, (e) => this.episodeRow(e)) : this.empty("No episodes here."),
+      list,
     );
   }
 

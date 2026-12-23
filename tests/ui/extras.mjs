@@ -57,7 +57,7 @@ const wav = (seconds, tags = {}) => {
   const u16 = (n) => { const b = Buffer.alloc(2); b.writeUInt16LE(n); return b; };
   const u32 = (n) => { const b = Buffer.alloc(4); b.writeUInt32LE(n); return b; };
   const chunk = (id, body) => Buffer.concat([Buffer.from(id, "latin1"), u32(body.length), body, body.length & 1 ? Buffer.alloc(1) : Buffer.alloc(0)]);
-  const info = Object.entries({ INAM: tags.title, IART: tags.artist, IPRD: tags.album, ITRK: tags.track && String(tags.track) })
+  const info = Object.entries({ INAM: tags.title, IART: tags.artist, IPRD: tags.album, IGNR: tags.genre, ITRK: tags.track && String(tags.track) })
     .filter(([, v]) => v)
     .map(([k, v]) => chunk(k, Buffer.from(v + "\0")));
   const parts = [Buffer.from("WAVE"), chunk("fmt ", Buffer.concat([u16(1), u16(1), u32(8000), u32(16000), u16(2), u16(16)]))];
@@ -67,8 +67,8 @@ const wav = (seconds, tags = {}) => {
   return Buffer.concat([Buffer.from("RIFF"), u32(body.length), body]);
 };
 for (const [rel, data] of [
-  ["Lab/Tests/01 - Beep.wav", wav(1, { title: "Beep", artist: "Lab", album: "Tests", track: 1 })],
-  ["Lab/Tests/02 - Boop.wav", wav(1, { title: "Boop", artist: "Lab", album: "Tests", track: 2 })],
+  ["Lab/Tests/01 - Beep.wav", wav(1, { title: "Beep", artist: "Lab", album: "Tests", track: 1, genre: "Alternative Rap" })],
+  ["Lab/Tests/02 - Boop.wav", wav(1, { title: "Boop", artist: "Lab", album: "Tests", track: 2, genre: "Rap/Hip Hop" })],
   ["The Owls/Night/01 - Hoot.wav", wav(1, { title: "Hoot", artist: "The Owls", album: "Night", track: 1 })],
 ]) {
   fs.mkdirSync(path.dirname(path.join(MUSIC, rel)), { recursive: true });
@@ -846,7 +846,34 @@ try {
     await waitFor(async () => (await page.$$('.music-row[data-genre="Night music"]')).length === 0 && (await page.$$(".music-playlists")).length === 1, "deleted: back on the playlists, without it");
     await page.click("xpath/.//div[contains(@class,'toast')][contains(., 'Deleted the Night music playlist')]//button[contains(., 'Undo')]");
     await page.waitForSelector('.music-row[data-genre="Night music"]');
-    await waitFor(() => /"Lab":\[\d+,\["Night music"\]\]/.test(genreFile()), "the Undo is kept too", 8000);
+    await waitFor(() => /"Lab":\[\d+,\["Hip-Hop","Night music"\]\]/.test(genreFile()), "the Undo is kept too (with the broad genre Lab's tags gave it)", 8000);
+
+    // The genre box: broad genres from the songs' tags (both kinds of rap are Hip-Hop) and the ones given.
+    const titles = () => page.$$eval(".music-track .mt-title", (els) => els.map((e) => e.textContent).join());
+    assert.equal(await page.$eval(".music-genre-filter", (e) => e.hidden), true, "not on the Playlists tab");
+    await page.click('.music-tabs [data-view="songs"]');
+    assert.deepEqual(await page.$$eval(".music-genre-filter option", (els) => els.map((e) => e.textContent)), ["All genres", "Hip-Hop (2)", "Night music (3)"]);
+    await page.select(".music-genre-filter", "hip-hop");
+    await waitFor(async () => (await titles()) === "Beep,Boop", "only the Hip-Hop songs");
+    assert.match(await page.$eval(".music-status", (e) => e.textContent), /2 of 3 songs.*Shuffle Hip-Hop/);
+    await shot("41h-music-genre-filter");
+    await page.click('.music-tabs [data-view="artists"]');
+    const artistRows = () => page.$$eval(".music-row[data-artist]", (els) => els.map((e) => `${e.dataset.artist}: ${e.querySelector(".music-card-sub").textContent}`));
+    assert.deepEqual(await artistRows(), ["Lab: 1 album · 2 songs · Hip-Hop, Night music"], "the artists tab too, with their genres");
+    // Wrong for this artist: taken off, it stays off whatever the tags say, and nobody's left in it.
+    await page.click('.music-row[data-artist="Lab"]');
+    await page.click('.music-genres .music-genre-chip[data-name="Hip-Hop"] .music-genre-remove');
+    await waitFor(async () => (await chips(".music-genres .music-genre-chip")) === "Night music", "Hip-Hop taken off");
+    const middle = (q) => page.$eval(q, (e) => { const r = e.getBoundingClientRect(); return Math.round(r.top + r.height / 2); });
+    assert.ok(Math.abs((await middle('.music-head [aria-label="Close the music library"]')) - (await middle(".music-search"))) < 4, "the header stays on one line");
+    await shot("41i-music-artist-genres");
+    await page.keyboard.press("Escape");
+    await waitFor(async () => (await artistRows()).length === 2, "no Hip-Hop left: everything shows again");
+    assert.equal(await page.$eval(".music-genre-filter", (e) => e.value), "");
+    // And back, from its songs' tags.
+    await page.click('.music-row[data-artist="Lab"]');
+    await page.click("xpath/.//button[contains(@class,'music-genre-suggest')][contains(., 'Hip-Hop')]");
+    await waitFor(async () => (await chips(".music-genres .music-genre-chip")) === "Night music,Hip-Hop", "offered from its songs' tags");
     // Back to the album for the steps below (they expect it in the queue).
     await page.click('.music-tabs [data-view="albums"]');
     await page.click('.music-card-play[title="Play Tests"]');
@@ -1369,6 +1396,28 @@ try {
     assert.deepEqual(Object.values(synced.follow).map((f) => f.title), ["Kiwi Birds Weekly"]);
     assert.doesNotMatch(await page.$eval(".pod-status", (e) => e.textContent), /synced with your notes/);
     await shot("51-podcast-page");
+
+    // Searching this podcast's episodes: by title, accents or not; Esc clears it before it goes back.
+    const epTitles = () => page.$$eval(".pod-ep-title", (els) => els.map((e) => e.textContent).join());
+    await page.click(".pod-ep-search");
+    await page.keyboard.type("kereru");
+    await waitFor(async () => (await epTitles()) === "The kererū", "the episode searched for");
+    assert.equal(await page.$eval(".pod-toolbar h3", (e) => e.textContent), "1 of 3 episodes");
+    await shot("51b-podcast-episode-search");
+    await page.evaluate(() => fetch("/api/podcasts/refresh", { method: "POST", headers: { "Content-Type": "application/json", "X-Notes-App": "1" }, body: "{}" }));
+    await sleep(600);
+    assert.deepEqual(await page.evaluate(() => [document.activeElement?.className, document.activeElement?.value]), ["text-input pod-ep-search", "kereru"], "still typing after a redraw");
+    await page.click(".pod-ep .pod-ep-main");
+    await page.waitForSelector(".pod-notes");
+    await page.click(".pod-back");
+    await waitFor(async () => (await epTitles()) === "The kererū", "the same results after an episode's page");
+    await page.click(".pod-ep-search");
+    await page.keyboard.press("Escape");
+    await waitFor(async () => (await epTitles()) === "The kererū,The tūī,The fantail", "Esc clears the search");
+    await page.type(".pod-ep-search", "zebra");
+    await waitFor(async () => /No episode's title matches “zebra”/.test(await page.$eval(".pod-found", (e) => e.textContent)), "says when nothing matches");
+    await page.keyboard.press("Escape");
+    await page.waitForSelector(".pod-detail .pod-ep");
 
     // Updates: newest first. The tūī goes in the playlist; the kererū plays, then the tūī follows it.
     await page.click('.pod-tabs [data-tab="updates"]');
