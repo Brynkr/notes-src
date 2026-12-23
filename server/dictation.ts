@@ -111,6 +111,12 @@ export class Dictation {
       const out = await new Promise<string>((resolve, reject) => {
         const [cmd, argv] = this.command(c.whisperPath, args);
         const child = spawn(cmd, argv, { windowsHide: true, stdio: ["ignore", "pipe", "pipe"] });
+        try {
+          // It takes nearly every core for seconds at a time, for hours on a slow computer: saves come first.
+          if (child.pid) os.setPriority(child.pid, os.constants.priority.PRIORITY_BELOW_NORMAL);
+        } catch {
+          /* it ended already, or this system won't: as before */
+        }
         let stdout = "";
         let stderr = "";
         child.stdout.setEncoding("utf8").on("data", (d: string) => (stdout += d));

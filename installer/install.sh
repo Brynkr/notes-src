@@ -338,6 +338,7 @@ EOF
   <key>CFBundlePackageType</key><string>APPL</string>
   $UI_ELEMENT
   <key>NSHighResolutionCapable</key><true/>
+  <key>NSMicrophoneUsageDescription</key><string>Dictation: turns what you say into text in your notes, on this Mac.</string>
   <key>NSAppTransportSecurity</key><dict><key>NSAllowsLocalNetworking</key><true/></dict>
   <key>NotesNode</key><string>$NODE</string>
   <key>NotesServer</key><string>$PREFIX/server.js</string>

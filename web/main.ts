@@ -164,6 +164,7 @@ async function movePath(from: string, to: string): Promise<boolean> {
       buffers.forget(old);
       workspace.renamed(old, now);
       nav.renamed(old, now);
+      void dictationLoading?.then((d) => d.renamed(old, now));
     }
     await refreshNotes();
     if (moved.length === 1) explorer?.setActivePath(workspace.active.notePath);
@@ -868,6 +869,10 @@ function dictationUi(): Promise<import("./ui/dictation.ts").DictationUi> {
   });
   dictationLoading.catch(() => (dictationLoading = null));
   return dictationLoading;
+}
+/** Speech a closed window hadn't finished turning into words (web/ui/dictqueue.ts): carry on. Nothing loads when there's none. */
+function resumeDictation(): void {
+  if (whisperHere && appearance.value.dictation && localStorage.getItem("notes-app:dictation-waiting:v1")) void dictationUi().then((d) => d.resume(), () => undefined);
 }
 function withDictation(run: (d: import("./ui/dictation.ts").DictationUi) => unknown): boolean {
   if (!appearance.value.dictation) {
@@ -1581,6 +1586,7 @@ appearance.onChange((a, changed) => {
   if (changed.includes("ideLevel") || changed.includes("performance")) applyIdePro();
   if (changed.includes("dictation")) {
     if (!a.dictation) void dictationLoading?.then((d) => d.stop());
+    else resumeDictation();
     grid.redrawHeaders();
   }
   const obsidian = changed.some((k) => k === "obsidian" || k.startsWith("obs"));
@@ -2112,6 +2118,7 @@ async function boot(): Promise<void> {
   applyIdePro();
   musicAvailable = info.music === true;
   whisperHere = info.dictation === true;
+  resumeDictation();
   globalKeysAvailable = musicAvailable && info.globalKeys === true;
   setMusicAvailable(musicAvailable, globalKeysAvailable);
   applyMusic();

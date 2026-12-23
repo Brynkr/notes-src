@@ -255,7 +255,7 @@ A note can be linked to one Confluence page (Cloud or Data Center), apart from g
 
 ### Dictation (desktop)
 
-The web UI records audio, turns it into 16 kHz mono WAV pieces (cut at pauses, 15–30 s) and sends each to `POST /api/dictation/transcribe`, which runs whisper.cpp on this computer: nothing leaves it. Where Whisper isn't set up, the page may use the browser's own speech recognition instead (an option in the web UI). Project logs and meeting notes are plain Markdown front matter (`project-log: true`, `project-log-meeting: <log path>`), handled by the web UI; other clients don't need to know about them.
+The web UI records audio, turns it into 16 kHz mono WAV pieces (cut at pauses, 15–30 s) and sends each, one at a time, as they're said or once the recording stops, to `POST /api/dictation/transcribe`, which runs whisper.cpp on this computer: nothing leaves it. Where Whisper isn't set up, the page may use the browser's own speech recognition instead (an option in the web UI). Project logs and meeting notes are plain Markdown front matter (`project-log: true`, `project-log-meeting: <log path>`), handled by the web UI; other clients don't need to know about them.
 
 ### Image and PDF viewers (desktop only)
 

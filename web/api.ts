@@ -140,7 +140,7 @@ export const api = {
   jamaTest: (body: { url?: string; clientId?: string; secret?: string }) => call<{ message: string }>("POST", "/api/jama/test", body),
   dictationConfig: () => call<DictationConfigDto & { problem: string | null }>("GET", "/api/dictation/config"),
   setDictationConfig: (body: Partial<DictationConfigDto>) => call<DictationConfigDto & { problem: string | null }>("PUT", "/api/dictation/config", body),
-  transcribe: (wav: Blob, lang?: string) => call<TranscriptDto>("POST", `/api/dictation/transcribe${lang ? `?lang=${q(lang)}` : ""}`, undefined, { body: wav, headers: { "Content-Type": "audio/wav", "X-Notes-App": "1" } }),
+  transcribe: (wav: Blob, lang?: string, signal?: AbortSignal) => call<TranscriptDto>("POST", `/api/dictation/transcribe${lang ? `?lang=${q(lang)}` : ""}`, undefined, { body: wav, headers: { "Content-Type": "audio/wav", "X-Notes-App": "1" }, signal }),
   confluenceAccount: () => call<ConfluenceAccountDto>("GET", "/api/confluence/account"),
   setConfluenceAccount: (body: { url?: string; email?: string; token?: string }) => call<ConfluenceAccountDto & { name: string }>("PUT", "/api/confluence/account", body),
   confluenceStatus: (path: string) => call<ConfluenceStatusDto>("GET", `/api/confluence/status?path=${q(path)}`),

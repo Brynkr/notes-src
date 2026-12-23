@@ -11,15 +11,21 @@
 //   way there.
 // Words go in where the cursor was when dictation started, and keep going in
 // after each other there, wherever else the cursor goes meanwhile.
+//
+// Whisper may be slower than the speaker, or be kept for after the recording
+// (the setup dialog's choice): the sound waits in dictqueue.ts, through a closed
+// window too, and the words trail in behind.
 
 import { StateEffect, StateField, Text } from "@codemirror/state";
 import type { EditorView } from "@codemirror/view";
 import { extractTitle } from "../../shared/markdown.ts";
+import { type DictationPlace, findPlace, placeAt, roughly } from "../../shared/dictation.ts";
 import { modeOf } from "../../shared/modes.ts";
 import { applyLog, isProjectLog, meetingNote, meetingOf, parseMeeting, renderLog, setProjectLog, transcriptPos } from "../../shared/projectlog.ts";
-import type { DictationConfigDto, TranscriptDto } from "../../shared/types.ts";
+import type { DictationConfigDto } from "../../shared/types.ts";
 import { api, ApiError } from "../api.ts";
-import type { BufferStore } from "../state/buffers.ts";
+import type { BufferStore, NoteBuffer } from "../state/buffers.ts";
+import { Backlog, BrowserStore } from "./dictqueue.ts";
 import { h, icons, toast } from "./dom.ts";
 import type { MenuItem } from "./notemenu.ts";
 
@@ -35,22 +41,31 @@ export interface DictationDeps {
 
 type Engine = "whisper" | "browser";
 const ENGINE_KEY = "notes-app:dictation-engine:v1";
+/** "after": Whisper waits until the recording stops. Otherwise it works while you speak. */
+const WHEN_KEY = "notes-app:dictation-when:v1";
 
 // --- where the words go ---------------------------------------------------------------------------
 
-const setMark = StateEffect.define<number | null>();
-/** The place dictated words go next, kept in step with edits. */
-const markField = StateField.define<number | null>({
-  create: () => null,
-  update(v, tr) {
-    for (const e of tr.effects) if (e.is(setMark)) return e.value;
-    return v === null || !tr.docChanged ? v : tr.changes.mapPos(v, 1);
+/** Where each recording's next words go (by its id), kept in step with edits: one may still be catching up when the next starts. */
+type Marks = Readonly<Record<string, number>>;
+const setMark = StateEffect.define<{ id: string; pos: number }>();
+const markField = StateField.define<Marks>({
+  create: () => ({}),
+  update(marks, tr) {
+    let out = marks;
+    if (tr.docChanged) {
+      const moved: Record<string, number> = {};
+      for (const id in marks) moved[id] = tr.changes.mapPos(marks[id], 1);
+      out = moved;
+    }
+    for (const e of tr.effects) if (e.is(setMark)) out = { ...out, [e.value.id]: e.value.pos };
+    return out;
   },
 });
 
-function placeMark(view: EditorView, pos: number): void {
+function placeMark(view: EditorView, id: string, pos: number): void {
   if (view.state.field(markField, false) === undefined) view.dispatch({ effects: StateEffect.appendConfig.of(markField) });
-  view.dispatch({ effects: setMark.of(pos) });
+  view.dispatch({ effects: setMark.of({ id, pos }) });
 }
 
 // --- recording ------------------------------------------------------------------------------------
@@ -241,22 +256,28 @@ function speechRecognition(): (new () => SpeechRec) | null {
 
 // --- the add-on -----------------------------------------------------------------------------------
 
-interface Session {
+/** Where one recording's words go. */
+interface Target {
+  id: string;
   path: string;
-  view: EditorView | null;
   /** A meeting: each piece goes in as its own paragraph with its time. */
   meeting: boolean;
-  engine: Engine;
-  started: number;
-  /** Pieces cut and not yet transcribed (waiting or being sent). */
-  pending: number;
-  /** Pieces waiting to be sent: one is sent at a time, so the window's other requests (saves) never queue behind transcriptions. */
-  waiting?: { pcm: Int16Array; start: number }[];
-  sending?: boolean;
-  stop: () => void;
-  /** The log to refresh afterwards (meetings). */
-  log: string | null;
+  place: DictationPlace | null;
 }
+
+/** What's going on now: the microphone, or a recording being read from a file. */
+interface Session {
+  target: Target;
+  view: EditorView | null;
+  engine: Engine;
+  file: boolean;
+  /** Its words wait until it stops. */
+  held: boolean;
+  started: number;
+  stop: () => void;
+}
+
+const newId = (): string => `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
 
 export class DictationUi {
   private readonly deps: DictationDeps;
@@ -267,6 +288,15 @@ export class DictationUi {
   private readonly barLevel: HTMLElement;
   private readonly barText: HTMLElement;
   private readonly decisionBtn: HTMLButtonElement;
+  private readonly stopBtn: HTMLButtonElement;
+  private readonly pauseBtn: HTMLButtonElement;
+  private readonly discardBtn: HTMLButtonElement;
+  private readonly backlog: Backlog;
+  private readonly store = new BrowserStore();
+  /** The editor each recording started in (its mark is there). */
+  private readonly viewOf = new Map<string, EditorView>();
+  /** Lets go of a recording's lock: while it's held, no other window picks the recording up. */
+  private readonly locks = new Map<string, () => void>();
   private tick = 0;
   private config: (DictationConfigDto & { problem: string | null }) | null = null;
   private readonly listeners: ((on: boolean) => void)[] = [];
@@ -278,6 +308,27 @@ export class DictationUi {
     this.barLevel = h("span", { class: "dict-level", "aria-hidden": "true" }, h("span", {}));
     this.barText = h("span", { class: "dict-text", "aria-live": "polite" });
     this.decisionBtn = h("button", { type: "button", class: "btn btn-small", title: "Put a “Decision:” line in the transcript here, to fill in", onclick: () => this.markDecision() }, "Mark decision") as HTMLButtonElement;
+    this.stopBtn = h("button", { type: "button", class: "btn btn-small btn-primary", onclick: () => this.stop() }, "Stop") as HTMLButtonElement;
+    this.pauseBtn = h("button", { type: "button", class: "btn btn-small", onclick: () => (this.backlog.paused ? this.backlog.go() : this.backlog.pause()) }, "Pause") as HTMLButtonElement;
+    this.discardBtn = h("button", { type: "button", class: "btn btn-small", onclick: () => this.discard() }, "Discard") as HTMLButtonElement;
+    this.backlog = new Backlog({
+      store: this.store,
+      transcribe: async (pcm, signal) => (await api.transcribe(wavOf(pcm), undefined, signal)).text,
+      put: (job, text, start) => this.put(job, text, start),
+      trouble: (err) => {
+        if (!(err instanceof ApiError)) return "stop";
+        if (err.status === 0 || err.status === 502 || err.status === 503) return "retry";
+        return err.status === 400 || err.status === 413 ? "skip" : "stop";
+      },
+      changed: () => this.render(),
+      skipped: (err) => toast(`A piece of the recording couldn't be transcribed: ${(err as Error).message}`, "error"),
+      done: (job) => {
+        this.viewOf.delete(job.id);
+        this.locks.get(job.id)?.();
+        this.locks.delete(job.id);
+        if (job.log) void this.refreshLog(job.log, true);
+      },
+    });
     this.bar = h(
       "div",
       { class: "dict-bar", role: "status", hidden: true },
@@ -287,9 +338,13 @@ export class DictationUi {
       this.barLevel,
       this.barText,
       this.decisionBtn,
-      h("button", { type: "button", class: "btn btn-small btn-primary", onclick: () => this.stop() }, "Stop"),
+      this.pauseBtn,
+      this.discardBtn,
+      this.stopBtn,
     );
     document.body.append(this.bar);
+    // The window closes while recording: what was said since the last piece is kept if there's time to write it.
+    window.addEventListener("pagehide", () => this.session?.stop());
   }
 
   get active(): boolean {
@@ -327,7 +382,9 @@ export class DictationUi {
   /** Start dictating into `view` (at its cursor) or stop if already going. */
   async toggle(view: EditorView): Promise<void> {
     if (this.session) return this.stop();
-    await this.start(this.deps.pathOf(view), view, view.state.selection.main.head, false);
+    // A note just opened has its cursor before the title: words go to its end, not in front of that.
+    const { head } = view.state.selection.main;
+    await this.start(this.deps.pathOf(view), view, head || view.state.doc.length, false);
   }
 
   async start(path: string, view: EditorView | null, at: number, meeting: boolean, log: string | null = null): Promise<void> {
@@ -337,54 +394,121 @@ export class DictationUi {
       this.setup();
       return;
     }
-    if (view) placeMark(view, at);
-    const s: Session = { path, view, meeting, engine, started: Date.now(), pending: 0, stop: () => undefined, log };
+    const target: Target = { id: newId(), path, meeting, place: view ? placeAt(view.state.doc.toString(), at) : null };
+    if (view) {
+      placeMark(view, target.id, at);
+      this.viewOf.set(target.id, view);
+    }
+    const held = engine === "whisper" && localStorage.getItem(WHEN_KEY) === "after";
+    const s: Session = { target, view, engine, file: false, held, started: Date.now(), stop: () => undefined };
     this.session = s;
+    if (this.backlog.paused) this.backlog.go(); // else these words would wait too
     try {
-      if (engine === "browser") this.startBrowser(s);
-      else await this.startWhisper(s);
+      if (engine === "browser") this.startBrowser(s, log);
+      else await this.startWhisper(s, log);
     } catch (err) {
-      this.session = null;
+      if (this.session === s) this.session = null;
+      this.viewOf.delete(target.id);
+      this.render();
       const e = err as Error;
       toast(e.name === "NotAllowedError" ? "Notes isn't allowed to use the microphone. Allow it in the window's or browser's settings." : `Couldn't start dictation: ${e.message}`, "error");
       return;
     }
-    this.decisionBtn.hidden = !meeting;
-    this.bar.hidden = false;
-    this.bar.classList.remove("finishing");
-    this.barState.textContent = engine === "whisper" ? (meeting ? "Recording the meeting" : "Listening") : "Listening (browser)";
-    this.barText.textContent = engine === "whisper" ? "Words appear after each pause." : "";
+    if (this.session !== s) return s.stop(); // stopped while the microphone was being asked for
+    this.barTime.textContent = clock(0);
+    this.barText.textContent = "";
     this.tick = window.setInterval(() => {
       this.barTime.textContent = clock((Date.now() - s.started) / 1000);
     }, 500);
+    this.render();
     for (const fn of this.listeners) fn(true);
   }
 
+  /** Stop listening. Words still to come go on trailing in. */
   stop(): void {
     const s = this.session;
     if (!s) return;
     this.session = null;
     s.stop();
     clearInterval(this.tick);
+    this.render();
     for (const fn of this.listeners) fn(false);
-    if (s.pending > 0) {
-      this.bar.classList.add("finishing");
-      this.barState.textContent = "Finishing the transcript…";
-      this.decisionBtn.hidden = true;
-      const wait = window.setInterval(() => {
-        if (s.pending > 0) return;
-        clearInterval(wait);
-        this.finished(s);
-      }, 300);
-    } else this.finished(s);
   }
 
-  private finished(s: Session): void {
-    if (!this.session) this.bar.hidden = true;
-    if (s.log) void this.refreshLog(s.log, true);
+  /** The bar as things are: recording, reading a file, catching up, or nothing (hidden). */
+  private render(): void {
+    const s = this.session;
+    if (s?.file) return; // transcribeFile writes its own progress
+    const behind = this.backlog.behind;
+    const { paused, error } = this.backlog;
+    const waiting = !s && behind > 0;
+    this.bar.hidden = !s && !waiting;
+    if (this.bar.hidden) return;
+    this.bar.classList.toggle("finishing", waiting);
+    this.stopBtn.hidden = waiting;
+    this.barTime.hidden = this.barLevel.hidden = waiting;
+    this.decisionBtn.hidden = !s?.target.meeting;
+    this.pauseBtn.hidden = !waiting && !paused;
+    this.pauseBtn.textContent = paused ? (error ? "Try again" : "Carry on") : "Pause";
+    this.discardBtn.hidden = !waiting || !paused;
+    if (s?.engine === "browser") {
+      this.barState.textContent = "Listening (browser)";
+      return; // its text is the words being heard
+    }
+    this.barText.title = error ?? "";
+    if (waiting) {
+      this.barState.textContent = paused ? (error ? "Transcribing stopped" : "Transcribing paused") : "Catching up";
+      this.barText.textContent = error ? `${error} (${roughly(behind)} of speech is kept)` : `${roughly(behind)} of speech left`;
+      return;
+    }
+    this.barState.textContent = s!.target.meeting ? "Recording the meeting" : "Listening";
+    this.barText.textContent = error
+      ? `${error} (the recording is kept)`
+      : s!.held
+        ? "Words come after you stop."
+        : behind > 45
+          ? `Words are ${roughly(behind)} behind, and catch up after you stop.`
+          : behind
+            ? "Transcribing…"
+            : "Words appear after each pause.";
   }
 
-  private startBrowser(s: Session): void {
+  private discard(): void {
+    const left = roughly(this.backlog.behind);
+    toast(`Throw away ${left} of speech that isn't in your notes yet?`, "warn", [{ label: "Throw it away", run: () => void this.backlog.discard() }], 10_000);
+  }
+
+  /** Keep a recording to this window: false when another one has it. */
+  private hold(id: string): Promise<boolean> {
+    if (!navigator.locks) return Promise.resolve(true);
+    return new Promise((resolve) => {
+      navigator.locks
+        .request(`notes-app:dictation:${id}`, { ifAvailable: true }, (lock) => {
+          resolve(lock !== null);
+          return lock ? new Promise<void>((free) => this.locks.set(id, free)) : undefined;
+        })
+        .catch(() => resolve(true));
+    });
+  }
+
+  /** Speech a closed window left behind: carry on with it (once the server says Whisper can run here). */
+  async resume(): Promise<void> {
+    if (!this.deps.whisperHere()) return;
+    for (const { id } of await this.store.jobs()) {
+      if (this.backlog.has(id) || !(await this.hold(id))) continue;
+      const job = (await this.store.jobs()).find((j) => j.id === id); // as its window left it
+      if (job) this.backlog.adopt(job);
+      else this.locks.get(id)?.();
+    }
+  }
+
+  /** A note was renamed or moved. */
+  renamed(from: string, to: string): void {
+    if (this.session?.target.path === from) this.session.target.path = to;
+    this.backlog.renamed(from, to);
+  }
+
+  private startBrowser(s: Session, log: string | null): void {
     const SR = speechRecognition()!;
     const rec = new SR();
     rec.continuous = true;
@@ -395,7 +519,7 @@ export class DictationUi {
       let interim = "";
       for (let i = e.resultIndex; i < e.results.length; i++) {
         const r = e.results[i];
-        if (r.isFinal) void this.put(s, r[0].transcript.trim(), null);
+        if (r.isFinal) void this.put(s.target, r[0].transcript.trim(), null);
         else interim += r[0].transcript;
       }
       this.barText.textContent = interim;
@@ -414,19 +538,24 @@ export class DictationUi {
         } catch {
           /* already starting */
         }
-      }
+      } else this.viewOf.delete(s.target.id); // after its last words, which come once it's told to stop
     };
     rec.start();
     s.stop = () => {
       alive = false;
       rec.stop();
+      if (log) void this.refreshLog(log, true);
     };
   }
 
-  private async startWhisper(s: Session): Promise<void> {
+  private async startWhisper(s: Session, log: string | null): Promise<void> {
     const mic = new Mic();
-    const chunker = new Chunker((pcm, start) => this.transcribe(s, pcm, start));
+    const { id } = s.target;
+    const chunker = new Chunker((pcm, start) => this.backlog.add(id, pcm, start, RATE));
     await mic.start((samples) => chunker.push(samples));
+    // The job is the session's target itself, so a rename or a new place is seen by both.
+    this.backlog.begin(Object.assign(s.target, { log, pieces: [] }), s.held);
+    void this.hold(id);
     const meter = window.setInterval(() => {
       (this.barLevel.firstChild as HTMLElement).style.width = `${Math.min(100, Math.round(Math.sqrt(mic.level) * 260))}%`;
     }, 100);
@@ -434,72 +563,51 @@ export class DictationUi {
       clearInterval(meter);
       mic.stop();
       chunker.flush();
+      this.backlog.end(id);
     };
   }
 
-  /**
-   * A piece cut from the microphone: queued, and sent when the one before has come back. Sending
-   * each at once filled the browser's few connections to the server when Whisper is slower than
-   * speech, and autosaves waited behind them.
-   */
-  private transcribe(s: Session, pcm: Int16Array, startSec: number): void {
-    (s.waiting ??= []).push({ pcm, start: startSec });
-    s.pending++;
-    this.showPending(s);
-    if (!s.sending) void this.sendWaiting(s);
-  }
-
-  private async sendWaiting(s: Session): Promise<void> {
-    s.sending = true;
-    try {
-      for (let next = s.waiting?.shift(); next; next = s.waiting?.shift()) {
-        try {
-          const r = await api.transcribe(wavOf(next.pcm));
-          if (r.text) await this.put(s, r.text, next.start, r);
-        } catch (err) {
-          toast(`A piece of the recording couldn't be transcribed: ${(err as Error).message}`, "error");
-        } finally {
-          s.pending--;
-          this.showPending(s);
-        }
-      }
-    } finally {
-      s.sending = false;
-    }
-  }
-
-  private showPending(s: Session): void {
-    if (s !== this.session && s.pending === 0) return;
-    if (s.engine === "whisper") this.barText.textContent = s.pending ? `Transcribing ${s.pending === 1 ? "a piece" : `${s.pending} pieces`}…` : "Words appear after each pause.";
-  }
-
-  /** Put words into the note: at the mark in the view it started in, or at the end of the note (its transcript, for meetings). */
-  private async put(s: Session, text: string, startSec: number | null, r?: TranscriptDto): Promise<void> {
+  /** Put words into the note: at their mark in the view they started in, or where that was in the note's text (a meeting's transcript). */
+  private async put(t: Target, text: string, startSec: number | null): Promise<void> {
     if (!text) return;
-    void r;
-    const v = s.view;
-    const mark = v && !(v as unknown as { destroyed?: boolean }).destroyed && this.deps.pathOf(v) === s.path ? v.state.field(markField, false) : undefined;
+    const v = this.viewOf.get(t.id);
+    const mark = v && !(v as unknown as { destroyed?: boolean }).destroyed && this.deps.pathOf(v) === t.path ? v.state.field(markField, false)?.[t.id] : undefined;
     const piece = (before: string) => {
-      if (s.meeting) {
+      if (t.meeting) {
         const lead = !before || before.endsWith("\n\n") ? "" : before.endsWith("\n") ? "\n" : "\n\n";
         return `${lead}${startSec !== null ? `**[${clock(startSec)}]** ` : ""}${text}\n\n`;
       }
       const lead = !before || /[\s(]$/.test(before) ? "" : " ";
-      const t = !before || /[.!?]\s*$|\n\s*$/.test(before) ? text.charAt(0).toUpperCase() + text.slice(1) : text;
-      return lead + t;
+      const t2 = !before || /[.!?]\s*$|\n\s*$/.test(before) ? text.charAt(0).toUpperCase() + text.slice(1) : text;
+      return lead + t2;
     };
-    if (v && mark !== undefined && mark !== null) {
-      const before = v.state.sliceDoc(Math.max(0, mark - 2), mark);
-      const insert = piece(before);
+    if (v && mark !== undefined) {
+      const insert = piece(v.state.sliceDoc(Math.max(0, mark - 2), mark));
       v.dispatch({ changes: { from: mark, insert }, userEvent: "input.dictation" });
+      t.place = placeAt(v.state.doc.toString(), mark + insert.length);
       return;
     }
-    // The pane moved on to another note: the words go to the end of this one (its transcript).
-    const b = await this.deps.buffers.open(s.path);
-    const doc = b.doc.toString();
-    const at = s.meeting ? transcriptPos(doc) : doc.length;
+    // The pane moved on to another note, or this is another window: found again by the text it came after.
+    const doc = (await this.noteFor(t)).doc.toString();
+    const at = t.meeting || !t.place ? (t.meeting ? transcriptPos(doc) : doc.length) : findPlace(doc, t.place);
     const insert = piece(doc.slice(Math.max(0, at - 2), at));
-    this.setDoc(s.path, doc.slice(0, at) + insert + doc.slice(at));
+    const next = doc.slice(0, at) + insert + doc.slice(at);
+    await this.setDoc(t.path, next);
+    t.place = placeAt(next, at + insert.length);
+  }
+
+  /** The note the words belong to; a new one when it was deleted while they were on their way. */
+  private async noteFor(t: Target): Promise<NoteBuffer> {
+    try {
+      return await this.deps.buffers.open(t.path);
+    } catch (err) {
+      if (!(err instanceof ApiError) || err.status !== 404) throw err;
+      const note = await api.create("Dictation", modeOf(t.path));
+      t.path = note.path;
+      t.place = null;
+      toast("The note being dictated into is gone. The rest of its words are in a new note.", "warn", [{ label: "Open it", run: () => this.deps.openNote(note.path) }], 10_000);
+      return this.deps.buffers.open(note.path);
+    }
   }
 
   /** Replace a note's whole text through its buffer (every pane showing it follows). */
@@ -536,10 +644,11 @@ export class DictationUi {
   private markDecision(): void {
     const s = this.session;
     if (!s) return;
+    const t = s.target;
     const v = s.view;
-    const mark = v ? v.state.field(markField, false) : undefined;
-    const line = `${s.meeting ? "" : "\n"}**Decision:** `;
-    if (v && mark !== undefined && mark !== null && this.deps.pathOf(v) === s.path) {
+    const mark = v ? v.state.field(markField, false)?.[t.id] : undefined;
+    const line = `${t.meeting ? "" : "\n"}**Decision:** `;
+    if (v && mark !== undefined && this.deps.pathOf(v) === t.path) {
       const before = v.state.sliceDoc(Math.max(0, mark - 2), mark);
       const lead = before.endsWith("\n\n") || !before ? "" : before.endsWith("\n") ? "\n" : "\n\n";
       const insert = `${lead}${line}\n\n`;
@@ -566,10 +675,28 @@ export class DictationUi {
       input.click();
     });
     if (!file) return;
-    if (view) placeMark(view, meeting ? transcriptPos(view.state.doc.toString()) : view.state.selection.main.head);
-    const s: Session = { path, view, meeting, engine: "whisper", started: Date.now(), pending: 0, stop: () => undefined, log: meeting ? meetingOf(view?.state.doc.toString() ?? "") : null };
+    if (this.session) this.stop();
+    const text = view?.state.doc.toString() ?? "";
+    const at = meeting ? transcriptPos(text) : view?.state.selection.main.head ?? 0;
+    const target: Target = { id: newId(), path, meeting, place: view ? placeAt(text, at) : null };
+    const log = meeting ? meetingOf(text) : null;
+    if (view) {
+      placeMark(view, target.id, at);
+      this.viewOf.set(target.id, view);
+    }
+    let cancelled = false;
+    const s: Session = { target, view, engine: "whisper", file: true, held: false, started: Date.now(), stop: () => (cancelled = true) };
+    this.session = s;
+    /** The bar goes back to what else is going on (speech catching up), or away. */
+    const over = () => {
+      if (this.session === s) this.session = null;
+      this.viewOf.delete(target.id);
+      this.render();
+    };
     this.bar.hidden = false;
-    this.decisionBtn.hidden = true;
+    this.bar.classList.remove("finishing");
+    this.barTime.hidden = this.barLevel.hidden = this.stopBtn.hidden = false;
+    this.decisionBtn.hidden = this.pauseBtn.hidden = this.discardBtn.hidden = true;
     this.barState.textContent = `Reading ${file.name}…`;
     this.barTime.textContent = "";
     this.barText.textContent = "";
@@ -577,24 +704,24 @@ export class DictationUi {
     try {
       samples = await decodeFile(file);
     } catch {
-      this.bar.hidden = true;
+      over();
       toast("Notes can't read that file's sound. Try an MP3, M4A, WAV or WebM file.", "error");
       return;
     }
     // Pieces are cut as they're sent, one at a time (cutting them all first kept another copy of the recording).
     let piece: { pcm: Int16Array; start: number } | null = null;
     const chunker = new Chunker((pcm, start) => (piece = { pcm, start }), 20, 30);
-    let cancelled = false;
     let failed = false;
-    this.session = { ...s, stop: () => (cancelled = true) };
-    this.barState.textContent = `Transcribing ${file.name}`;
+    if (!cancelled) this.barState.textContent = `Transcribing ${file.name}`;
     const total = samples.length;
     const send = async (p: { pcm: Int16Array; start: number }, done: number): Promise<void> => {
-      this.barTime.textContent = `${clock(p.start)} of ${clock(total / RATE)}`;
-      this.barText.textContent = `${Math.round((done / total) * 100)}%`;
+      if (this.session === s) {
+        this.barTime.textContent = `${clock(p.start)} of ${clock(total / RATE)}`;
+        this.barText.textContent = `${Math.round((done / total) * 100)}%`;
+      }
       try {
         const r = await api.transcribe(wavOf(p.pcm));
-        if (r.text) await this.put(s, r.text, meeting ? p.start : null, r);
+        if (r.text) await this.put(target, r.text, meeting ? p.start : null);
       } catch (err) {
         toast(`Stopped: ${(err as Error).message}`, "error");
         failed = true;
@@ -611,10 +738,9 @@ export class DictationUi {
       const p = piece as { pcm: Int16Array; start: number } | null;
       if (p) await send(p, total);
     }
-    this.session = null;
-    this.bar.hidden = true;
+    over();
     if (!failed) toast(cancelled ? "Stopped transcribing." : "Recording transcribed.", "info", [], 2500);
-    if (s.log) void this.refreshLog(s.log, true);
+    if (log) void this.refreshLog(log, true);
   }
 
   /** Set up Whisper (and say what else there is). */
@@ -626,6 +752,8 @@ export class DictationUi {
     const browserOk = Boolean(speechRecognition());
     const useBrowser = h("input", { type: "checkbox" }) as HTMLInputElement;
     useBrowser.checked = localStorage.getItem(ENGINE_KEY) === "browser";
+    const after = h("input", { type: "checkbox", class: "dict-after" }) as HTMLInputElement;
+    after.checked = localStorage.getItem(WHEN_KEY) === "after";
     const close = () => backdrop.remove();
     const save = async () => {
       try {
@@ -634,6 +762,8 @@ export class DictationUi {
           else localStorage.removeItem(ENGINE_KEY);
         }
         if (this.deps.whisperHere()) {
+          if (after.checked) localStorage.setItem(WHEN_KEY, "after");
+          else localStorage.removeItem(WHEN_KEY);
           status.textContent = "Saving…";
           const c = await api.setDictationConfig({ whisperPath: prog.value, whisperModel: model.value, language: lang.value });
           this.config = c;
@@ -668,6 +798,8 @@ export class DictationUi {
             h("label", { class: "field" }, h("span", { class: "field-label" }, "Program (whisper-cli)"), prog),
             h("label", { class: "field" }, h("span", { class: "field-label" }, "Model file"), model),
             h("label", { class: "field" }, h("span", { class: "field-label" }, "Language"), lang, h("span", { class: "field-help" }, "auto works it out; giving it (en, de…) is quicker and surer. .en models are English only.")),
+            h("label", { class: "field-inline" }, after, " Transcribe after I stop"),
+            h("p", { class: "field-help" }, "For a slow computer: it only records while you speak. Without this the words come as you speak; a computer that can't keep up falls behind and catches up afterwards. Either way the sound is kept on this computer until its words are in the note, then deleted, even if Notes is closed in between."),
           )
         : h("section", {}, h("h3", {}, "Whisper"), h("p", { class: "field-help" }, "Transcribing with Whisper works in Notes on the computer that runs it, not from another device.")),
       h(

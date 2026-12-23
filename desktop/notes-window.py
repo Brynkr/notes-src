@@ -208,6 +208,7 @@ class NotesWindow(Gtk.Application):
         self.view.connect("create", self.on_create)
         self.view.connect("close", self.on_page_closed)
         self.view.connect("web-process-terminated", self.on_web_process_terminated)
+        self.view.connect("permission-request", self.on_permission_request)
 
         state = read_state()
         self.window = Gtk.ApplicationWindow(application=self, title="Notes")
@@ -244,6 +245,20 @@ class NotesWindow(Gtk.Application):
         # Never leave Notes inside this window (or follow a dropped file).
         decision.ignore()
         self.open_outside(uri)
+        return True
+
+    def on_permission_request(self, view, request):
+        # Dictation: the microphone, for Notes' own page (WebKitGTK refuses everything unless told otherwise,
+        # and has no prompt of its own). The page asks only when dictation is started. No camera, nothing else.
+        if (
+            isinstance(request, WebKit2.UserMediaPermissionRequest)
+            and origin(view.get_uri() or "") == origin(self.url)
+            and request.get_property("is-for-audio-device")
+            and not request.get_property("is-for-video-device")
+        ):
+            request.allow()
+        else:
+            request.deny()
         return True
 
     def on_create(self, view, action):

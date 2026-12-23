@@ -1840,6 +1840,8 @@ html[data-scrollbars="thin"], html[data-scrollbars="thin"] * { scrollbar-width: 
 .dict-bar[hidden] { display: none; }
 .dict-dot { width: 10px; height: 10px; flex: none; border-radius: 50%; background: var(--bad); animation: pulse 1.2s ease-in-out infinite; }
 .dict-bar.finishing .dict-dot { background: var(--accent); }
+/* Catching up can take a while: small, and clear of the messages in the corner. */
+.dict-bar.finishing { max-width: min(480px, calc(100vw - 24px)); }
 .dict-state { font-weight: 600; white-space: nowrap; }
 .dict-time { font-family: var(--mono); font-size: 12px; color: var(--muted); white-space: nowrap; }
 .dict-level { width: 54px; height: 6px; flex: none; border-radius: 3px; background: var(--panel-2); overflow: hidden; }
