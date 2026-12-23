@@ -44,13 +44,17 @@ test("music genres: merging keeps each artist's latest setting, the same either 
   assert.deepEqual(mergeGenres(b, a), want);
   // Taking them all off later wins over an older setting elsewhere.
   assert.deepEqual(mergeGenres({ X: { genres: ["Jazz"], at: 1 } }, { X: { genres: [], at: 2 } }), { X: { genres: [], at: 2 } });
+  // Put back to "not given any" (null): kept as that, through the file too, and wins over an older setting.
+  const back: GenreMap = { X: { genres: null, at: 2 } };
+  assert.deepEqual(mergeGenres({ X: { genres: [], at: 1 } }, back), back);
+  assert.deepEqual(parseGenres(formatGenres(back)), back);
   // A tie is settled the same way whichever comes first.
   const t1 = { genres: ["A"], at: 3 };
   const t2 = { genres: ["B"], at: 3 };
   assert.equal(laterGenres(t1, t2), laterGenres(t2, t1));
   // Merging doesn't share arrays with its inputs.
   const merged = mergeGenres(a);
-  merged.Radiohead.genres.push("Changed");
+  merged.Radiohead.genres!.push("Changed");
   assert.deepEqual(a.Radiohead.genres, ["Rock"]);
 });
 

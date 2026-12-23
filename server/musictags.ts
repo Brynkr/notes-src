@@ -150,13 +150,37 @@ export const GENRES = [
   "Pop-Folk", "Eurodance", "Dream", "Southern Rock", "Comedy", "Cult", "Gangsta", "Top 40", "Christian Rap", "Pop/Funk", "Jungle", "Native American",
   "Cabaret", "New Wave", "Psychedelic", "Rave", "Showtunes", "Trailer", "Lo-Fi", "Tribal", "Acid Punk", "Acid Jazz", "Polka", "Retro", "Musical",
   "Rock & Roll", "Hard Rock",
+  // Winamp's additions, which nearly every tagger writes too.
+  "Folk", "Folk-Rock", "National Folk", "Swing", "Fast Fusion", "Bebop", "Latin", "Revival", "Celtic", "Bluegrass", "Avantgarde", "Gothic Rock",
+  "Progressive Rock", "Psychedelic Rock", "Symphonic Rock", "Slow Rock", "Big Band", "Chorus", "Easy Listening", "Acoustic", "Humour", "Speech", "Chanson",
+  "Opera", "Chamber Music", "Sonata", "Symphony", "Booty Bass", "Primus", "Porn Groove", "Satire", "Slow Jam", "Club", "Tango", "Samba", "Folklore",
+  "Ballad", "Power Ballad", "Rhythmic Soul", "Freestyle", "Duet", "Punk Rock", "Drum Solo", "A Cappella", "Euro-House", "Dance Hall", "Goa", "Drum & Bass",
+  "Club-House", "Hardcore Techno", "Terror", "Indie", "BritPop", "Afro-Punk", "Polsk Punk", "Beat", "Christian Gangsta Rap", "Heavy Metal", "Black Metal",
+  "Crossover", "Contemporary Christian", "Christian Rock", "Merengue", "Salsa", "Thrash Metal", "Anime", "JPop", "Synthpop", "Abstract", "Art Rock",
+  "Baroque", "Bhangra", "Big Beat", "Breakbeat", "Chillout", "Downtempo", "Dub", "EBM", "Eclectic", "Electro", "Electroclash", "Emo", "Experimental",
+  "Garage", "Global", "IDM", "Illbient", "Industro-Goth", "Jam Band", "Krautrock", "Leftfield", "Lounge", "Math Rock", "New Romantic", "Nu-Breakz",
+  "Post-Punk", "Post-Rock", "Psytrance", "Shoegaze", "Space Rock", "Trop Rock", "World Music", "Neoclassical", "Audiobook", "Audio Theatre",
+  "Neue Deutsche Welle", "Podcast", "Indie Rock", "G-Funk", "Dubstep", "Garage Rock", "Psybient",
 ];
 
+/** A song can have several genres: all of them, as "Ambient; Electronic". One is kept just as it's written. */
+function genreList(values: (string | undefined)[]): string | undefined {
+  const all = values.flatMap((v) => (v ?? "").split("\u0000")).map((v) => v.trim()).filter(Boolean);
+  return [...new Set(all)].join("; ") || undefined;
+}
+
+/** ID3's genre: names or numbers ("17", "(17)"), several of them ("(26)(52)", or one after another), and a number with a name after it. */
 function genreName(g: string | undefined): string | undefined {
-  if (!g) return undefined;
-  const t = g.replace(/^\((\d+)\)/, (_m, n: string) => (GENRES[Number(n)] ?? "") + " ").trim();
-  if (/^\d+$/.test(t)) return GENRES[Number(t)];
-  return t || undefined;
+  return genreList(
+    (g ?? "").split("\u0000").flatMap((part) => {
+      const names: (string | undefined)[] = [];
+      const rest = part.trim().replace(/^(?:\(\d+\))+/, (codes) => {
+        for (const n of codes.match(/\d+/g)!) names.push(GENRES[Number(n)]);
+        return "";
+      });
+      return [...names, /^\d+$/.test(rest) ? GENRES[Number(rest)] : rest];
+    }),
+  );
 }
 
 export const syncsafe = (b: Buffer, o: number) => ((b[o] & 0x7f) << 21) | ((b[o + 1] & 0x7f) << 14) | ((b[o + 2] & 0x7f) << 7) | (b[o + 3] & 0x7f);
@@ -290,7 +314,7 @@ async function parseId3v2(src: Source, wantCover: boolean): Promise<{ parsed: Pa
   tags.track = num(pick("TRCK", "TRK"));
   tags.disc = num(pick("TPOS", "TPA"));
   tags.year = year(pick("TDRC", "TYER", "TYE", "TDOR"));
-  tags.genre = genreName(pick("TCON", "TCO"));
+  tags.genre = genreName(text.TCON ?? text.TCO);
   const ms = num(pick("TLEN", "TLE"));
   if (ms) tags.duration = ms / 1000;
   return { parsed: { tags: dropEmpty(tags), cover }, end };
@@ -369,6 +393,7 @@ function vorbisComments(b: Buffer, at: number, tags: TrackTags, wantCover: boole
   const count = b.readUInt32LE(at);
   at += 4;
   const c: Record<string, string> = {};
+  const genres: string[] = [];
   for (let i = 0; i < count && at + 4 <= b.length; i++) {
     const len = b.readUInt32LE(at);
     at += 4;
@@ -389,7 +414,9 @@ function vorbisComments(b: Buffer, at: number, tags: TrackTags, wantCover: boole
       continue;
     }
     if (len > 64 * 1024) continue;
-    if (c[key] === undefined) c[key] = kv.subarray(eq + 1).toString("utf8");
+    const value = kv.subarray(eq + 1).toString("utf8");
+    if (key === "GENRE") genres.push(value);
+    else if (c[key] === undefined) c[key] = value;
   }
   tags.title ??= clean(c.TITLE ?? "");
   tags.artist ??= clean(c.ARTIST ?? "");
@@ -398,7 +425,7 @@ function vorbisComments(b: Buffer, at: number, tags: TrackTags, wantCover: boole
   tags.track ??= num(c.TRACKNUMBER ?? c.TRACK);
   tags.disc ??= num(c.DISCNUMBER ?? c.DISC);
   tags.year ??= year(c.DATE ?? c.YEAR ?? c.ORIGINALDATE);
-  tags.genre ??= clean(c.GENRE ?? "");
+  tags.genre ??= genreList(genres);
   return cover;
 }
 
@@ -681,7 +708,8 @@ async function parseMp4(src: Source, wantCover: boolean): Promise<Parsed> {
         tags.year = year(str());
         break;
       case "©gen":
-        tags.genre = str();
+        // Several: one after another in the atom's data, or a data each.
+        tags.genre = genreList(atoms(moov, item.start, item.end).filter((a) => a.type === "data").map((a) => moov.subarray(a.start + 8, a.end).toString("utf8")));
         break;
       case "gnre":
         if (value.length >= 2) tags.genre = GENRES[value.readUInt16BE(0) - 1];

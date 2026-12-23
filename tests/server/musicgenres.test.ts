@@ -82,10 +82,14 @@ test("music genres: none is kept for an artist never given any (it takes off the
   await g.setRepo(repo);
   assert.deepEqual((await g.set({ Lorde: [] })).artists, { Lorde: [] });
   const { version } = await g.list();
-  await g.set({ Lorde: [] });
+  await g.set({ Lorde: [], Nobody: null });
   assert.equal((await g.list()).version, version, "the same again: no change");
-  await g.stop();
+  await g.flush();
   assert.deepEqual(parseGenres(repo.files["A.json"]).Lorde.genres, []);
+  // Back to not given: no longer listed, and kept as that, so an older file elsewhere doesn't bring "none" back.
+  assert.deepEqual((await g.set({ Lorde: null })).artists, {});
+  await g.stop();
+  assert.equal(parseGenres(repo.files["A.json"]).Lorde.genres, null);
 });
 
 test("music genres: a change here beats an older one from another computer, even with that computer's clock ahead", async () => {

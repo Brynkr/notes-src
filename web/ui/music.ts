@@ -14,8 +14,8 @@ import { hasNativeFolderPicker, pickFolderNatively, pickFoldersNatively } from "
 import { h, icons, toast } from "./dom.ts";
 import type { Repeat } from "./musicstore.ts";
 import { indexAfterMove, QUEUE_KEY, queueText, readSaved, STATE_KEY, stateText } from "./musicstore.ts";
-import { allGenres, artistOf, autoGenres, filterGenres, genreFilter, genreIndex, genreKey, genreTracks, isOwnGenre, newArtistName, NO_GENRE, outOfGenre, removeGenreChanges, renameArtistChanges, renameGenreChanges, spellGenre, suggestGenres, tagIndex, withGenre, withoutGenre, type Genre } from "./musicgenres.ts";
-import { FAMILIES, familyNamed } from "./genrefamilies.ts";
+import { allGenres, artistOf, autoGenres, filterGenres, genreFilter, genreIndex, genreKey, genreTracks, isOwnGenre, newArtistName, NO_GENRE, outOfGenre, removeGenreChanges, renameArtistChanges, renameGenreChanges, spellGenre, suggestGenres, tagIndex, withGenre, withoutGenre, type Genre, type GenreChanges } from "./musicgenres.ts";
+import { FAMILIES, familiesOfGenre, familyNamed } from "./genrefamilies.ts";
 import { cleanGenre } from "../../shared/musicgenres.ts";
 
 /** A song being dragged within the queue (our own type: panes and editors ignore it). Data: its place in the queue. */
@@ -813,6 +813,10 @@ export class LibraryView {
   private genre = "";
   /** What the genre box lists now, so it's only filled again when that changes. */
   private genreOptions = "";
+  /** Where the list was before a page (album, artist…) opened over it, and the tab it was: Back goes there. */
+  private listPlace: { view: View; scroll: number } | null = null;
+  private returning = false;
+  private drawnView: View = "albums";
   /** The genre whose page lists every artist (they're cut short at MAX_CHIPS). */
   private allArtistsOf = "";
   /** The last search made, and the tab it was made on (Enter in the search box goes back to it). */
@@ -1077,8 +1081,13 @@ export class LibraryView {
   private genreState() {
     const m = this.genreMemo;
     if (m && m.rev === this.genresRev && m.tracks === this.lib.tracks) return m;
-    const all = allGenres(this.genres.artists, this.made("autoGenres", () => autoGenres(this.lib.tracks)));
+    const all = allGenres(this.genres.artists, this.auto());
     return (this.genreMemo = { rev: this.genresRev, tracks: this.lib.tracks, all, idx: genreIndex(all, this.lib.tracks) });
+  }
+
+  /** Artists' genres by their songs' tags alone. */
+  private auto(): Record<string, string[]> {
+    return this.made("autoGenres", () => autoGenres(this.lib.tracks));
   }
 
   private genreIdx(): Map<string, Genre> {
@@ -1125,11 +1134,21 @@ export class LibraryView {
     this.genreSelect.hidden = !genres.length || this.view === "playlists" || this.view === "queue";
   }
 
+  /** An artist's genres after one was taken off: none left is "none", kept, only if their songs' tags say some (else tags added later count). */
+  private leftWith(artist: string, genres: string[]): string[] | null {
+    return genres.length || this.auto()[artist] ? genres : null;
+  }
+
   /** Set artists' genres: shown at once, then saved (the list is fetched again if that fails). `focus`: a field to put the cursor back in. */
-  private async setGenres(changes: Record<string, string[]>, focus?: string): Promise<void> {
+  private async setGenres(changes: GenreChanges, focus?: string): Promise<void> {
     if (!Object.keys(changes).length) return;
-    const artists = { ...this.genres.artists };
-    for (const [a, list] of Object.entries(changes)) artists[a] = list; // [] too: none, whatever their songs' tags say
+    const next = { ...this.genres.artists };
+    for (const [a, list] of Object.entries(changes)) {
+      if (list) next[a] = list; // [] too: none, whatever their songs' tags say
+      else delete next[a];
+    }
+    // In the server's order, so its answer is seen to be the same (and isn't drawn again).
+    const artists = Object.fromEntries(Object.keys(next).sort().map((a) => [a, next[a]]));
     this.genres = { ...this.genres, artists };
     this.genresRev++;
     this.renderKeepingFocus(focus);
@@ -1219,7 +1238,9 @@ export class LibraryView {
       this.body.scrollTop = 0;
     };
     for (const g of mine) {
-      row.append(this.chip("", g, `Open the ${g} playlist`, () => openGenre(g), this.genres.available ? () => void this.setGenres({ [artist]: withoutGenre(mine, genreKey(g)) }) : null, `Take ${g} off ${artist}`));
+      const broad = familiesOfGenre(g).filter((f) => genreKey(f) !== genreKey(g));
+      const title = `Open the ${g} playlist${broad.length ? ` (they're in ${broad.join(" and ")} too)` : ""}`;
+      row.append(this.chip("", g, title, () => openGenre(g), this.genres.available ? () => void this.setGenres({ [artist]: this.leftWith(artist, withoutGenre(mine, genreKey(g))) }) : null, `Take ${g} off ${artist}`));
     }
     if (mine.length && !Object.hasOwn(this.genres.artists, artist)) row.append(h("span", { class: "music-genres-note music-genres-auto", title: "Add or take off any that aren't right: the ones you leave are kept" }, "from the songs' tags"));
     if (!this.genres.available) {
@@ -1243,6 +1264,10 @@ export class LibraryView {
         h("span", { class: "music-genres-label music-genres-from" }, "From its songs' tags:"),
         ...fromTags.slice(0, 8).map((t) => h("button", { class: "btn btn-small music-genre-suggest", title: `Give ${artist} the genre ${t}`, onclick: () => add(t) }, `+ ${t}`)),
       );
+    }
+    const auto = this.auto()[artist];
+    if (auto && Object.hasOwn(this.genres.artists, artist)) {
+      row.append(h("button", { class: "btn btn-small music-genre-reset", title: `Undo your changes to ${artist}'s genres: ${auto.join(", ")}`, onclick: () => void this.setGenres({ [artist]: null }) }, "Use the songs' tags"));
     }
     return row;
   }
@@ -1360,7 +1385,7 @@ export class LibraryView {
             this.render();
             this.body.scrollTop = 0;
           },
-          editable ? () => void this.setGenres({ [a]: outOfGenre(this.genresOf(a), key) }) : null,
+          editable ? () => void this.setGenres({ [a]: this.leftWith(a, outOfGenre(this.genresOf(a), key)) }) : null,
           `Take ${a} out of ${name}`,
         ),
       );
@@ -1448,7 +1473,7 @@ export class LibraryView {
   /** Take a genre off every artist (with Undo); back to the playlists. */
   private deleteGenre(name: string): void {
     const key = genreKey(name);
-    const before: Record<string, string[]> = {};
+    const before: GenreChanges = {};
     const changes = removeGenreChanges(this.genres.artists, key);
     for (const a of Object.keys(changes)) before[a] = this.genres.artists[a].slice();
     this.detail = null;
@@ -1497,6 +1522,7 @@ export class LibraryView {
 
   private back(): void {
     this.detail = null;
+    this.returning = true;
     this.render();
   }
 
@@ -1648,7 +1674,15 @@ export class LibraryView {
     this.layoutBtn.hidden = !(this.view === "albums" || this.detail?.kind === "artist");
     this.fillGenreSelect();
     this.renderStatus();
-    const scroll = this.body.scrollTop;
+    let scroll = this.body.scrollTop;
+    // A page opens over a list: Back returns to where the list was.
+    if (this.detail) this.listPlace ??= { view: this.drawnView, scroll };
+    else {
+      if (this.returning && this.listPlace?.view === this.view) scroll = this.listPlace.scroll;
+      this.listPlace = null;
+    }
+    this.returning = false;
+    this.drawnView = this.view;
     for (const o of this.observers) o.disconnect();
     this.observers = [];
     this.fillers = [];
@@ -1765,8 +1799,18 @@ export class LibraryView {
     return folder ? (several ? `${top}/${folder}` : folder) : several ? top : "(top folder)";
   }
 
+  /** Nothing to list. Searching inside one genre says so, and offers the rest if it's there. */
   private emptyResult(): HTMLElement {
-    return h("div", { class: "music-empty" }, h("p", {}, "Nothing matches."));
+    const inGenre = !this.detail && this.query && this.genreSongs();
+    if (!inGenre) return h("div", { class: "music-empty" }, h("p", {}, "Nothing matches."));
+    const name = this.genre === NO_GENRE ? "the songs with no genre" : (this.genreIdx().get(this.genre)?.name ?? "this genre");
+    const words = this.query.split(/\s+/);
+    const elsewhere = (this.memo.hay ??= this.lib.tracks.map(haystack)).some((s) => words.every((w) => s.includes(w)));
+    const all = () => {
+      this.genre = "";
+      this.render();
+    };
+    return h("div", { class: "music-empty" }, h("p", {}, `Nothing in ${name} matches.`), elsewhere ? h("button", { class: "btn music-search-all", onclick: all }, "Search all genres") : null);
   }
 
   private albumList(albums: Album[]): HTMLElement {
@@ -1836,7 +1880,7 @@ export class LibraryView {
     // An artist's genres follow them to their new name.
     if (renamed && to && to !== renamed) {
       if (!this.genresLoaded) await this.refreshGenres();
-      void this.setGenres(renameArtistChanges(this.genres.artists, renamed, to));
+      void this.setGenres(renameArtistChanges(this.genres.artists, renamed, to, this.auto()));
     }
     await this.refresh();
     // That page may have emptied (the edited song moved to another album): back to where its songs went.

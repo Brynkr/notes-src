@@ -9,8 +9,10 @@
 // sync merges the file with `mergeGenres` (server/sync.ts).
 //
 // Latest change wins, artist by artist: an artist's genres as a whole carry the
-// time they were set. An artist whose genres were all taken off is kept, with no
-// genres and that time, so an older file elsewhere doesn't bring them back.
+// time they were set. An artist whose genres were all taken off is kept, with none
+// and that time: an older file elsewhere doesn't bring them back, and the page doesn't
+// read any from their songs' tags. One put back to their songs' tags (or renamed) is
+// kept too, as null: not given any.
 //
 // The file is one line of JSON, so two versions never merge line by line into
 // something that isn't JSON.
@@ -23,8 +25,8 @@ export const MAX_ARTIST_LENGTH = 300;
 export const MAX_GENRES_PER_ARTIST = 30;
 
 export interface ArtistGenres {
-  /** In the order they were given; none = taken off (kept for its time). */
-  genres: string[];
+  /** In the order they were given; [] = none, whatever their songs' tags say; null = not given any (kept for its time). */
+  genres: string[] | null;
   /** When they were set (ms). */
   at: number;
 }
@@ -79,7 +81,7 @@ export function parseGenres(text: string | null | undefined): GenreMap {
     // [at, [genres…]]
     const artist = cleanArtist(name);
     if (!artist || artist !== name || !Array.isArray(e) || !num(e[0])) continue;
-    out[artist] = { at: num(e[0]), genres: cleanGenres(e[1]) };
+    out[artist] = { at: num(e[0]), genres: e[1] === null ? null : cleanGenres(e[1]) };
   }
   return out;
 }
@@ -106,7 +108,7 @@ export function mergeGenres(...all: GenreMap[]): GenreMap {
   for (const m of all) {
     for (const [artist, e] of Object.entries(m)) {
       const had = out[artist];
-      out[artist] = had ? laterGenres(had, e) : { at: e.at, genres: e.genres.slice() };
+      out[artist] = had ? laterGenres(had, e) : { at: e.at, genres: e.genres?.slice() ?? null };
     }
   }
   return out;

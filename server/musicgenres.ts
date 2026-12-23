@@ -99,7 +99,10 @@ export class MusicGenres {
   async list(): Promise<MusicGenresDto> {
     await this.ready();
     const artists: Record<string, string[]> = {};
-    for (const a of Object.keys(this.map).sort()) artists[a] = this.map[a].genres.slice();
+    for (const a of Object.keys(this.map).sort()) {
+      const { genres } = this.map[a];
+      if (genres) artists[a] = genres.slice();
+    }
     return { version: this.version, available: !!this.repo, synced: !!this.repo?.synced, artists };
   }
 
@@ -113,15 +116,15 @@ export class MusicGenres {
     return this.json;
   }
 
-  /** Set the genres of each artist given (an empty list: none, whatever their songs' tags say). */
+  /** Set the genres of each artist given ([]: none, whatever their songs' tags say; null: not given any, so the tags' ones again). */
   async set(changes: unknown): Promise<MusicGenresDto> {
     if (!changes || typeof changes !== "object" || Array.isArray(changes)) throw new GenreError(400, "Which artists, and which genres?");
     const entries = Object.entries(changes as Record<string, unknown>);
     if (!entries.length || entries.length > MAX_CHANGES) throw new GenreError(400, "Which artists, and which genres?");
-    const wanted: [string, string[]][] = entries.map(([name, list]) => {
+    const wanted: [string, string[] | null][] = entries.map(([name, list]) => {
       const artist = cleanArtist(name);
-      if (!artist || !Array.isArray(list)) throw new GenreError(400, `Not an artist and genres: ${String(name).slice(0, 80)}`);
-      return [artist, cleanGenres(list)];
+      if (!artist || !(list === null || Array.isArray(list))) throw new GenreError(400, `Not an artist and genres: ${String(name).slice(0, 80)}`);
+      return [artist, list && cleanGenres(list)];
     });
     await this.ready();
     if (!this.repo) throw new GenreError(409, "Genres are kept in the notes folder: set one up in Settings first.");
@@ -129,7 +132,7 @@ export class MusicGenres {
     for (const [artist, genres] of wanted) {
       const had = this.map[artist];
       // "None" is kept for an artist not given any before too: it takes off the ones the page reads from their songs' tags.
-      if (had && JSON.stringify(had.genres) === JSON.stringify(genres)) continue;
+      if (JSON.stringify(had?.genres ?? null) === JSON.stringify(genres)) continue;
       // Always after the setting it replaces, so it wins even if that came from a computer whose clock is ahead.
       this.map[artist] = { genres, at: Math.max(Date.now(), (had?.at ?? 0) + 1) };
       any = true;

@@ -194,7 +194,32 @@ describe("music library", () => {
     );
   });
 
-  test("several folders: all their songs, each file once, ids that don't depend on the list; the old one-folder cache still counts", async () => {
+  test("every genre of a song is read: several values, several numbers, Winamp's numbers", async () => {
+    const mp3 = (version: 3 | 4, genre: string) => Buffer.concat([id3Tag(version, [["TCON", id3Text(genre)]]), mp3Frames(10)]);
+    await withFiles(
+      {
+        "a.flac": flac(1, ["TITLE=A", "GENRE=Ambient", "GENRE=Electronic"]),
+        "b.mp3": mp3(4, "Ambient\u0000Electronic\u0000"),
+        "c.mp3": mp3(3, "(26)(52)"),
+        "d.mp3": mp3(3, "(80)"),
+        "e.mp3": mp3(4, "17\u000026"),
+        "f.mp3": mp3(3, "(4)Eurodisco"),
+        "g.mp3": mp3(3, "Rap/Hip Hop"),
+      },
+      async (dir) => {
+        const genre = async (f: string) => (await readTags(path.join(dir, f))).genre;
+        assert.equal(await genre("a.flac"), "Ambient; Electronic");
+        assert.equal(await genre("b.mp3"), "Ambient; Electronic");
+        assert.equal(await genre("c.mp3"), "Ambient; Electronic");
+        assert.equal(await genre("d.mp3"), "Folk");
+        assert.equal(await genre("e.mp3"), "Rock; Ambient");
+        assert.equal(await genre("f.mp3"), "Disco; Eurodisco");
+        assert.equal(await genre("g.mp3"), "Rap/Hip Hop");
+      },
+    );
+  });
+
+  test("several folders: all their songs, each file once, ids that don't depend on the list; a cache from an older version is read again", async () => {
     await withFiles(
       {
         "A/Lab/Tests/01 - Beep.wav": wav(1, { title: "Beep", artist: "Lab", album: "Tests", track: 1 }),
@@ -204,8 +229,8 @@ describe("music library", () => {
       async (dir) => {
         const [a, b, inner] = [path.join(dir, "A"), path.join(dir, "B"), path.join(dir, "A", "Inner")];
         const cacheFile = path.join(dir, "cache.json");
-        // A cache from before (one folder): its tags are used for that folder.
-        fs.writeFileSync(cacheFile, JSON.stringify({ folder: path.resolve(b), entries: { "Owls/Night/01 - Hoot.wav": { ...(() => { const st = fs.statSync(path.join(b, "Owls/Night/01 - Hoot.wav")); return { mtime: st.mtimeMs, size: st.size }; })(), tags: { title: "Cached hoot" } } } }));
+        // A cache from before every genre was read: its tags aren't used.
+        fs.writeFileSync(cacheFile, JSON.stringify({ version: 2, roots: { [path.resolve(b)]: { "Owls/Night/01 - Hoot.wav": { ...(() => { const st = fs.statSync(path.join(b, "Owls/Night/01 - Hoot.wav")); return { mtime: st.mtimeMs, size: st.size }; })(), tags: { title: "Cached hoot" } } } } }));
         let versions: number[] = [];
         const lib = new MusicLibrary({ cacheFile, onChange: (v) => versions.push(v) });
         lib.setFolders([a, b, inner, a]);
@@ -213,8 +238,8 @@ describe("music library", () => {
         const l = lib.list();
         assert.deepEqual(l.folders, [a, b, inner].map((f) => path.resolve(f)), "each folder once");
         assert.equal(l.folder, path.resolve(a));
-        assert.deepEqual(l.tracks.map((t) => t.title).sort(), ["Beep", "Boop", "Cached hoot"], "Inner's song once, though it's under A too");
-        const hoot = l.tracks.find((t) => t.title === "Cached hoot")!;
+        assert.deepEqual(l.tracks.map((t) => t.title).sort(), ["Beep", "Boop", "Hoot"], "Inner's song once, though it's under A too");
+        const hoot = l.tracks.find((t) => t.title === "Hoot")!;
         assert.equal(hoot.root, 1);
         assert.equal(lib.file(hoot.id), path.join(path.resolve(b), "Owls", "Night", "01 - Hoot.wav"));
         assert.ok(versions.length >= 2 && versions.every((v, i) => i === 0 || v > versions[i - 1]), "versions only go up");

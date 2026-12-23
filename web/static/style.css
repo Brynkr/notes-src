@@ -1418,8 +1418,8 @@ html[data-motion="off"] .np-play.np-loading::after { animation: none; border-rig
 .statusbar .machine { white-space: nowrap; }
 /* Gives way first when the header is tight (its line wraps by the 110px, then the box grows). */
 .music-search { flex: 1000 1 110px; min-width: 110px; max-width: 220px; height: 30px; }
-.music-sort { height: 30px; font: 12.5px var(--ui-font); color: var(--ink); background: var(--bg); border: 1px solid var(--line); border-radius: var(--r-sm); padding: 0 6px; }
-.music-genre-filter { height: 30px; max-width: 160px; font: 12.5px var(--ui-font); color: var(--ink); background: var(--bg); border: 1px solid var(--line); border-radius: var(--r-sm); padding: 0 6px; }
+.music-sort, .music-genre-filter { height: 30px; font: 12.5px var(--ui-font); color: var(--ink); background: var(--bg); border: 1px solid var(--line); border-radius: var(--r-sm); padding: 0 6px; }
+.music-genre-filter { max-width: 160px; }
 .music-genre-filter.on { border-color: var(--accent); }
 .music-status { display: flex; align-items: center; gap: 8px; padding: 6px 14px; font-size: 12px; color: var(--muted); border-bottom: 1px solid var(--divider); min-width: 0; }
 .music-status .spacer { flex: 1; }
@@ -1477,7 +1477,7 @@ html[data-motion="off"] .np-play.np-loading::after { animation: none; border-rig
 .music-genre-chip .icon-btn svg { width: 11px; height: 11px; }
 .music-pick .text-input { width: 180px; height: 26px; padding: 2px 8px; font-size: 12px; }
 .music-genre-suggest { padding: 2px 8px; font-size: 12px; }
-.music-genre-more { padding: 2px 8px; font-size: 12px; }
+.music-genre-more, .music-genre-reset { padding: 2px 8px; font-size: 12px; }
 .music-genre-add-all { padding: 2px 8px; font-size: 12px; }
 .music-genre-tagged { margin: -6px 0 16px; }
 .music-genre-rename-input { width: min(360px, 100%); height: 34px; margin: 0 0 4px; font-size: 18px; font-weight: 600; }

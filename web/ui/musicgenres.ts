@@ -27,7 +27,7 @@ export interface Genre {
 export const genreKey = (name: string): string => (familyNamed(name) ?? name).toLowerCase();
 
 /** The album artist of compilations: not an artist, so its songs go by who sings them. */
-export const isVarious = (artist: string): boolean => /^(?:various(?: artists)?|v\.?a\.?|varios(?: artistas)?|artisti vari)$/i.test(artist);
+export const isVarious = (artist: string): boolean => /^(?:various(?: artists?)?|v\.?\/?a\.?|aa\.? ?vv\.?|varios(?: artistas| int[eé]rpretes)?|artisti vari|verschiedene(?: interpreten| künstler)?|artistes divers|diverse(?: artister| artiesten)?)$/i.test(artist);
 
 /** A genre fewer than this share of an artist's tagged songs say isn't one of theirs (a mistagged song, a one-off). */
 const AUTO_SHARE = 0.2;
@@ -187,10 +187,17 @@ export function isOwnGenre(g: Genre, given: Record<string, string[]>): boolean {
   });
 }
 
-/** The changes (artist → genres) that take a genre off every artist. */
-export function removeGenreChanges(artists: Record<string, string[]>, key: string): Record<string, string[]> {
-  const out: Record<string, string[]> = {};
-  for (const [a, list] of Object.entries(artists)) if (list.some((g) => genreKey(g) === key)) out[a] = withoutGenre(list, key);
+/** Changes to save: artist → their genres, or null for not given any (their songs' tags say). */
+export type GenreChanges = Record<string, string[] | null>;
+
+/** The changes (artist → genres) that take a genre off every artist. One left with none goes back to their songs' tags: deleting a playlist doesn't say they have no genre. */
+export function removeGenreChanges(artists: Record<string, string[]>, key: string): GenreChanges {
+  const out: GenreChanges = {};
+  for (const [a, list] of Object.entries(artists)) {
+    if (!list.some((g) => genreKey(g) === key)) continue;
+    const left = withoutGenre(list, key);
+    out[a] = left.length ? left : null;
+  }
   return out;
 }
 
@@ -223,11 +230,17 @@ export function newArtistName(before: MusicTrackDto[], after: MusicTrackDto[], f
   return null;
 }
 
-/** The changes that move the genres an artist was given to their new name (after Rename artist…), joined with any the new name was given. "None" moves too. */
-export function renameArtistChanges(artists: Record<string, string[]>, from: string, to: string): Record<string, string[]> {
+/**
+ * The changes that move the genres an artist was given to their new name (after Rename artist…), joined with
+ * the ones that name has already (given, else `auto`: from its own songs' tags). "None" moves only to a name with no
+ * genres of its own. The old name is left as not given any, should songs come under it again.
+ */
+export function renameArtistChanges(artists: Record<string, string[]>, from: string, to: string, auto: Record<string, string[]> = {}): GenreChanges {
   const had = artists[from];
-  if (!had || from === to || (!had.length && artists[to])) return {};
-  let next = (artists[to] ?? []).slice();
+  if (!had || from === to) return {};
+  const own = artists[to] ?? auto[to];
+  if (!had.length && own) return { [from]: null };
+  let next = (own ?? []).slice();
   for (const g of had) next = withGenre(next, g);
-  return { [from]: [], [to]: next };
+  return { [from]: null, [to]: next };
 }

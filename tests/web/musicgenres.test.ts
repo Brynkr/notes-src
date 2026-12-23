@@ -9,6 +9,7 @@ import {
   genreIndex,
   genreTracks,
   isOwnGenre,
+  isVarious,
   newArtistName,
   NO_GENRE,
   outOfGenre,
@@ -87,6 +88,8 @@ test("a genre filter counts the same songs it lets through, singers on others' a
   assert.equal(lib.filter(jazz.song).length, 3);
   assert.equal(idx.get("jazz")!.songs, 3);
   assert.deepEqual(["X", "Y", "Various Artists"].filter(jazz.artist), ["Y", "Various Artists"]);
+  for (const v of ["Various", "various artist", "VA", "V.A.", "Verschiedene Interpreten", "Artistes divers"]) assert.equal(isVarious(v), true, v);
+  for (const a of ["Varius", "Diversion", "Vada"]) assert.equal(isVarious(a), false, a);
 });
 
 test("changing broad genres: out of one is out of its narrower ones; only the owner's own can be renamed or deleted", () => {
@@ -126,14 +129,16 @@ test("genre spelling and changes: add, take off, rename (merging), delete, follo
   assert.deepEqual(withGenre(["Rock"], "ROCK"), ["Rock"]);
   assert.deepEqual(withGenre(["Rock"], "Pop"), ["Rock", "Pop"]);
   assert.deepEqual(withoutGenre(["Rock", "Pop"], "rock"), ["Pop"]);
-  assert.deepEqual(removeGenreChanges(artists, "electronic"), { Radiohead: ["Rock"], Bjork: [] });
+  assert.deepEqual(removeGenreChanges(artists, "electronic"), { Radiohead: ["Rock"], Bjork: null }, "left with none: back to the songs' tags");
   assert.deepEqual(renameGenreChanges(artists, "electronic", "Electronica"), { Radiohead: ["Rock", "Electronica"], Bjork: ["Electronica"] });
   // Renamed into a genre an artist already has: one of it.
   assert.deepEqual(renameGenreChanges(artists, "electronic", "Rock"), { Radiohead: ["Rock"], Bjork: ["Rock"] });
-  assert.deepEqual(renameArtistChanges(artists, "Bjork", "Björk"), { Bjork: [], Björk: ["Electronic"] });
-  assert.deepEqual(renameArtistChanges({ ...artists, Björk: ["Pop"] }, "Bjork", "Björk"), { Bjork: [], Björk: ["Pop", "Electronic"] });
-  assert.deepEqual(renameArtistChanges({ Bjork: [] }, "Bjork", "Björk"), { Bjork: [], Björk: [] }, "none stays none");
-  assert.deepEqual(renameArtistChanges({ Bjork: [], Björk: ["Pop"] }, "Bjork", "Björk"), {});
+  assert.deepEqual(renameArtistChanges(artists, "Bjork", "Björk"), { Bjork: null, Björk: ["Electronic"] });
+  assert.deepEqual(renameArtistChanges({ ...artists, Björk: ["Pop"] }, "Bjork", "Björk"), { Bjork: null, Björk: ["Pop", "Electronic"] });
+  assert.deepEqual(renameArtistChanges({ Bjork: ["Art pop"] }, "Bjork", "Björk", { Björk: ["Ambient"] }), { Bjork: null, Björk: ["Ambient", "Art pop"] }, "the new name keeps the ones its own songs' tags say");
+  assert.deepEqual(renameArtistChanges({ Bjork: [] }, "Bjork", "Björk", { Björk: ["Ambient"] }), { Bjork: null }, "none doesn't wipe them");
+  assert.deepEqual(renameArtistChanges({ Bjork: [] }, "Bjork", "Björk"), { Bjork: null, Björk: [] }, "none stays none");
+  assert.deepEqual(renameArtistChanges({ Bjork: [], Björk: ["Pop"] }, "Bjork", "Björk"), { Bjork: null });
   assert.deepEqual(renameArtistChanges(artists, "Nobody", "Someone"), {});
   assert.deepEqual(renameArtistChanges(artists, "Lorde", "Lorde"), {});
 });

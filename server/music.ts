@@ -43,9 +43,12 @@ interface CacheEntry {
   tags: TrackTags;
 }
 
-/** Cached tags per music folder, then per file inside it. (Before: one folder, `{ folder, entries }`.) */
+/** Which tags are read from a file: a cache from another version is made again (3: every genre of a song, not only its first). */
+const CACHE_VERSION = 3;
+
+/** Cached tags per music folder, then per file inside it. */
 interface CacheFile {
-  version: 2;
+  version: typeof CACHE_VERSION;
   roots: Record<string, Record<string, CacheEntry>>;
   /** Each folder's pictures (cover.jpg…) as last seen: names, times and sizes, hashed. A change renews the covers' token. */
   pictures?: Record<string, string>;
@@ -330,10 +333,8 @@ export class MusicLibrary {
 
   private readCache(): Record<string, Record<string, CacheEntry>> {
     try {
-      const c = JSON.parse(fs.readFileSync(this.cacheFile, "utf8")) as Partial<CacheFile> & { folder?: unknown; entries?: unknown };
-      if (c.roots && typeof c.roots === "object") return c.roots;
-      // The one-folder cache from before: still good for that folder.
-      if (typeof c.folder === "string" && c.entries && typeof c.entries === "object") return { [c.folder]: c.entries as Record<string, CacheEntry> };
+      const c = JSON.parse(fs.readFileSync(this.cacheFile, "utf8")) as Partial<CacheFile>;
+      if (c.version === CACHE_VERSION && c.roots && typeof c.roots === "object") return c.roots;
     } catch {
       /* none yet */
     }
@@ -344,7 +345,7 @@ export class MusicLibrary {
     try {
       fs.mkdirSync(path.dirname(this.cacheFile), { recursive: true });
       const tmp = this.cacheFile + ".tmp";
-      fs.writeFileSync(tmp, JSON.stringify({ version: 2, roots, pictures } satisfies CacheFile));
+      fs.writeFileSync(tmp, JSON.stringify({ version: CACHE_VERSION, roots, pictures } satisfies CacheFile));
       fs.renameSync(tmp, this.cacheFile);
     } catch {
       /* only a cache */

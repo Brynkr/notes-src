@@ -53,6 +53,56 @@ test("tags of several genres, other languages and names made of other genres' wo
     "Música Clásica": "Classical",
     "Video Game Music": "Soundtrack",
     Electro: "Electronic",
+    // Separate genres stay separate, whatever they'd mean in one name.
+    "Ambient; Techno": "Ambient+Electronic",
+    "Ambient/Techno": "Ambient+Electronic",
+    "Alternative/Rap": "Alternative+Hip-Hop",
+    "Pop/Rap": "Hip-Hop+Pop",
+    "Country; Rap": "Country+Hip-Hop",
+    "Folk; Metal": "Folk+Metal",
+    "Pop/Punk": "Pop+Punk",
+    "Indie; R&B": "Alternative+R&B",
+    "Folk, World, & Country": "Country+Folk+World",
+    "Drum'n'Bass": "Electronic",
+    "Drum 'n' Bass": "Electronic",
+    "Rock'n'Roll": "Rock",
+    "R'n'B": "R&B",
+    "Rhythm 'n' Blues": "R&B",
+    "Lo-Fi Hip Hop": "Hip-Hop",
+    "Hip Hop Alternativo": "Hip-Hop",
+    "Liquid Funk": "Electronic",
+    "Dance Hall": "Reggae",
+    "Boogie-Woogie": "Blues",
+    "Western Swing": "Country",
+    "Reggae Fusion": "Reggae",
+    "Spiritual Jazz": "Jazz",
+    "Vocal Jazz": "Jazz",
+    "Traditional Pop": "Pop",
+    "Prog Metal": "Metal",
+    "Progressive Folk": "Folk",
+    "Garage Rock": "Rock",
+    "UK Garage": "Electronic",
+    Eurodance: "Electronic",
+    Darkwave: "Electronic",
+    Gothic: "Rock",
+    Showtunes: "Soundtrack",
+    Vocal: "Pop",
+    Ethnic: "World",
+    Polka: "World",
+    AlternRock: "Alternative+Rock",
+    "Hard Bop": "Jazz",
+    Urban: "Hip-Hop+R&B",
+    Soca: "World",
+    Banda: "Latin",
+    "Banda sonora": "Soundtrack",
+    Deutschrap: "Hip-Hop",
+    Indierock: "Alternative+Rock",
+    Punkrock: "Punk+Rock",
+    Filmmusik: "Soundtrack",
+    "Klassische Musik": "Classical",
+    Volksmusik: "Folk",
+    Hörbuch: "Spoken Word",
+    Weihnachtslieder: "Holiday",
     Unknown: "",
     Other: "",
     "": "",
@@ -66,5 +116,10 @@ test("genres the owner gives: narrower ones are in their family, their own names
   assert.equal(genre("90s rap"), "Hip-Hop");
   assert.equal(genre("Soul"), "R&B");
   assert.equal(genre("Deep House"), "Electronic");
-  for (const own of ["House party", "Night music", "Kids' road trip", "Gym", "Rock climbing", "music"]) assert.equal(genre(own), "", own);
+  // A made-up name with a genre in it is in that genre; one that only shares a word isn't.
+  assert.equal(genre("Kiwi hip hop"), "Hip-Hop");
+  assert.equal(genre("Sad rap songs"), "Hip-Hop");
+  assert.equal(genre("Aussie rock"), "Rock");
+  assert.equal(genre("Liquid DnB"), "Electronic");
+  for (const own of ["Open house", "My kids", "House party", "Night music", "Kids' road trip", "Gym", "Rock climbing", "music"]) assert.equal(genre(own), "", own);
 });

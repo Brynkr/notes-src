@@ -874,6 +874,30 @@ try {
     await page.click('.music-row[data-artist="Lab"]');
     await page.click("xpath/.//button[contains(@class,'music-genre-suggest')][contains(., 'Hip-Hop')]");
     await waitFor(async () => (await chips(".music-genres .music-genre-chip")) === "Night music,Hip-Hop", "offered from its songs' tags");
+    // Or all the changes undone: only what the tags say.
+    await page.click(".music-genre-reset");
+    await waitFor(async () => (await chips(".music-genres .music-genre-chip")) === "Hip-Hop", "back to its songs' tags");
+    assert.equal(await page.$(".music-genre-reset"), null);
+    await waitFor(() => /"Lab":\[\d+,null\]/.test(genreFile()), "kept as not given any", 8000);
+    // A search inside a genre that only matches outside it says so, and offers the rest.
+    await page.click('.music-tabs [data-view="songs"]');
+    await page.select(".music-genre-filter", "hip-hop");
+    await page.type(".music-search", "owl");
+    await page.waitForSelector(".music-search-all");
+    assert.match(await page.$eval(".music-empty", (e) => e.textContent), /Nothing in Hip-Hop matches\./);
+    await page.click(".music-search-all");
+    await waitFor(async () => (await titles()) === "Hoot", "every genre searched");
+    await page.click(".music-search");
+    await page.keyboard.press("Escape");
+    await waitFor(async () => (await titles()).split(",").length === 3, "everything again");
+    // "No genre" lists the artists without any.
+    await page.click('.music-tabs [data-view="artists"]');
+    await page.click('.music-row[data-artist="The Owls"]');
+    await page.click('.music-genres .music-genre-chip[data-name="Night music"] .music-genre-remove');
+    await page.keyboard.press("Escape");
+    await page.select(".music-genre-filter", " none");
+    await waitFor(async () => (await artistRows()).join() === "The Owls: 1 album · 1 song", "the artist with no genre");
+    await page.select(".music-genre-filter", "");
     // Back to the album for the steps below (they expect it in the queue).
     await page.click('.music-tabs [data-view="albums"]');
     await page.click('.music-card-play[title="Play Tests"]');
