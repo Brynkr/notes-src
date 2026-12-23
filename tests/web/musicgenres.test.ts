@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { MusicTrackDto } from "../../shared/types.ts";
 import {
+  addGenreChanges,
   allGenres,
   autoGenres,
   filterGenres,
@@ -16,6 +17,7 @@ import {
   removeGenreChanges,
   renameArtistChanges,
   renameGenreChanges,
+  sharedGenres,
   spellGenre,
   suggestGenres,
   tagGenres,
@@ -102,6 +104,14 @@ test("changing broad genres: out of one is out of its narrower ones; only the ow
   assert.equal(isOwnGenre(idx.get("jazz")!, given), false, "from tags");
   assert.equal(spellGenre(idx, "hip hop"), "Hip-Hop");
   assert.deepEqual(suggestGenres(["Alternative Rap", "Rap", "Jazz", "Seggae"], ["Jazz"]), ["Hip-Hop", "Seggae"]);
+});
+
+test("several artists at once: the genres they share, and giving one to those without it", () => {
+  const all: Record<string, string[]> = { A: ["Hip-Hop", "Jazz"], B: ["hip hop"], C: [] };
+  const of = (a: string) => all[a];
+  assert.deepEqual(sharedGenres(["A", "B", "C"], of), [{ name: "Hip-Hop", artists: 2 }, { name: "Jazz", artists: 1 }]);
+  assert.deepEqual(addGenreChanges(["A", "B", "C"], of, "Jazz"), { B: ["hip hop", "Jazz"], C: ["Jazz"] });
+  assert.deepEqual(addGenreChanges(["A", "B"], of, "Hip-Hop"), {}, "they have it already");
 });
 
 test("genre songs: listed under the artist or sung by them; none for no artists", () => {

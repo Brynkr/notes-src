@@ -898,6 +898,44 @@ try {
     await page.select(".music-genre-filter", " none");
     await waitFor(async () => (await artistRows()).join() === "The Owls: 1 album · 1 song", "the artist with no genre");
     await page.select(".music-genre-filter", "");
+    // Several artists at once: ticked, or Shift+click from the last one; a genre to all of them, taken off again, Undo.
+    const pickBar = () => page.$eval(".music-pick-bar", (e) => (e.hidden ? "" : e.querySelector(".music-pick-count").textContent));
+    const ticked = () => page.$$eval(".music-artist-tick", (els) => els.map((e) => e.checked).join());
+    const genreSaved = (re) => waitFor(async () => re.test(JSON.stringify((await page.evaluate(() => fetch("/api/music/genres").then((r) => r.json()))).artists)), `saved: ${re}`);
+    assert.equal(await pickBar(), "", "no bar until an artist is ticked");
+    await page.click(".music-artist-row:first-child .music-artist-tick");
+    assert.equal(await pickBar(), "1 artist Lab");
+    await page.keyboard.down("Shift");
+    await page.click('.music-row[data-artist="The Owls"]');
+    await page.keyboard.up("Shift");
+    assert.equal(await pickBar(), "2 artists Lab, The Owls");
+    assert.equal(await ticked(), "true,true");
+    await page.click(".music-bulk-input");
+    await page.keyboard.type("jazz");
+    await shot("41j-music-several-artists");
+    await page.keyboard.press("Enter");
+    await waitFor(async () => (await artistRows()).join() === "Lab: 1 album · 2 songs · Hip-Hop, Jazz,The Owls: 1 album · 1 song · Jazz", "both have it, beside what they had");
+    assert.deepEqual([await pickBar(), await ticked()], ["2 artists Lab, The Owls", "true,true"], "still ticked, for another");
+    assert.equal(await page.evaluate(() => document.activeElement?.classList.contains("music-bulk-input")), true);
+    assert.equal(await page.$$eval(".music-pick-bar .music-genre-chip", (els) => els.map((e) => e.textContent).join()), "Jazz,Hip-Hop (1)");
+    await genreSaved(/"Lab":\["Hip-Hop","Jazz"\],"The Owls":\["Jazz"\]/);
+    await page.click('.music-pick-bar .music-genre-chip[data-name="Jazz"] .music-genre-remove');
+    await waitFor(async () => (await artistRows()).join() === "Lab: 1 album · 2 songs · Hip-Hop,The Owls: 1 album · 1 song", "taken off both");
+    assert.equal(await page.$$eval(".toast button", (els) => els.filter((e) => e.textContent === "Undo").length), 1, "only the last change offers Undo");
+    await page.click("xpath/.//div[contains(@class,'toast')][contains(., 'Took Jazz off 2 artists')]//button[contains(., 'Undo')]");
+    await waitFor(async () => (await artistRows()).join().includes("The Owls: 1 album · 1 song · Jazz"), "Undo gives it back");
+    // Esc unticks them, and only that; a plain click still opens the artist.
+    await page.focus(".music-row[data-artist]");
+    await page.keyboard.press("Escape");
+    assert.deepEqual([await pickBar(), await ticked()], ["", "false,false"]);
+    assert.ok(await page.$(".music-view:not([hidden])"), "the library is still open");
+    // In a genre's list, an artist taken out of it isn't left ticked out of sight.
+    await page.select(".music-genre-filter", "jazz");
+    await waitFor(async () => (await artistRows()).length === 2, "both are in Jazz");
+    await page.click('.music-row[data-artist="The Owls"] + .music-artist-tick');
+    await page.click('.music-pick-bar .music-genre-chip[data-name="Jazz"] .music-genre-remove');
+    await waitFor(async () => (await artistRows()).length === 1 && (await pickBar()) === "", "it left the list, and the bar went");
+    await page.select(".music-genre-filter", "");
     // Back to the album for the steps below (they expect it in the queue).
     await page.click('.music-tabs [data-view="albums"]');
     await page.click('.music-card-play[title="Play Tests"]');

@@ -14,7 +14,7 @@ import { hasNativeFolderPicker, pickFolderNatively, pickFoldersNatively } from "
 import { h, icons, toast } from "./dom.ts";
 import type { Repeat } from "./musicstore.ts";
 import { indexAfterMove, QUEUE_KEY, queueText, readSaved, STATE_KEY, stateText } from "./musicstore.ts";
-import { allGenres, artistOf, autoGenres, filterGenres, genreFilter, genreIndex, genreKey, genreTracks, isOwnGenre, newArtistName, NO_GENRE, outOfGenre, removeGenreChanges, renameArtistChanges, renameGenreChanges, spellGenre, suggestGenres, tagIndex, withGenre, withoutGenre, type Genre, type GenreChanges } from "./musicgenres.ts";
+import { addGenreChanges, allGenres, artistOf, autoGenres, filterGenres, genreFilter, genreIndex, genreKey, genreTracks, isOwnGenre, newArtistName, NO_GENRE, outOfGenre, removeGenreChanges, renameArtistChanges, renameGenreChanges, sharedGenres, spellGenre, suggestGenres, tagIndex, withGenre, withoutGenre, type Genre, type GenreChanges } from "./musicgenres.ts";
 import { FAMILIES, familiesOfGenre, familyNamed } from "./genrefamilies.ts";
 import { cleanGenre } from "../../shared/musicgenres.ts";
 
@@ -786,6 +786,8 @@ const isTrackRow = (el: Element | null | undefined): el is HTMLElement => el ins
 
 /** Artists on a genre's page before "Show all" (a broad genre can have hundreds). */
 const MAX_CHIPS = 40;
+/** Artists changed in one save (the server's limit: server/musicgenres.ts). */
+const MAX_AT_ONCE = 5000;
 
 type View = Appearance["musicView"] | "queue";
 type Detail = { kind: "album"; key: string } | { kind: "artist"; name: string } | { kind: "folder"; root: number; path: string } | { kind: "genre"; name: string } | null;
@@ -817,6 +819,13 @@ export class LibraryView {
   private listPlace: { view: View; scroll: number } | null = null;
   private returning = false;
   private drawnView: View = "albums";
+  /** Artists ticked in the Artists list, to change their genres together; the last one ticked (Shift goes on from it), and the names listed. */
+  private readonly picked = new Set<string>();
+  private lastPick = "";
+  private listedArtists: string[] = [];
+  private pickBar: HTMLElement | null = null;
+  /** Takes away the message with the last Undo for genres: an older one would put back lists from before later changes. */
+  private closeUndo: (() => void) | null = null;
   /** The genre whose page lists every artist (they're cut short at MAX_CHIPS). */
   private allArtistsOf = "";
   /** The last search made, and the tab it was made on (Enter in the search box goes back to it). */
@@ -901,6 +910,7 @@ export class LibraryView {
     this.genreSelect.addEventListener("change", () => {
       this.genre = this.genreSelect.value;
       this.detail = null;
+      this.picked.clear(); // another list: nothing stays ticked out of sight
       this.render();
       this.body.scrollTop = 0;
     });
@@ -985,9 +995,10 @@ export class LibraryView {
     return !this.el.hidden;
   }
 
-  /** Esc: back a page (album, artist, folder, genre), else close. */
+  /** Esc: back a page (album, artist, folder, genre), else untick the artists, else close. */
   escape(): void {
     if (this.detail) this.back();
+    else if (this.picked.size) this.pickNone();
     else this.close();
   }
 
@@ -1002,6 +1013,7 @@ export class LibraryView {
   close(): void {
     if (this.el.hidden) return;
     this.el.hidden = true;
+    this.picked.clear();
     this.onClosed();
   }
 
@@ -1142,6 +1154,8 @@ export class LibraryView {
   /** Set artists' genres: shown at once, then saved (the list is fetched again if that fails). `focus`: a field to put the cursor back in. */
   private async setGenres(changes: GenreChanges, focus?: string): Promise<void> {
     if (!Object.keys(changes).length) return;
+    this.closeUndo?.();
+    this.closeUndo = null;
     const next = { ...this.genres.artists };
     for (const [a, list] of Object.entries(changes)) {
       if (list) next[a] = list; // [] too: none, whatever their songs' tags say
@@ -1480,7 +1494,7 @@ export class LibraryView {
     this.view = "playlists";
     void this.setGenres(changes);
     const n = Object.keys(changes).length;
-    toast(`Deleted the ${name} playlist (taken off ${n} artist${n === 1 ? "" : "s"}).`, "info", [{ label: "Undo", run: () => void this.setGenres(before) }]);
+    this.closeUndo = toast(`Deleted the ${name} playlist (taken off ${n} artist${n === 1 ? "" : "s"}).`, "info", [{ label: "Undo", run: () => void this.setGenres(before) }]);
   }
 
   /** Made once per library: `make()` the first time `key` is asked for, the same thing after that. */
@@ -1683,6 +1697,7 @@ export class LibraryView {
     }
     this.returning = false;
     this.drawnView = this.view;
+    if (this.view !== "artists") this.picked.clear();
     for (const o of this.observers) o.disconnect();
     this.observers = [];
     this.fillers = [];
@@ -1945,29 +1960,150 @@ export class LibraryView {
       }
       return { by, names: [...by.keys()].filter((n) => !genre || genre.artist(n)).sort(cmp) };
     });
-    if (!names.length) return this.emptyResult();
-    return this.lazy(
+    const editable = this.genresLoaded && this.genres.available;
+    this.listedArtists = names;
+    this.dropPicks();
+    this.pickBar = editable ? h("div", { class: "music-pick-bar", role: "group", "aria-label": "The artists ticked", hidden: true }) : null;
+    this.fillPickBar();
+    if (!names.length) return h("div", {}, this.pickBar, this.emptyResult());
+    const open = (n: string) => {
+      this.detail = { kind: "artist", name: n };
+      this.render();
+      this.body.scrollTop = 0;
+    };
+    const rows = this.lazy(
       h("div", { class: "music-rows" }),
       names,
       (n) => {
         const e = by.get(n)!;
-        return h(
+        const row = h(
           "button",
           {
             class: "music-row",
             "data-artist": n,
-            onclick: () => {
-              this.detail = { kind: "artist", name: n };
-              this.render();
-              this.body.scrollTop = 0;
-            },
+            onclick: (ev: MouseEvent) => (editable && (ev.ctrlKey || ev.metaKey || ev.shiftKey) ? this.pick(n, ev.shiftKey) : open(n)),
           },
           cover(e.coverId, "music-row-cover"),
           h("span", { class: "music-card-title" }, n),
           h("span", { class: "music-card-sub" }, [`${e.albums.size} album${e.albums.size === 1 ? "" : "s"}`, `${e.songs} song${e.songs === 1 ? "" : "s"}`, this.genresOf(n).slice(0, 4).join(", ")].filter(Boolean).join(" · ")),
         );
+        if (!editable) return row;
+        const on = this.picked.has(n);
+        const tick = h("input", { type: "checkbox", class: "music-artist-tick", "aria-label": `Select ${n}`, title: "Select, to change several artists' genres together (Ctrl+click or Shift+click a row too)", onclick: (ev: MouseEvent) => this.pick(n, ev.shiftKey) }) as HTMLInputElement;
+        tick.checked = on;
+        return h("div", { class: `music-artist-row${on ? " picked" : ""}` }, row, tick);
       },
     );
+    return h("div", {}, this.pickBar, rows);
+  }
+
+  // --- several artists' genres at once (ticked in the Artists list) --------------------------------
+
+  /** Tick or untick an artist; with `range`, everyone from the last one ticked to here. */
+  private pick(name: string, range: boolean): void {
+    const on = !this.picked.has(name);
+    const from = range ? this.listedArtists.indexOf(this.lastPick) : -1;
+    const to = this.listedArtists.indexOf(name);
+    const names = from >= 0 && to >= 0 ? this.listedArtists.slice(Math.min(from, to), Math.max(from, to) + 1) : [name];
+    for (const n of names) {
+      if (on) this.picked.add(n);
+      else this.picked.delete(n);
+    }
+    this.lastPick = name;
+    this.showPicks();
+  }
+
+  private pickNone(): void {
+    this.picked.clear();
+    this.lastPick = "";
+    this.showPicks();
+  }
+
+  /** Untick the artists that left: not in the library any more, or not in the genre shown. A search only hides them (the bar names them). */
+  private dropPicks(): void {
+    if (!this.picked.size) return;
+    const genre = this.genreFilter();
+    const here = this.made("artistSet", () => new Set(this.artistNames()));
+    for (const n of [...this.picked]) if (!here.has(n) || (genre && !genre.artist(n))) this.picked.delete(n);
+  }
+
+  /** The ticks on the rows drawn, and the bar. The list isn't drawn again. */
+  private showPicks(): void {
+    for (const row of this.body.querySelectorAll<HTMLElement>(".music-artist-row")) {
+      const on = this.picked.has(row.querySelector<HTMLElement>(".music-row")?.dataset.artist ?? "");
+      row.classList.toggle("picked", on);
+      row.querySelector<HTMLInputElement>(".music-artist-tick")!.checked = on;
+    }
+    this.fillPickBar();
+  }
+
+  /** The bar over the list while artists are ticked: who, the genres they have (× takes one off all of them), a box to give one. */
+  private fillPickBar(): void {
+    const bar = this.pickBar;
+    if (!bar) return;
+    bar.hidden = !this.picked.size;
+    if (bar.hidden) return bar.replaceChildren();
+    const names = [...this.picked];
+    const n = names.length;
+    const genresOf = (a: string) => this.genresOf(a);
+    const some = `${names.slice(0, 3).join(", ")}${n > 3 ? ` and ${n - 3} more` : ""}`;
+    const typed = bar.querySelector<HTMLInputElement>(".music-bulk-input")?.value ?? "";
+    const add = (text: string) => {
+      const name = spellGenre(this.genreIdx(), text);
+      if (!name) return;
+      const box = bar.querySelector<HTMLInputElement>(".music-bulk-input");
+      if (box) box.value = "";
+      this.changePicked(addGenreChanges(names, genresOf, name), (k) => `Gave ${k} the genre ${name}.`, `${n === 1 ? "That artist has" : "They all have"} ${name} already.`);
+    };
+    const box = this.pickBox("music-bulk-input", "Add a genre to them…", () => {
+      const all = [...this.genreIdx().values()].map((g) => g.name);
+      for (const f of FAMILIES) if (!all.some((x) => genreKey(x) === genreKey(f))) all.push(f);
+      return all.sort(cmp);
+    }, add);
+    box.querySelector("input")!.value = typed;
+    const chips = sharedGenres(names, genresOf).slice(0, 12).map((g) => {
+      const label = `Take ${g.name} off ${g.artists === n ? "them" : `the ${g.artists} that have it`}`;
+      const remove = () => {
+        const changes: GenreChanges = {};
+        for (const a of names) {
+          const now = genresOf(a);
+          const left = withoutGenre(now, genreKey(g.name));
+          if (left.length < now.length) changes[a] = this.leftWith(a, left);
+        }
+        this.changePicked(changes, (k) => `Took ${g.name} off ${k}.`, "");
+      };
+      return h(
+        "span",
+        { class: "music-genre-chip", "data-name": g.name },
+        h("span", { class: "music-genre-name-plain" }, g.artists === n ? g.name : `${g.name} (${g.artists})`),
+        h("button", { class: "icon-btn music-genre-remove", title: label, "aria-label": label, html: ICONS.close, onclick: remove }),
+      );
+    });
+    const changed = names.filter((a) => Object.hasOwn(this.genres.artists, a) && this.auto()[a]);
+    const listed = this.listedArtists.length;
+    const allPicked = this.listedArtists.every((a) => this.picked.has(a));
+    bar.replaceChildren(
+      h("span", { class: "music-pick-count", title: names.slice(0, 40).join(", ") }, h("b", {}, `${n} artist${n === 1 ? "" : "s"}`), ` ${some}`),
+      ...chips,
+      box,
+      ...(changed.length
+        ? [h("button", { class: "btn btn-small music-bulk-reset", title: "Undo your changes to their genres", onclick: () => this.changePicked(Object.fromEntries(changed.map((a) => [a, null])), (k) => `${k} back to the songs' tags.`, "") }, "Use the songs' tags")]
+        : []),
+      h("span", { class: "spacer" }),
+      ...(allPicked ? [] : [h("button", { class: "btn btn-small music-pick-all", onclick: () => (this.listedArtists.forEach((a) => this.picked.add(a)), this.showPicks()) }, `Select all ${listed}`)]),
+      h("button", { class: "btn btn-small music-pick-none", title: "Untick them (Esc)", onclick: () => this.pickNone() }, "Clear"),
+    );
+  }
+
+  /** Save the ticked artists' genres, with Undo. `said` is given "3 artists"; `none` is for nothing to change. */
+  private changePicked(changes: GenreChanges, said: (who: string) => string, none: string): void {
+    const names = Object.keys(changes);
+    if (!names.length) return void toast(none, "info", [], 3000);
+    if (names.length > MAX_AT_ONCE) return void toast(`That's ${names.length} artists: at most ${MAX_AT_ONCE} can be changed at once.`, "warn");
+    const before: GenreChanges = {};
+    for (const a of names) before[a] = this.genres.artists[a]?.slice() ?? null;
+    void this.setGenres(changes, ".music-bulk-input");
+    this.closeUndo = toast(said(`${names.length} artist${names.length === 1 ? "" : "s"}`), "info", [{ label: "Undo", run: () => void this.setGenres(before) }]);
   }
 
   private artistDetail(name: string): HTMLElement {

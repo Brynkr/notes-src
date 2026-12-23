@@ -1487,6 +1487,18 @@ html[data-motion="off"] .np-play.np-loading::after { animation: none; border-rig
 .music-playlist-row:hover, .music-playlist-row:focus-within { background: var(--panel); }
 .music-playlist-row .music-row:hover, .music-playlist-row .music-row:focus-visible { background: none; }
 .music-playlist-actions { display: flex; gap: 2px; padding-right: 8px; }
+/* Ticking artists, and the bar that changes their genres together. */
+.music-artist-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; border-radius: var(--r-sm); }
+.music-artist-row:hover, .music-artist-row:focus-within, .music-artist-row.picked { background: var(--panel); }
+.music-artist-row .music-row:hover, .music-artist-row .music-row:focus-visible { background: none; }
+.music-artist-tick { width: 16px; height: 16px; margin: 0 14px; accent-color: var(--accent); opacity: .45; cursor: pointer; }
+.music-artist-row:hover .music-artist-tick, .music-artist-tick:focus-visible, .music-artist-tick:checked { opacity: 1; }
+.music-pick-bar { position: sticky; top: 0; z-index: 2; display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin: 0 0 8px; padding: 8px 10px; border: 1px solid var(--divider); border-radius: var(--r-md); background: var(--panel); font-size: 12px; }
+.music-pick-bar .spacer { flex: 1; }
+.music-pick-count { max-width: 320px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--muted); }
+.music-pick-count b { color: var(--ink); }
+.music-genre-name-plain { padding: 2px 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.music-bulk-reset, .music-pick-all, .music-pick-none { padding: 2px 8px; font-size: 12px; }
 
 .music-table { display: grid; }
 .music-track { display: grid; grid-template-columns: 40px minmax(0, 2fr) 64px 28px 28px; align-items: center; gap: 8px; height: 34px; padding: 0 8px; border-radius: var(--r-sm); font-size: 13px; cursor: default; }

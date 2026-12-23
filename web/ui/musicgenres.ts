@@ -190,6 +190,29 @@ export function isOwnGenre(g: Genre, given: Record<string, string[]>): boolean {
 /** Changes to save: artist → their genres, or null for not given any (their songs' tags say). */
 export type GenreChanges = Record<string, string[] | null>;
 
+/** The genres several artists have between them, and how many of them have each: the most shared first. */
+export function sharedGenres(artists: Iterable<string>, genresOf: (artist: string) => readonly string[]): { name: string; artists: number }[] {
+  const out = new Map<string, { name: string; artists: number }>();
+  for (const a of artists) {
+    for (const g of genresOf(a)) {
+      const had = out.get(genreKey(g));
+      if (had) had.artists++;
+      else out.set(genreKey(g), { name: g, artists: 1 });
+    }
+  }
+  return [...out.values()].sort((a, b) => b.artists - a.artists || a.name.localeCompare(b.name));
+}
+
+/** The changes that give several artists a genre: only those without it. */
+export function addGenreChanges(artists: Iterable<string>, genresOf: (artist: string) => readonly string[], name: string): GenreChanges {
+  const out: GenreChanges = {};
+  for (const a of artists) {
+    const now = genresOf(a);
+    if (!now.some((g) => genreKey(g) === genreKey(name))) out[a] = withGenre(now, name);
+  }
+  return out;
+}
+
 /** The changes (artist → genres) that take a genre off every artist. One left with none goes back to their songs' tags: deleting a playlist doesn't say they have no genre. */
 export function removeGenreChanges(artists: Record<string, string[]>, key: string): GenreChanges {
   const out: GenreChanges = {};
