@@ -76,7 +76,7 @@ export class ImagesMode implements ViewerMode {
   private stepping = false;
 
   constructor() {
-    this.tree = new FolderTree({ kind: "images", files: false, onFolder: (l) => this.showFolder(l) });
+    this.tree = new FolderTree({ kind: "images", files: false, onFolder: (l) => this.showFolder(l), onEntered: () => this.scroller.focus({ preventScroll: true }) });
     this.side = this.tree.el;
     this.view = new PictureView((index) => {
       // Back from the picture: the one last looked at is the one selected.

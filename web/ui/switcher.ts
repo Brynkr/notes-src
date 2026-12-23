@@ -14,6 +14,10 @@ export interface SwitcherDeps {
   files?: () => { meta: NoteMeta; shown: string }[] | null;
   /** Called on show: load more files (outside folders not opened yet). True when the list changed. */
   prepare?: () => Promise<boolean>;
+  /** Paths shown lately, the latest first: listed first while nothing is typed. */
+  recent: () => string[];
+  /** The path showing now: Enter with nothing typed goes to another one. */
+  current: () => string | null;
   open: (path: string, toSide: boolean) => void;
   create: (title: string, toSide: boolean) => void;
   /** Called when the switcher closes without opening anything, to restore focus. */
@@ -111,7 +115,7 @@ export class QuickSwitcher {
     if (files) return this.updateFiles(q, files);
     const notes = this.deps.notes();
     if (!q) {
-      this.rows = notes.slice(0, 50).map((n) => ({ kind: "note", path: n.path, title: n.title, sub: relativeTime(n.modifiedMs) }));
+      this.rows = this.recentFirst(notes, (n) => n.path).map((n) => ({ kind: "note", path: n.path, title: n.title, sub: relativeTime(n.modifiedMs) }));
     } else {
       const ranked = fuzzyRank(q, notes, (n) => n.title, (n) => n.modifiedMs, 50);
       this.rows = ranked.map((r) => ({
@@ -124,8 +128,30 @@ export class QuickSwitcher {
       const exact = notes.some((n) => n.title.trim().toLowerCase() === q.toLowerCase());
       if (!exact) this.rows.push({ kind: "create", title: q, sub: "New note" });
     }
-    this.cursor = 0;
+    this.cursor = q ? 0 : this.startRow();
     this.render();
+  }
+
+  /** The first 50 to offer before anything is typed: what was shown lately, then the rest in their own order (last changed first). */
+  private recentFirst<T>(all: T[], path: (t: T) => string): T[] {
+    const recent = this.deps.recent();
+    if (!recent.length) return all.slice(0, 50);
+    const at = new Map(recent.map((p, i) => [p, i]));
+    const first: T[] = [];
+    const rest: T[] = [];
+    for (const t of all) {
+      const i = at.get(path(t));
+      if (i !== undefined) first[i] = t;
+      else if (rest.length < 50) rest.push(t);
+    }
+    return [...first.filter((t) => t !== undefined), ...rest].slice(0, 50);
+  }
+
+  /** The row Enter opens when nothing is typed: the first that isn't already showing, so the shortcut and Enter go back and forth between two notes. */
+  private startRow(): number {
+    const now = this.deps.current();
+    const i = this.rows.findIndex((r) => r.path !== now);
+    return Math.max(0, i);
   }
 
   /** IDE mode: match the file name first, then the whole path ("/" in the query: the path only). */
@@ -145,13 +171,13 @@ export class QuickSwitcher {
       };
     };
     if (!q) {
-      // Most recently changed first.
-      const recent = files.slice().sort((a, b) => b.meta.modifiedMs - a.meta.modifiedMs).slice(0, 50);
-      this.rows = recent.map((f) => fileRow(f));
+      // The ones shown lately, then the most recently changed.
+      const newest = files.slice().sort((a, b) => b.meta.modifiedMs - a.meta.modifiedMs);
+      this.rows = this.recentFirst(newest, (f) => f.meta.path).map((f) => fileRow(f));
     } else {
       this.rows = fuzzyRankPaths(q, files, (f) => f.shown, (f) => f.meta.modifiedMs, 50).map((r) => fileRow(r.item, r.match.positions, r.inName));
     }
-    this.cursor = 0;
+    this.cursor = q ? 0 : this.startRow();
     this.render();
   }
 

@@ -13,6 +13,8 @@ export interface Place {
 
 /** Places kept; older ones fall off the back. */
 export const MAX_PLACES = 100;
+/** Notes remembered as shown lately. */
+export const MAX_RECENT = 12;
 
 export class NavHistory {
   private places: Place[] = [];
@@ -20,6 +22,8 @@ export class NavHistory {
   private index = -1;
   /** Set while going back or forward, so that move isn't recorded as a new place. */
   private moving = false;
+  /** Every path shown, once each, the latest last (going back counts too): "Go to note" lists these first. */
+  private seen: string[] = [];
   private readonly ws: Workspace;
   /** Paths that can't be opened any more (deleted notes) are skipped. */
   private readonly exists: (path: string) => boolean;
@@ -48,6 +52,12 @@ export class NavHistory {
     return this.index;
   }
 
+  /** The notes shown lately, the latest first, without the one showing now. */
+  recent(): string[] {
+    const now = this.ws.active.notePath;
+    return this.seen.filter((p) => p !== now && this.exists(p)).reverse();
+  }
+
   back(): boolean {
     return this.go(-1);
   }
@@ -59,11 +69,13 @@ export class NavHistory {
   /** A note was renamed or moved: its places follow it. */
   renamed(from: string, to: string): void {
     for (const p of this.places) if (p.path === from) p.path = to;
+    this.seen = [...new Set(this.seen.map((p) => (p === from ? to : p)))];
   }
 
   private observe(s: WorkspaceState): void {
     const pane = s.panes.find((p) => p.id === s.activePaneId);
     if (!pane?.notePath) return;
+    if (this.seen[this.seen.length - 1] !== pane.notePath) this.seen = [...this.seen.filter((p) => p !== pane.notePath), pane.notePath].slice(-MAX_RECENT);
     const here = { paneId: pane.id, path: pane.notePath, at: pane.cursor.head };
     const cur = this.places[this.index];
     if (cur && cur.paneId === here.paneId && cur.path === here.path) {

@@ -91,12 +91,12 @@ function isOrContains(skipped: string, note: string): boolean {
   return note.startsWith(skipped) || `/${skipped}`.endsWith(`/${note.slice(0, note.lastIndexOf("/") + 1)}`);
 }
 
-/** `template`: a template note's path (Obsidian extras), filled in for the new note. */
-async function createNote(title: string, toSide = false, template: string | null = null): Promise<void> {
+/** `template`: a template note's path (Obsidian extras), filled in for the new note. `body`: its whole text, title line and all. */
+async function createNote(title: string, toSide = false, template: string | null = null, body?: string): Promise<void> {
   try {
     const attempt = status?.lastAttemptMs ?? null;
     const clean = title.trim() || "Untitled";
-    const text = template ? fillTemplate(await noteText(template), clean) : undefined;
+    const text = template ? fillTemplate(await noteText(template), clean) : body;
     const note = await api.create(title, mode.value, text);
     showEditor();
     newNotes.set(note.path, { title: title.trim() || "Untitled", attempt });
@@ -908,6 +908,11 @@ async function showNoteMenu(path: string, x: number, y: number): Promise<void> {
   await m.noteMenu(path, x, y, {
     open: openNote,
     text: noteText,
+    title: (p) => notes.find((n) => n.path === p)?.title ?? p,
+    pinned: (p) => sidebar.isPinned(p),
+    togglePin: (p) => sidebar.togglePin(p),
+    create: (title, text) => void createNote(title, false, null, text),
+    remove: (p) => void deleteNote(p),
     confluence: true,
     linkConfluence: (p) =>
       void noteText(p)
@@ -962,6 +967,8 @@ const switcher = new QuickSwitcher({
   notes: () => (ide.value ? files : modeNotes()),
   files: () => (ide.value ? switcherFiles() : null),
   prepare: async () => (ide.value && explorer ? explorer.loadAllOutside() : false),
+  recent: () => nav.recent(),
+  current: () => workspace.active.notePath,
   open: openNote,
   create: (title, toSide) => void createNote(title, toSide),
   cancel: () => grid.focusActive(),
@@ -1844,6 +1851,7 @@ registerCommands([
     workspace.closeTab(p.id, p.notePath);
     grid.focusActive();
   }),
+  app("reopenTab", "Reopen the last closed tab (IDE mode)", ["Mod-Shift-t"], () => (ide.value ? workspace.reopenTab((p) => files.some((f) => f.path === p) || p.startsWith("@")) : false)),
   app("closePane", "Close pane", ["Alt-w"], () => {
     workspace.close(workspace.state.activePaneId);
     grid.focusActive();

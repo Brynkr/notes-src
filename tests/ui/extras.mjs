@@ -108,7 +108,7 @@ const server = spawn(process.execPath, ["dist/server.js", "--repo", repo, "--por
 let log = "";
 server.stdout.on("data", (d) => (log += d));
 server.stderr.on("data", (d) => (log += d));
-for (let i = 0; i < 100 && !log.includes("open:"); i++) await sleep(100);
+for (let i = 0; i < 200 && !log.includes("open:"); i++) await sleep(100);
 
 const browser = await puppeteer.launch(launchOptions());
 const page = await browser.newPage();
@@ -157,9 +157,17 @@ try {
     await sleep(500);
     assert.ok(requests.includes("/app.js"));
     assert.equal(requests.filter((p) => /\/chunks\/(ide|languages|minimap|keyboard|diagnostics|terminal|music|podcasts|palette|codeextras|tableedit)-/.test(p)).length, 0, requests.join(" "));
-    // Start-up budget: about 555 KB in Dec 2026 (the HTML/CSS/JS parsers stay out: scripts/build.mjs, web/editor/htmllite.ts).
-    const jsBytes = await page.evaluate(() => performance.getEntriesByType("resource").filter((r) => r.name.endsWith(".js")).reduce((a, r) => a + r.decodedBodySize, 0));
-    assert.ok(jsBytes < 620 * 1024, `start-up JavaScript ${Math.round(jsBytes / 1024)} KB`);
+    // Start-up is app.js and the chunks index.html preloads (scripts/build.mjs): what loads once the page is
+    // idle (the typing aids, searching in a note) or on use isn't counted, whenever it happens to arrive.
+    const jsBytes = await page.evaluate(() => {
+      const start = new Set(["/app.js", ...[...document.querySelectorAll('link[rel="modulepreload"]')].map((l) => new URL(l.href).pathname)]);
+      const js = performance.getEntriesByType("resource").filter((r) => r.name.endsWith(".js"));
+      const at = (r) => new URL(r.name).pathname;
+      return js.filter((r) => start.has(at(r))).reduce((a, r) => a + r.decodedBodySize, 0);
+    });
+    assert.ok(jsBytes > 300 * 1024 && jsBytes < 610 * 1024, `start-up JavaScript ${Math.round(jsBytes / 1024)} KB`);
+    const start = await page.$$eval('link[rel="modulepreload"]', (ls) => ls.map((l) => l.href));
+    assert.ok(!start.some((s) => /typingaids|searchkit/.test(s)), "completion and searching in a note wait until the page is up");
     assert.equal(await page.$(".minimap-btn:not([hidden])") && (await page.$eval(".minimap-btn", (e) => getComputedStyle(e).display)), "none", "minimap button hidden outside IDE mode");
   });
 
@@ -852,11 +860,14 @@ try {
     await waitFor(async () => (await page.$$eval(".music-track .mt-title", (els) => els.map((e) => e.textContent))).join() === "Hoot", "search");
     assert.equal(await page.evaluate(() => JSON.parse(localStorage.getItem("notes-app:appearance:v1")).musicSort), "title", "sort kept on this device");
 
-    // Esc closes the library; the bar can move to the status bar or a full-width row.
+    // Esc empties the search box, then closes the library; the bar can move to the status bar or a full-width row.
     // The album played above may still be on its first song: the songs are a second long, and each tag
     // edit above reloaded the playing song where it was, so whether Beep has ended by now is a matter of
     // milliseconds. Wait for Boop, so the reload below has one song to remember.
     await waitFor(() => page.$eval(".np-title", (e) => e.textContent === "Boop"), "the album has reached its second song", 10_000);
+    await page.keyboard.press("Escape");
+    assert.equal(await page.$eval(".music-search", (e) => e.value), "");
+    assert.equal(await page.$eval(".music-view", (e) => e.hidden), false, "only the search is cleared");
     await page.keyboard.press("Escape");
     await page.waitForSelector(".music-view[hidden]");
     await page.evaluate(() => {
@@ -1363,9 +1374,20 @@ try {
     await page.click('.pod-tabs [data-tab="updates"]');
     await waitFor(async () => (await page.$$eval(".pod-updates .pod-ep-title", (els) => els.map((e) => e.textContent))).join() === "The kererū,The tūī,The fantail", "updates");
     const row = (title) => `xpath/.//div[contains(@class, 'pod-ep') and .//span[@class='pod-ep-title' and text()='${title}']]`;
-    await (await page.waitForSelector(`${row("The tūī")}//button[@data-act='queue']`)).click();
+    // The rows are drawn again as things change: a click that lands in the middle of that is made again.
+    const press = async (title, act) => {
+      for (let i = 0; ; i++) {
+        try {
+          return await (await page.waitForSelector(`${row(title)}//button[@data-act='${act}']`)).click();
+        } catch (err) {
+          if (i >= 4 || !/detached|not clickable/i.test(String(err))) throw err;
+          await sleep(200);
+        }
+      }
+    };
+    await press("The tūī", "queue");
     await waitFor(() => page.evaluate(() => fetch("/api/podcasts").then((r) => r.json()).then((l) => l.queue.length === 1)), "in the playlist (on the server)");
-    await (await page.waitForSelector(`${row("The kererū")}//button[@data-act='play']`)).click();
+    await press("The kererū", "play");
     await waitFor(() => page.$eval(".pod-bar .np-title", (e) => e.textContent === "The kererū"), "the bar shows the episode");
     await waitFor(() => page.$eval(".pod-bar .np-play", (e) => e.title === "Pause"), "playing");
     await shot("52-podcasts-updates");

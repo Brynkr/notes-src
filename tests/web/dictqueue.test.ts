@@ -7,6 +7,10 @@ const RATE = 16000;
 const sound = (n: number, secs = 1): Int16Array => new Int16Array(RATE * secs).fill(n);
 const job = (id: string, path = `Home/${id}.md`): Job => ({ id, path, meeting: false, log: null, place: null, pieces: [] });
 const settle = (ms = 5) => new Promise((r) => setTimeout(r, ms));
+/** Waits for something that takes as long as it takes (retries, on a busy computer). */
+const until = async (ok: () => boolean) => {
+  for (const t0 = Date.now(); !ok() && Date.now() - t0 < 5000; ) await settle();
+};
 
 /** The database's stand-in. `full`: nothing can be kept. */
 class FakeStore implements AudioStore {
@@ -173,7 +177,7 @@ test("dictation queue: failures: a second go, then it stops and keeps the sound;
   kind = "retry";
   fail = 3;
   t.backlog.add("a", sound(3), 2, RATE);
-  await settle(60);
+  await until(() => t.words.length === 3 && t.backlog.error === null);
   assert.deepEqual([t.words.length, t.backlog.paused, t.backlog.error], [3, false, null]);
 
   kind = "skip";

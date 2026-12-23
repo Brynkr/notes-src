@@ -7,7 +7,8 @@ import { defaultKeymap, history, historyField, historyKeymap, undoDepth as undoD
 import { ownedRuns } from "./commands.ts";
 import { markdown, markdownLanguage } from "@codemirror/lang-markdown";
 import { HighlightStyle, syntaxHighlighting, indentOnInput, indentUnit, bracketMatching } from "@codemirror/language";
-import { highlightSelectionMatches, search, searchKeymap } from "@codemirror/search";
+import { lazySearch, loadSearchWhenIdle, setSearchMatches } from "./searchlazy.ts";
+import { pasteLinks } from "./pastelink.ts";
 import { urlClicks } from "./urlclick.ts";
 import { Annotation, Compartment, EditorSelection, EditorState, Facet, Prec, Transaction, type Extension, type Text } from "@codemirror/state";
 import { crosshairCursor, drawSelection, EditorView, highlightActiveLine, highlightActiveLineGutter, keymap, lineNumbers, placeholder, dropCursor, rectangularSelection } from "@codemirror/view";
@@ -82,7 +83,10 @@ const theme = EditorView.theme({
   ".cm-panels.cm-panels-top": { borderBottom: "1px solid var(--divider, var(--line))" },
   ".cm-panels.cm-panels-bottom": { borderTop: "1px solid var(--divider, var(--line))" },
   ".cm-panel.cm-search": { padding: "6px 34px 6px 10px", fontFamily: "var(--ui-font)", fontSize: "13px", display: "flex", flexWrap: "wrap", alignItems: "center", gap: "4px 6px" },
-  ".cm-panel.cm-search br": { flexBasis: "100%", height: "0" },
+  // Find on one line, replace on the next (a <br> can't break a flex row, an empty item can).
+  ".cm-panel.cm-search br": { display: "none" },
+  ".cm-panel.cm-search::before": { content: '""', order: "1", flexBasis: "100%", height: "0" },
+  ".cm-panel.cm-search [name^=replace]": { order: "2" },
   ".cm-panel.cm-search label": { fontSize: "12.5px", color: "var(--muted)", display: "inline-flex", alignItems: "center", gap: "4px", margin: "0 2px" },
   ".cm-panel.cm-search input[type=checkbox]": { accentColor: "var(--accent)", margin: "0" },
   ".cm-panel.cm-search [name=close]": { color: "var(--muted)", fontSize: "18px", top: "50%", transform: "translateY(-50%)", right: "8px", padding: "0 6px", borderRadius: "var(--r-sm)", background: "transparent" },
@@ -178,7 +182,7 @@ export interface EditorPrefs {
 const extrasSlot = new Compartment();
 function extrasExtension(perf: boolean, notePath: string | null): Extension {
   if (perf) return notePath ? markdownLang(false) : [];
-  return [jamaLinks, highlightSelectionMatches(), notePath ? [markdownLang(true), noteImages(notePath)] : []];
+  return [jamaLinks, notePath ? [markdownLang(true), noteImages(notePath)] : []];
 }
 /**
  * No indented code blocks: Tab makes four spaces, and a paragraph indented by
@@ -198,7 +202,7 @@ const perfApplied = new WeakMap<EditorView, boolean>();
  * CodeMirror's own keys, minus every command the key table (web/keys) owns:
  * those are dispatched by the table, so rebinding one really moves it.
  */
-const basicKeys = [...defaultKeymap, ...historyKeymap, ...searchKeymap].filter((b) => !ownedRuns.has(b.run));
+const basicKeys = [...defaultKeymap, ...historyKeymap].filter((b) => !ownedRuns.has(b.run));
 
 /** The editor view a key event came from, for the key table. */
 export function editorForTarget(target: EventTarget | null): { view: EditorView; inPanel: boolean } | null {
@@ -352,6 +356,7 @@ export function applyEditorPrefs(view: EditorView, p: EditorPrefs): void {
   const perfChanged = perfApplied.get(view) !== p.performance;
   if (perfChanged) {
     perfApplied.set(view, p.performance);
+    setSearchMatches(view, !p.performance);
     effects.push(extrasSlot.reconfigure(extrasExtension(p.performance, code ? null : view.state.facet(notePathFacet))));
   }
   view.dispatch({ effects });
@@ -394,6 +399,7 @@ export function createEditor(opts: {
         placeholder("Start writing…"),
         wikiLinks(opts.links),
         taskCheckboxes(),
+        pasteLinks,
         markdownTables(),
         obsSlot.of([]),
       ];
@@ -416,7 +422,6 @@ export function createEditor(opts: {
         extrasSlot.of(extrasExtension(opts.prefs.performance, code ? null : buffer.path)),
         indentOnInput(),
         bracketMatching(),
-        search({ top: true }),
         urlClicks,
         kind,
         keymap.of([
@@ -435,6 +440,7 @@ export function createEditor(opts: {
           ...basicKeys,
           tabKey,
         ]),
+        lazySearch,
         theme,
         EditorView.domEventHandlers({
           focus: () => {
@@ -517,6 +523,8 @@ export function createEditor(opts: {
   };
   store.attach(buffer, paneEditor);
   perfApplied.set(view, opts.prefs.performance);
+  setSearchMatches(view, !opts.prefs.performance);
+  loadSearchWhenIdle();
   if (opts.prefs.minimap) setMinimap(view, true);
   if (!code) setObsidian(view, opts.prefs.obsidian);
   bufferOfView.set(view, buffer);

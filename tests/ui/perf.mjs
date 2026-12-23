@@ -20,7 +20,7 @@ const BIG_LINES = 8000;
 
 /** Budgets (ms unless noted). Measured values on the owner's Windows PC are in HANDOVER. */
 const BUDGET = {
-  startJsKB: 620,
+  startJsKB: 610, // 591 since searching in a note loads once the page is up (it was 603)
   listShown: 2500,
   listRows: 120, // note rows in the page at start-up (80 are made; it was every note)
   openBig: 1200,

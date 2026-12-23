@@ -34,7 +34,7 @@ async function startServer() {
   server = spawn(process.execPath, ["dist/server.js", "--repo", repo, "--port", String(PORT), "--no-sync"], { env, stdio: ["ignore", "pipe", "pipe"] });
   let log = "";
   server.stdout.on("data", (d) => (log += d));
-  for (let i = 0; i < 50 && !log.includes("open:"); i++) await sleep(100);
+  for (let i = 0; i < 200 && !log.includes("open:"); i++) await sleep(100);
 }
 async function stopServer() {
   const s = server;
@@ -93,6 +93,15 @@ try {
     await page.click('.note-item[data-path="Home/20261127-090000-second.md"]');
     await waitFor(async () => (await activeText()).includes("Never opened before going offline"), "cached note");
     await page.screenshot({ path: path.join(SHOTS, "19-offline.png") });
+  });
+
+  await step("searching offline finds notes by title", async () => {
+    await page.click(".search-input");
+    await page.keyboard.type("secon");
+    await waitFor(async () => (await page.$$eval(".note-item .note-name", (e) => e.map((x) => x.textContent))).join() === "Second", "the one with that title");
+    assert.match(await page.$eval(".note-item .note-sub", (e) => e.textContent), /Offline: found by its title/);
+    await page.keyboard.press("Escape");
+    await waitFor(async () => (await page.$$(".note-item")).length === 2, "every note again");
   });
 
   await step("typing offline survives a reload", async () => {

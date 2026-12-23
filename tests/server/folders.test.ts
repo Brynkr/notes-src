@@ -44,6 +44,15 @@ describe("outside folders", () => {
     assert.match(folderId(dir), /^[0-9a-f]{8}$/);
   });
 
+  test("a folder removed while it's still being scanned isn't watched afterwards", async () => {
+    const { o } = make();
+    const kept = o.store(o.add(dir).id);
+    o.remove(folderId(dir));
+    await kept.scan();
+    await new Promise((r) => setTimeout(r, 50));
+    assert.equal(kept.watched, false, "nothing started watching it once the scan was done");
+  });
+
   test("add, read and save files, see outside changes, remove; the list is saved", async () => {
     const proj = path.join(dir, "proj");
     fs.mkdirSync(path.join(proj, "src"), { recursive: true });

@@ -118,6 +118,7 @@ export class NoteWatcher extends EventEmitter<WatcherEvents> {
   private fullRescan = false;
   private timer: NodeJS.Timeout | null = null;
   private interval: NodeJS.Timeout | null = null;
+  private stopped = false;
   private running: Promise<void> = Promise.resolve();
   private readonly store: NoteStore;
   private readonly debounceMs: number;
@@ -136,7 +137,9 @@ export class NoteWatcher extends EventEmitter<WatcherEvents> {
     store.on("deleted", (p) => this.emit("deleted", p));
   }
 
+  /** Start watching. Not after stop(): a folder may be let go while its first scan, which this follows, still runs. */
   start(): void {
+    if (this.stopped) return;
     const seen = (rel: string | null) => {
       if (!rel) {
         this.fullRescan = true;
@@ -194,6 +197,7 @@ export class NoteWatcher extends EventEmitter<WatcherEvents> {
   }
 
   stop(): void {
+    this.stopped = true;
     this.store.watched = false;
     this.fsWatcher?.close();
     if (this.timer) clearTimeout(this.timer);

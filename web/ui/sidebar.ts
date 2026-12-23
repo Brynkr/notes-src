@@ -7,10 +7,19 @@ import { dragKind, makeNoteDraggable, NOTE_DRAG } from "./dnd.ts";
 import { applyOrder, EMPTY_ORDER, type NoteOrder } from "../../shared/order.ts";
 import { h, icons, modKey, placeChildren, relativeTime } from "./dom.ts";
 import { onKeysChanged, shortcutLabel } from "../keys/keys.ts";
+import { searchTitles, splitQuery, splitSnippet } from "../../shared/searchquery.ts";
 
 /** Note rows made at first, and at least how many more each time the list is scrolled near its last row. */
 const FIRST_ROWS = 80;
 const MORE_ROWS = 60;
+/** The most results the server gives for one search (server/search.ts). */
+const MOST_HITS = 50;
+
+/** A note's row, and what it shows (title, line under it, marks) to tell when it needs making again. */
+interface Row {
+  shows: string;
+  el: HTMLElement;
+}
 
 export interface SidebarDeps {
   showTrash: () => void;
@@ -75,6 +84,8 @@ export class Sidebar {
   private cursor = -1;
   private searchTimer: ReturnType<typeof setTimeout> | null = null;
   private searchSeq = 0;
+  /** The search now being answered: Enter waits for it, so it opens a result of what was typed. */
+  private searching: Promise<void> = Promise.resolve();
   /** What the list last drew; refreshes that change nothing visible skip the rebuild. */
   /** What the list last drew: four values per note (path, title, conflict mark, minute changed), the order, and any search. */
   private shown: (string | boolean | number)[] = [];
@@ -82,7 +93,9 @@ export class Sidebar {
   private shownOrderKey = "";
   private shownSearch = "";
   /** The plain list's rows by path, with what each shows: a redraw reuses the ones that haven't changed. */
-  private rows = new Map<string, { shows: string; el: HTMLElement }>();
+  private rows = new Map<string, Row>();
+  /** The one row Tab stops at (the open note's, else the first); the arrow keys go to the others. */
+  private stop: HTMLElement | null = null;
   // The plain list makes rows only for the notes near the view: the first
   // FIRST_ROWS, then more as the list is scrolled (2,000 rows cost about 1 ms
   // on every key typed in a note, and 40 ms at start-up). A spacer below
@@ -141,6 +154,8 @@ export class Sidebar {
     );
     this.list = h("div", { class: "note-list", role: "listbox", "aria-label": "Notes" });
     this.list.addEventListener("scroll", () => this.fillSoon(), { passive: true });
+    this.list.addEventListener("keydown", (e) => this.onListKey(e));
+    this.list.addEventListener("focusin", (e) => this.tabStop((e.target as Element).closest<HTMLElement>(".note-item")));
     // One listener for every row: right-click (or the menu key) opens the note's menu.
     this.list.addEventListener("contextmenu", (e) => {
       const row = (e.target as Element).closest<HTMLElement>(".note-item");
@@ -152,7 +167,7 @@ export class Sidebar {
       this.deps.noteMenu(path, e.clientX || r.left + 24, e.clientY || r.bottom);
     });
     this.tagsEl = h("div", { class: "tag-chips", role: "group", "aria-label": "Tags", hidden: true });
-    this.countEl = h("span", { class: "note-count" });
+    this.countEl = h("span", { class: "note-count", "aria-live": "polite" });
     this.modeButtons = MODES.map((m) =>
       h("button", { type: "button", "data-mode": m, "aria-pressed": "false", title: `${MODE_LABEL[m]} notes (Alt+M switches)`, onclick: () => deps.setMode(m) }, MODE_LABEL[m]),
     );
@@ -181,6 +196,9 @@ export class Sidebar {
     );
     this.renderFoot();
     onKeysChanged(() => this.renderFoot());
+    // "just now" and "5 min ago" go out of date by themselves.
+    setInterval(() => this.refreshTimes(), 60_000);
+    document.addEventListener("visibilitychange", () => this.refreshTimes());
   }
 
   /** Shortcut reminder at the foot of the list, from the current key bindings. */
@@ -237,9 +255,15 @@ export class Sidebar {
       this.conflictPaths = null;
     }
     if (this.tagChips && !sameTags) this.renderTags();
-    if (!sameTags) this.countEl.textContent = String(notes.length);
+    if (!sameTags) this.showCount();
     if (this.hits === null) this.render();
-    else this.runSearch(); // results may have changed
+    else void this.runSearch(); // results may have changed
+  }
+
+  /** How many notes there are, or how many a search found. */
+  private showCount(): void {
+    const n = this.hits?.length;
+    this.countEl.textContent = n === undefined ? String(this.notes.length) : `${n}${n >= MOST_HITS ? "+" : ""} found`;
   }
 
   /** The current mode's pinned notes and hand-made order. */
@@ -286,6 +310,18 @@ export class Sidebar {
 
   /** Only the rows that were or are now active change (the list may have thousands). */
   private markActive(): void {
+    this.markActiveRow();
+    if (!this.stop?.isConnected || !this.list.contains(document.activeElement)) this.tabStop(this.list.querySelector<HTMLElement>(".note-item.active") ?? this.list.querySelector<HTMLElement>(".note-item"));
+  }
+
+  private tabStop(el: HTMLElement | null): void {
+    if (el === this.stop) return;
+    this.stop?.setAttribute("tabindex", "-1");
+    el?.setAttribute("tabindex", "0");
+    this.stop = el;
+  }
+
+  private markActiveRow(): void {
     const path = this.activePath;
     for (const el of [...this.list.getElementsByClassName("active")]) {
       if ((el as HTMLElement).dataset.path === path) continue;
@@ -318,7 +354,7 @@ export class Sidebar {
       note: ["Title for the new note", "New note title"],
       file: [`New file in ${where}  e.g. hello.py`, "New file name"],
       folder: [`New folder in ${where}`, "New folder name"],
-      outside: ["Full path of a folder, e.g. C:\code\project", "Outside folder path"],
+      outside: ["Full path of a folder, e.g. C:\\code\\project", "Outside folder path"],
     }[this.newKind];
     this.newInput.placeholder = text[0];
     this.newInput.setAttribute("aria-label", text[1]);
@@ -435,13 +471,25 @@ export class Sidebar {
     this.searchTimer = setTimeout(() => this.runSearch(), 60);
   }
 
-  private async runSearch(): Promise<void> {
+  private runSearch(): Promise<void> {
+    if (this.searchTimer) clearTimeout(this.searchTimer);
+    this.searchTimer = null;
+    return (this.searching = this.search());
+  }
+
+  /** The list answers what is in the search box now: a search about to start is run at once, one under way is waited for. */
+  private settled(): Promise<void> {
+    return this.searchTimer ? this.runSearch() : this.searching;
+  }
+
+  private async search(): Promise<void> {
     const q = this.searchInput.value.trim();
     const seq = ++this.searchSeq;
     if (!q) {
       this.hits = null;
       this.cursor = -1;
       this.render();
+      this.showCount();
       return;
     }
     try {
@@ -451,8 +499,15 @@ export class Sidebar {
       this.hitsQuery = q;
       this.cursor = hits.length ? 0 : -1;
       this.render();
+      this.showCount();
     } catch {
-      /* offline: keep previous results */
+      if (seq !== this.searchSeq) return;
+      // The server can't be reached, and it has the notes' text: their titles and tags are here.
+      this.hits = searchTitles(q, this.notes).map((n) => ({ path: n.path, title: n.title, snippet: "Offline: found by its title" }));
+      this.hitsQuery = q;
+      this.cursor = this.hits.length ? 0 : -1;
+      this.render();
+      this.showCount();
     }
   }
 
@@ -476,8 +531,12 @@ export class Sidebar {
       items[this.cursor].scrollIntoView({ block: "nearest" });
     } else if (e.key === "Enter") {
       e.preventDefault();
-      const el = rows()[Math.max(0, this.cursor)];
-      if (el?.dataset.path) this.pick(el.dataset.path, e.metaKey || e.ctrlKey);
+      const toSide = e.metaKey || e.ctrlKey;
+      // Typed and entered in one go: the list may still show the search before (or every note).
+      void this.settled().then(() => {
+        const el = rows()[Math.max(0, this.cursor)];
+        if (el?.dataset.path) this.pick(el.dataset.path, toSide);
+      });
     } else if (e.key === "Escape") {
       this.searchInput.value = "";
       void this.runSearch();
@@ -485,12 +544,28 @@ export class Sidebar {
     }
   }
 
+  /** Arrow keys, Home and End move between rows; Up from the first goes back to the search box. */
+  private onListKey(e: KeyboardEvent): void {
+    const at = (e.target as Element).closest<HTMLElement>(".note-item");
+    if (!at || e.altKey || e.ctrlKey || e.metaKey || e.shiftKey || !["ArrowDown", "ArrowUp", "Home", "End"].includes(e.key)) return;
+    e.preventDefault();
+    if (e.key === "End") this.makeUpTo(this.listed.length);
+    let rows = [...this.list.querySelectorAll<HTMLElement>(".note-item")];
+    const i = rows.indexOf(at);
+    if (e.key === "ArrowDown" && i === rows.length - 1 && this.made < this.listed.length) {
+      this.makeUpTo(this.made + MORE_ROWS);
+      rows = [...this.list.querySelectorAll<HTMLElement>(".note-item")];
+    }
+    if (e.key === "ArrowUp" && i === 0) return this.focusSearch();
+    rows[e.key === "Home" ? 0 : e.key === "End" ? rows.length - 1 : i + (e.key === "ArrowDown" ? 1 : -1)]?.focus();
+  }
+
   /** Open a row's note. From search results the search goes with it, so the note opens at the match. */
   private pick(path: string, toSide: boolean): void {
     this.deps.open(path, toSide, this.hits !== null ? this.hitsQuery : undefined);
   }
 
-  private item(path: string, title: string, sub: Node | string, conflict: boolean, reorder = false): HTMLElement {
+  private item(path: string, title: Node | string, sub: Node | string, conflict: boolean, reorder = false): HTMLElement {
     const pinned = this.isPinned(path);
     const pin = h("span", {
       class: `note-pin${pinned ? " on" : ""}`,
@@ -508,6 +583,7 @@ export class Sidebar {
       {
         class: `note-item${path === this.activePath ? " active" : ""}${conflict ? " is-conflict" : ""}`,
         role: "option",
+        tabindex: "-1",
         "aria-selected": String(path === this.activePath),
         "data-path": path,
         title: path,
@@ -516,7 +592,7 @@ export class Sidebar {
           if (e.button === 1) this.pick(path, true);
         },
       },
-      h("span", { class: "note-title" }, title, conflict ? h("span", { class: "badge" }, "conflict") : null, pin),
+      h("span", { class: "note-title" }, h("span", { class: "note-name" }, title), conflict ? h("span", { class: "badge" }, "conflict") : null, pin),
       h("span", { class: "note-sub" }, sub),
     );
     makeNoteDraggable(el, path); // drop it on a pane to open it there, or on the list to move it
@@ -597,12 +673,14 @@ export class Sidebar {
     if (this.hits !== null) {
       this.list.replaceChildren();
       if (!this.hits.length) {
-        this.list.append(h("p", { class: "list-empty" }, "No matches."));
+        this.list.append(this.noMatches());
         return;
       }
       const conflicts = (this.conflictPaths ??= new Set(this.notes.filter((n) => n.conflict).map((n) => n.path)));
       this.hits.forEach((hit, i) => {
-        const el = this.item(hit.path, hit.title, renderSnippet(hit.snippet), conflicts.has(hit.path));
+        // A match at the start of a note shows its title again: marked in the title instead, with what follows it below.
+        const { title, rest } = splitSnippet(hit.snippet, hit.title);
+        const el = this.item(hit.path, title === null ? hit.title : renderSnippet(title), renderSnippet(rest), conflicts.has(hit.path));
         if (i === this.cursor) el.classList.add("cursor");
         this.list.append(el);
       });
@@ -630,17 +708,57 @@ export class Sidebar {
     this.fillSoon(); // a tall window may show more than the first few
   }
 
+  /** Nothing found: say so, and offer a note with that title (plain words only, not a tag search). */
+  private noMatches(): HTMLElement {
+    const q = this.hitsQuery;
+    const title = splitQuery(q).tags.length ? "" : q;
+    return h(
+      "div",
+      { class: "list-empty" },
+      h("p", {}, "No matches."),
+      title
+        ? h("button", { type: "button", class: "btn btn-small", onclick: () => {
+            this.searchFor("");
+            void this.deps.create(title);
+          } }, `New note “${title}”`)
+        : null,
+    );
+  }
+
+  /** The line under a note's title: its folder in the mode, and when it changed. */
+  private subOf(n: NoteMeta): string {
+    const shown = pathInMode(n.path);
+    return (shown.includes("/") ? shown.slice(0, shown.lastIndexOf("/")) + " · " : "") + relativeTime(n.modifiedMs);
+  }
+
+  private shows(n: NoteMeta, sub: string, pinned: boolean): string {
+    return `${n.title}\n${sub}\n${n.conflict}\n${pinned}`;
+  }
+
+  /** Bring the rows' "5 min ago" up to date, touching only those that say something else now. */
+  private refreshTimes(): void {
+    if (document.hidden || this.hits !== null || this.ide) return;
+    for (let i = 0; i < this.made; i++) {
+      const n = this.listed[i];
+      const row = this.rows.get(n.path);
+      const sub = this.subOf(n);
+      const shows = this.shows(n, sub, i < this.pinnedCount);
+      if (!row || row.shows === shows) continue;
+      row.shows = shows;
+      const el = row.el.querySelector(".note-sub");
+      if (el) el.textContent = sub;
+    }
+  }
+
   /** The rows (and the section labels among them) for `listed[made..upTo)`, reusing `old` rows that show the same. */
-  private makeRows(upTo: number, old?: Map<string, { shows: string; el: HTMLElement }>): HTMLElement[] {
+  private makeRows(upTo: number, old?: Map<string, Row>): HTMLElement[] {
     const els: HTMLElement[] = [];
     for (let i = this.made; i < upTo; i++) {
       const n = this.listed[i];
       if (i === 0 && this.pinnedCount) els.push(h("div", { class: "list-label" }, "Pinned"));
       if (i === this.pinnedCount) this.notesLabel(els);
-      const shown = pathInMode(n.path);
-      const folder = shown.includes("/") ? shown.slice(0, shown.lastIndexOf("/")) + " · " : "";
-      const sub = folder + relativeTime(n.modifiedMs);
-      const shows = `${n.title}\n${sub}\n${n.conflict}\n${i < this.pinnedCount}`;
+      const sub = this.subOf(n);
+      const shows = this.shows(n, sub, i < this.pinnedCount);
       const had = old?.get(n.path);
       const r = had?.shows === shows ? had : { shows, el: this.item(n.path, n.title, sub, n.conflict, true) };
       this.rows.set(n.path, r);

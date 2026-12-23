@@ -29,6 +29,8 @@ export interface FolderTreeOpts {
   onFolder: (listing: ViewerListing) => void;
   /** A file's row was clicked, or its path was typed in the box. */
   onFile?: (path: string) => void;
+  /** A path typed in the box was gone to: where the keyboard goes next (without this, the tree). */
+  onEntered?: () => void;
 }
 
 export class FolderTree {
@@ -61,7 +63,12 @@ export class FolderTree {
     this.pathInput.addEventListener("keydown", (e) => {
       if (e.key !== "Enter") return;
       e.preventDefault();
-      void this.go(this.pathInput.value);
+      // Once there, the keys belong to what was gone to, not to the box (unless the focus has moved on meanwhile).
+      void this.go(this.pathInput.value).then((l) => {
+        if (!l || document.activeElement !== this.pathInput) return;
+        if (this.opts.onEntered) this.opts.onEntered();
+        else this.treeEl.focus({ preventScroll: true });
+      });
     });
     this.placesEl = h("div", { class: "vt-places", role: "group", "aria-label": "Places" });
     this.errorEl = h("p", { class: "vt-error", role: "alert", hidden: true });

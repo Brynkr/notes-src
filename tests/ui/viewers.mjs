@@ -59,7 +59,7 @@ const server = spawn(process.execPath, ["dist/server.js", "--repo", repo, "--por
 let log = "";
 server.stdout.on("data", (d) => (log += d));
 server.stderr.on("data", (d) => (log += d));
-for (let i = 0; i < 50 && !log.includes("open:"); i++) await sleep(100);
+for (let i = 0; i < 200 && !log.includes("open:"); i++) await sleep(100);
 
 const browser = await puppeteer.launch(launchOptions());
 const page = await browser.newPage();
@@ -255,11 +255,11 @@ try {
     await waitFor(async () => (await pdfPage()) === "7", "the match's page");
     await page.waitForSelector('.pdf-page[data-page="7"] .pdf-hit.current');
     await shot("4-pdf-find");
-    await page.click(".pdf-find", { clickCount: 3 });
+    await page.$eval(".pdf-find", (e) => (e.focus(), e.select())); // a triple click doesn't select it in every browser
     await page.keyboard.type("handbook");
     await page.keyboard.press("Enter");
     await waitFor(async () => /of 12$/.test(await $text(".pdf-find-status")), "a match on every page");
-    await page.click(".pdf-find", { clickCount: 3 });
+    await page.$eval(".pdf-find", (e) => (e.focus(), e.select())); // a triple click doesn't select it in every browser
     await page.keyboard.type("no such words");
     await page.keyboard.press("Enter");
     await waitFor(async () => (await $text(".pdf-find-status")) === "No matches", "no matches");

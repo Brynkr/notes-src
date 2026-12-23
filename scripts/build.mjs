@@ -98,7 +98,34 @@ if (watch) {
   await esbuild.build(server);
   const result = await esbuild.build(web);
   await minifyStyles(web.target);
+  preloadStart(result.metafile);
   writeServiceWorker(result.metafile);
+}
+
+/**
+ * Name the chunks app.js imports in index.html, so the browser asks for all of them along with
+ * it. Otherwise it finds them only once app.js has arrived: a whole round trip more at each
+ * start, which over the network (the phone, through the Pi) is most of the wait.
+ */
+function preloadStart(metafile) {
+  const app = "dist/web/app.js";
+  const start = new Set();
+  const add = (file) => {
+    for (const i of metafile.outputs[file].imports) {
+      if (i.kind !== "import-statement" || i.external || start.has(i.path)) continue;
+      start.add(i.path);
+      add(i.path);
+    }
+  };
+  add(app);
+  const links = [...start].map((f) => `<link rel="modulepreload" href="/${path.relative("dist/web", f).split(path.sep).join("/")}" />`);
+  const page = path.join("dist/web", "index.html");
+  const html = fs.readFileSync(page, "utf8");
+  const mark = "    <!-- __PRELOAD__ -->";
+  if (!html.includes(mark)) throw new Error("index.html has no __PRELOAD__ line for the start-up chunks");
+  fs.writeFileSync(page, html.replace(mark, links.map((l) => "    " + l).join("\n")));
+  const bytes = [app, ...start].reduce((n, f) => n + metafile.outputs[f].bytes, 0);
+  console.log(`  start-up JavaScript ${(bytes / 1024).toFixed(0)} KB in ${start.size + 1} files`);
 }
 
 /**

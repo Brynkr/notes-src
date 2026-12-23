@@ -656,11 +656,11 @@ class Pane {
     this.titleEl.removeAttribute("title");
     this.crumbsEl.replaceChildren();
     this.crumbsFor = "";
-    this.langEl.hidden = true;
-    this.imageBtn.hidden = true;
+    this.confluenceUrl = "";
+    this.confluenceFor = "";
     this.dotEl.className = "dirty-dot";
-    this.deleteBtn.hidden = true;
-    this.historyBtn.hidden = true;
+    // Nothing to act on: no buttons but the pane's own (split, close).
+    for (const el of [this.langEl, this.confluenceEl, this.micBtn, this.imageBtn, this.calcBtn, this.historyBtn, this.deleteBtn]) el.hidden = true;
     this.body.replaceChildren(
       h(
         "div",

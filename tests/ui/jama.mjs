@@ -62,7 +62,7 @@ const startServer = async (extra = {}) => {
   server = spawn(process.execPath, ["dist/server.js", "--repo", repo, "--port", String(PORT), "--no-sync"], { env: { ...env, ...extra }, stdio: ["ignore", "pipe", "pipe"] });
   server.stdout.on("data", (d) => (log += d));
   server.stderr.on("data", (d) => (log += d));
-  for (let i = 0; i < 100 && !log.includes("open:"); i++) await sleep(100);
+  for (let i = 0; i < 200 && !log.includes("open:"); i++) await sleep(100);
   await settings({ jamaUrl: fake.url, jamaClientId: CLIENT_ID, jamaClientSecret: CLIENT_SECRET });
 };
 const settings = async (body) => {

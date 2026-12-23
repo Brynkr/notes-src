@@ -117,11 +117,12 @@ Don't forward port 4747 on your router, and don't use `tailscale funnel` (that p
 
 | | |
 | --- | --- |
-| Go to a note (fuzzy) | **Ctrl/⌘+P**. Type part of a title; Enter opens, Ctrl/⌘+Enter opens to the side, Shift+Enter creates a note with that title |
+| Go to a note (fuzzy) | **Ctrl/⌘+P**. Type part of a title; Enter opens, Ctrl/⌘+Enter opens to the side, Shift+Enter creates a note with that title. Before you type, the notes you were in last come first, so **Ctrl/⌘+P, Enter** goes back and forth between two |
 | New note | **Ctrl/⌘+N** (in the app window; a plain browser tab keeps Ctrl+N for a new window), **Alt+N**, or **+** in the sidebar |
 | Home / Work | the **Home \| Work** switch under "Notes", or **Alt+M**. Each is a folder (`Home/`, `Work/`) with its own list, search, daily note and Trash |
 | Today's note | **Alt+D**, or the calendar button: opens (or creates) a note titled with today's date |
-| Checklists | `- [ ] item` shows a checkbox; click or tap it to tick |
+| A note's menu | right-click a note in the list: open to the side, pin, copy a `[[link]]` to it, duplicate, move to Trash |
+| Checklists | `- [ ] item` shows a checkbox; click or tap it to tick. **Alt+X** makes the line (or every selected line) a task, ticks it, unticks it |
 | Coloured highlights | `$$green$$`, `!!red!!`, `??light blue??`, `@@yellow@@` and `..purple..`: the text is drawn on that colour. The markers touch the text, on one line. **Appearance → Coloured highlights** changes each marker's colour, or turns one or all of them off (per device) |
 | Images | paste or drop an image into a note, or use the picture button on the note. It's shrunk (to 1600 px, WebP), saved in `Home/images/` or `Work/images/`, and shown under its `![](…)` line. Synced like notes |
 | Jama links | set your Jama address in **Settings → Links**; IDs like `PROJ-REQ-123` and `GID-4567` become links. **Ctrl/⌘+click** (or **Alt+Enter**) opens Jama's search for that ID |
@@ -131,7 +132,7 @@ Don't forward port 4747 on your router, and don't use `tailscale funnel` (that p
 | Command palette | **Ctrl/⌘+Shift+P** (or **F1**): every command with its shortcut, recently used first; type to filter, Enter runs it |
 | Go to symbol | **Ctrl/⌘+R** (or **Ctrl+Shift+O**) in an editor: the file's functions, classes and methods (or a note's headings). Moving through the list shows each one; Esc goes back. IDE mode also has an **Outline** tab |
 | Search inside notes | **Ctrl/⌘+Shift+F** (was Ctrl+K, which now starts two-key shortcuts like Sublime's; in IDE mode it opens find in files) |
-| Link to a note | type `[[` and pick a title. `[[Title|shown text]]` and `[[Title#Heading]]` work too |
+| Link to a note | type `[[` and pick a title. `[[Title|shown text]]` and `[[Title#Heading]]` work too. A web address pasted over selected words links them |
 | Follow a link | **Ctrl/⌘+click** it (or **Alt+Enter** with the cursor on it). A link to a note that doesn't exist yet (dashed) creates it |
 | Backlinks | "Linked from N notes" under each note |
 | Split screen | **Ctrl/⌘+\\**, Ctrl/⌘+click a note, or the layout buttons at the bottom right. **Alt+1…4** focuses a pane, **Alt+W** closes it. Drag a note from the list onto a pane to open it there; drag a pane's title bar onto another pane to swap them |

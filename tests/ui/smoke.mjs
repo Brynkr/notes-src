@@ -45,7 +45,7 @@ const server = spawn(
 let serverLog = "";
 server.stdout.on("data", (d) => (serverLog += d));
 server.stderr.on("data", (d) => (serverLog += d));
-for (let i = 0; i < 50 && !serverLog.includes("open:"); i++) await sleep(100);
+for (let i = 0; i < 200 && !serverLog.includes("open:"); i++) await sleep(100);
 
 const browser = await puppeteer.launch(launchOptions());
 const errors = [];

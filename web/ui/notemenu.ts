@@ -1,7 +1,8 @@
 // The note list's right-click menu, and a small menu helper the Confluence chip
 // uses too. Loaded on the first right-click (not at start-up).
 
-import { h } from "./dom.ts";
+import { h, toast } from "./dom.ts";
+import { copyOf } from "../../shared/notecopy.ts";
 
 export interface MenuItem {
   label: string;
@@ -75,6 +76,13 @@ export interface NoteMenuDeps {
   open: (path: string, toSide: boolean) => void;
   /** The note's text (the open buffer's if it's open, else from the server). */
   text: (path: string) => Promise<string>;
+  title: (path: string) => string;
+  pinned: (path: string) => boolean;
+  togglePin: (path: string) => void;
+  /** Make a note with this title and text, and open it. */
+  create: (title: string, text: string) => void;
+  /** Move it to the Trash (with an Undo). */
+  remove: (path: string) => void;
   /** Confluence is reachable from this server (the routes exist). */
   confluence: boolean;
   linkConfluence: (path: string) => void;
@@ -94,7 +102,16 @@ export async function noteMenu(path: string, x: number, y: number, deps: NoteMen
   } catch {
     /* a note that's gone: the menu still opens */
   }
-  const items: MenuItem[] = [{ label: "Open to the side", run: () => deps.open(path, true) }];
+  const pinned = deps.pinned(path);
+  const items: MenuItem[] = [
+    { label: "Open to the side", run: () => deps.open(path, true) },
+    { label: pinned ? "Unpin" : "Pin to the top", run: () => deps.togglePin(path) },
+    { label: "Copy link", run: () => copyLink(deps.title(path)) },
+  ];
+  if (text) {
+    const copy = copyOf(text, path);
+    items.push({ label: "Duplicate", run: () => deps.create(copy.title, copy.text) });
+  }
   if (deps.confluence) {
     const url = LINK_RE.exec(text)?.[1]?.trim();
     if (url) items.push(...deps.confluenceMenu(path, url).map((it, i) => (i === 0 ? { ...it, sep: true } : it)));
@@ -104,5 +121,15 @@ export async function noteMenu(path: string, x: number, y: number, deps: NoteMen
     const more = deps.projectLog.items(path, text);
     if (more.length) items.push(...more.map((it, i) => (i === 0 ? { ...it, sep: true } : it)));
   }
+  items.push({ label: "Move to Trash", run: () => deps.remove(path), sep: true, danger: true });
   showMenu(x, y, items, "Note");
+}
+
+/** The [[link]] to paste into another note. */
+function copyLink(title: string): void {
+  const link = `[[${title}]]`;
+  void (navigator.clipboard?.writeText(link) ?? Promise.reject(new Error("no clipboard"))).then(
+    () => toast(`Copied ${link}`, "info", [], 2000),
+    () => toast(link, "info", [], 6000), // no clipboard here (plain http): shown to copy by hand
+  );
 }

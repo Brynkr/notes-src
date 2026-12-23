@@ -53,3 +53,17 @@ test("back across panes, skipping deleted notes; a closed pane's place opens in 
   assert.equal(ws.active.id, left, "the right pane is gone: opens in the active one");
   assert.equal(ws.active.notePath, "Home/b.md");
 });
+
+test("recent: notes shown lately, the latest first, once each, without the one showing", () => {
+  const ws = new Workspace(null);
+  const gone = new Set<string>();
+  const nav = new NavHistory(ws, (p) => !gone.has(p));
+  for (const p of ["a", "b", "c", "b"]) ws.open(`Home/${p}.md`);
+  assert.deepEqual(nav.recent(), ["Home/c.md", "Home/a.md"]);
+  nav.back();
+  assert.deepEqual(nav.recent(), ["Home/b.md", "Home/a.md"], "going back counts as being shown");
+  ws.renamed("Home/a.md", "Home/z.md");
+  nav.renamed("Home/a.md", "Home/z.md");
+  gone.add("Home/b.md");
+  assert.deepEqual(nav.recent(), ["Home/z.md"]);
+});

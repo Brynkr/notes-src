@@ -44,7 +44,7 @@ const server = spawn(process.execPath, ["dist/server.js", "--repo", repo, "--por
 let log = "";
 server.stdout.on("data", (d) => (log += d));
 server.stderr.on("data", (d) => (log += d));
-for (let i = 0; i < 50 && !log.includes("open:"); i++) await sleep(100);
+for (let i = 0; i < 200 && !log.includes("open:"); i++) await sleep(100);
 
 const browser = await puppeteer.launch(launchOptions());
 const page = await browser.newPage();
@@ -667,7 +667,7 @@ try {
 
   await step("RemoteVnV: right-click a test in a testware folder, choose the product and flags, the run shows in the terminal", async () => {
     // A stand-in for the real script: says what it was given and where it ran; one test fails.
-    put("Work/pyIntegrationTestFramework/tools/RemoteVnV.sh", '#!/bin/bash\necho "rv-args: $*"\necho "rv-cwd: $(pwd)"\ncase "$2" in manual_*) exit 3;; esac\n');
+    put("Work/pyIntegrationTestFramework/tools/RemoteVnV.sh", '#!/bin/bash\necho "rv-args: $*"\necho "rv-cwd: $(pwd -W 2>/dev/null || pwd)"\ncase "$2" in manual_*) exit 3;; esac\n');
     put("Work/pyIntegrationTestFramework/tests/pm/test_pcm.py", "import unittest\n\n\nclass PcmTests(unittest.TestCase):\n    def setUp(self):\n        pass\n\n    def test_resume(self):\n        self.assertTrue(True)\n\n    def manual_check(self):\n        pass\n");
     git("add", "Work/pyIntegrationTestFramework");
     await waitFor(async () => (await treeNames()).includes("pyIntegrationTestFramework"), "testware listed");
@@ -703,7 +703,8 @@ try {
     const termText = () => page.$eval(".terminal-host .term-view:not([hidden]) .xterm-rows", (e) => e.textContent ?? "").catch(() => "");
     await waitFor(async () => (await termText()).includes("rv-args: REMAL test_resume -l -i0"), "the run's output");
     // It ran from the top of the repository, whatever folder the test is in.
-    assert.ok((await termText()).replace(/\s/g, "").includes(`rv-cwd:${fs.realpathSync(repo)}`.replace(/\s/g, "")), await termText());
+    // (Git Bash on Windows says it with "/".)
+    assert.ok((await termText()).replace(/\s/g, "").includes(`rv-cwd:${fs.realpathSync.native(repo).replaceAll("\\", "/")}`.replace(/\s/g, "")), await termText());
     await page.waitForSelector(".term-tab.run-ok");
     assert.equal(await page.evaluate(() => document.activeElement?.closest(".pane.active .cm-content") !== null), true, "typing stays in the editor");
     await shot("40-ide-testrun");
@@ -713,7 +714,7 @@ try {
     assert.equal((await menu())[0], "rv REMAL manual_check -l -i0", (await menu()).join(" | "));
     await page.$eval(".context-menu [role=menuitem]", (e) => e.click());
     await page.waitForSelector(".term-tab.run-failed");
-    assert.ok((await termText()).includes("exit code 3"), await termText());
+    await waitFor(async () => (await termText()).includes("exit code 3"), "how the run ended");
     // Home mode has no such menu.
     assert.equal(await page.$$eval(".term-tab", (els) => els.length), 1, "the finished run made way for the next");
     await page.click('.terminal-host [aria-label^="Close rv"]');

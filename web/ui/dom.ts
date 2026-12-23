@@ -121,7 +121,19 @@ export function toast(message: string, kind: "info" | "warn" | "error" = "info",
     h("button", { class: "icon-btn toast-close", "aria-label": "Dismiss", html: icons.close, onclick: close }),
   );
   toastRoot.append(el);
-  if (ms > 0) setTimeout(close, ms);
+  if (ms > 0) {
+    // It stays while the pointer (or the keyboard) is on it: an Undo shouldn't vanish from under the click.
+    let timer = setTimeout(close, ms);
+    const hold = () => clearTimeout(timer);
+    const letGo = () => {
+      clearTimeout(timer);
+      timer = setTimeout(close, 3000);
+    };
+    el.addEventListener("pointerenter", hold);
+    el.addEventListener("focusin", hold);
+    el.addEventListener("pointerleave", letGo);
+    el.addEventListener("focusout", letGo);
+  }
   return close;
 }
 

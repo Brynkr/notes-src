@@ -4,7 +4,8 @@
 
 import { syntaxTree } from "@codemirror/language";
 import { RangeSetBuilder, type Extension } from "@codemirror/state";
-import { Decoration, EditorView, ViewPlugin, WidgetType, type DecorationSet, type ViewUpdate } from "@codemirror/view";
+import { Decoration, EditorView, ViewPlugin, WidgetType, type Command, type DecorationSet, type ViewUpdate } from "@codemirror/view";
+import { noteTables } from "./tables.ts";
 
 class CheckboxWidget extends WidgetType {
   readonly checked: boolean;
@@ -53,6 +54,52 @@ function toggleAt(view: EditorView, pos: number): boolean {
   view.dispatch({ changes: { from: pos + 1, to: pos + 2, insert: text[1] === " " ? "x" : " " }, userEvent: "input.toggle" });
   return true;
 }
+
+/** A line's indent and list mark, its checkbox if it has one, and the rest. */
+const LINE = /^(\s*(?:>\s?)*)([-*+]\s+|\d+[.)]\s+)?(?:\[([ xX])\](?=\s|$)\s?)?/;
+
+/**
+ * The task key on these lines: ones that aren't tasks become tasks; when they all are,
+ * they are ticked, or unticked once every one is. Each edit is an offset in its line,
+ * what to take out, and what to put in; null leaves the line as it is.
+ */
+export function taskEdits(lines: readonly string[]): ({ at: number; del: number; insert: string } | null)[] {
+  const parsed = lines.map((text) => {
+    const m = LINE.exec(text)!;
+    const skip = /^\s{0,3}#{1,6}\s/.test(text) || (lines.length > 1 && !text.trim());
+    return skip ? null : { lead: m[1].length, bullet: m[2] ?? "", box: m[3] ?? null };
+  });
+  const tasks = parsed.filter((p) => p !== null);
+  const make = tasks.some((p) => p.box === null);
+  const tick = tasks.some((p) => p.box === " ");
+  return parsed.map((p) => {
+    if (!p) return null;
+    const at = p.lead + p.bullet.length;
+    if (make) return p.box !== null ? null : { at, del: 0, insert: p.bullet ? "[ ] " : "- [ ] " };
+    const to = tick ? "x" : " ";
+    return p.box === to || (tick && p.box === "X") ? null : { at: at + 1, del: 1, insert: to };
+  });
+}
+
+/** Alt+X: make the line (or each selected line) a task, tick it, untick it. Notes only. */
+export const toggleTask: Command = (view) => {
+  const { state } = view;
+  if (!state.facet(noteTables)) return false;
+  const from = new Set<number>();
+  for (const r of state.selection.ranges) {
+    const last = state.doc.lineAt(r.to);
+    // A selection that ends at the start of a line doesn't take that line in.
+    const end = !r.empty && last.from === r.to ? last.number - 1 : last.number;
+    for (let n = state.doc.lineAt(r.from).number; n <= end; n++) from.add(n);
+  }
+  const lines = [...from].sort((a, b) => a - b).map((n) => state.doc.line(n));
+  const changes = taskEdits(lines.map((l) => l.text)).flatMap((e, i) => (e ? [{ from: lines[i].from + e.at, to: lines[i].from + e.at + e.del, insert: e.insert }] : []));
+  if (!changes.length) return true;
+  const set = state.changes(changes);
+  // The cursor stays with the words it was in, after a mark put in where it stood.
+  view.dispatch({ changes: set, selection: state.selection.map(set, 1), userEvent: "input.toggle", scrollIntoView: true });
+  return true;
+};
 
 export function taskCheckboxes(): Extension {
   return [

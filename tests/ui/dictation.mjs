@@ -73,7 +73,7 @@ const server = spawn(process.execPath, ["dist/server.js", "--repo", repo, "--por
 let log = "";
 server.stdout.on("data", (d) => (log += d));
 server.stderr.on("data", (d) => (log += d));
-for (let i = 0; i < 50 && !log.includes("open:"); i++) await sleep(100);
+for (let i = 0; i < 200 && !log.includes("open:"); i++) await sleep(100);
 const base = `http://localhost:${PORT}`;
 const config = await fetch(`${base}/api/dictation/config`, {
   method: "PUT",

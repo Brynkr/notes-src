@@ -53,7 +53,7 @@ const server = spawn(process.execPath, ["dist/server.js", "--repo", repo, "--por
 let log = "";
 server.stdout.on("data", (d) => (log += d));
 server.stderr.on("data", (d) => (log += d));
-for (let i = 0; i < 50 && !log.includes("open:"); i++) await sleep(100);
+for (let i = 0; i < 200 && !log.includes("open:"); i++) await sleep(100);
 
 const browser = await puppeteer.launch(launchOptions());
 const page = await browser.newPage();
@@ -238,7 +238,14 @@ try {
   });
 
   await step("hover: the problem, and the server's documentation", async () => {
-    const bug = await placeOf("BUG");
+    // The editor may still be scrolling after F4: follow the word until it stays where it was.
+    let bug = null;
+    await waitFor(async () => {
+      const now = await placeOf("BUG");
+      const still = bug !== null && now.x === bug.x && now.y === bug.y;
+      bug = now;
+      return still;
+    }, "the editor to come to rest");
     await page.mouse.move(bug.x, bug.y);
     await waitFor(async () => (await page.$(".cm-lsp-tip-problem")) !== null, "the problem's tooltip");
     assert.equal(await page.$eval(".cm-lsp-tip-problem", (e) => e.textContent), "BUG is not defined (fake fake-bug)");
@@ -401,6 +408,8 @@ try {
   }
 
   await step("performance mode switches it off, and back on after", async () => {
+    await openFile("Work/proj/main.py", "main.py"); // (on Windows the step before, which opens it, doesn't run)
+    await waitFor(async () => (await marked("cm-lsp-warning")).length === 1, "the warning showing");
     await page.click(".perf-btn");
     await waitFor(async () => (await marked("cm-lsp-warning")).length === 0 && !(await problemsOpen()) && (await statusText()) === null, "all of it gone");
     await waitFor(() => (fakePids() ?? []).length === 0, "its servers stopped");

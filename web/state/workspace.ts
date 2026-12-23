@@ -128,6 +128,8 @@ export class Workspace {
    * replaces the pane's current tab, so notes mode behaves as it always has.
    */
   tabsEnabled = false;
+  /** Tabs closed lately (the latest last), with where the cursor was: reopenTab brings them back. Kept for this page only. */
+  private closed: { paneId: string; path: string; at: number }[] = [];
   private listeners: Listener[] = [];
   private saveTimer: ReturnType<typeof setTimeout> | null = null;
   private readonly storage: Storage | null;
@@ -207,10 +209,28 @@ export class Workspace {
     this.commit(true);
   }
 
+  private rememberClosed(p: PaneState, paths: readonly string[]): void {
+    if (!this.tabsEnabled) return;
+    for (const path of paths) this.closed.push({ paneId: p.id, path, at: (path === p.notePath ? p.cursor : p.views[path]?.cursor)?.head ?? 0 });
+    this.closed = this.closed.slice(-MAX_TABS);
+  }
+
+  /** Open the tab closed last again, where it was; ones that are open or gone (`exists`) are passed over. False: none left. */
+  reopenTab(exists: (path: string) => boolean): boolean {
+    for (let c = this.closed.pop(); c; c = this.closed.pop()) {
+      const pane = this.pane(c.paneId) ?? this.active;
+      if (pane.tabs.includes(c.path) || !exists(c.path)) continue;
+      this.open(c.path, pane.id, c.at);
+      return true;
+    }
+    return false;
+  }
+
   /** Close a tab; if it was showing, its neighbour shows instead (or nothing). */
   closeTab(paneId: string, path: string): void {
     const p = this.pane(paneId);
     if (!p || !p.tabs.includes(path)) return;
+    this.rememberClosed(p, [path]);
     const i = p.tabs.indexOf(path);
     const tabs = p.tabs.filter((t) => t !== path);
     const views = { ...p.views };
@@ -226,6 +246,7 @@ export class Workspace {
     const p = this.pane(paneId);
     const gone = new Set(paths.filter((t) => p?.tabs.includes(t)));
     if (!p || !gone.size) return;
+    this.rememberClosed(p, [...gone]);
     const tabs = p.tabs.filter((t) => !gone.has(t));
     const views = { ...p.views };
     for (const t of gone) delete views[t];
@@ -311,6 +332,7 @@ export class Workspace {
 
   /** A note moved: every pane showing it (or with a tab for it) follows. */
   renamed(from: string, to: string): void {
+    for (const c of this.closed) if (c.path === from) c.path = to;
     if (!this.state.panes.some((p) => p.notePath === from || p.tabs.includes(from))) return;
     this.state = {
       ...this.state,

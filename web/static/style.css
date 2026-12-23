@@ -209,10 +209,9 @@ button { font: inherit; color: inherit; }
   align-items: center;
   gap: 6px;
   font-weight: 550;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
 }
+/* Its own box: a flex row can't end its text in "…", and a long title pushed the pin off the side. */
+.note-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .note-sub {
   display: block;
   margin-top: 1px;
@@ -224,7 +223,7 @@ button { font: inherit; color: inherit; }
   -webkit-line-clamp: 2;
   -webkit-box-orient: vertical;
 }
-.note-sub mark { background: var(--mark); color: inherit; border-radius: 2px; padding: 0 1px; }
+.note-item mark { background: var(--mark); color: inherit; border-radius: 2px; padding: 0 1px; }
 .badge {
   flex: none;
   font-size: 10px;
@@ -237,6 +236,8 @@ button { font: inherit; color: inherit; }
   padding: 0 4px;
 }
 .list-empty { color: var(--muted); padding: 12px 10px; margin: 0; }
+.list-empty p { margin: 0 0 10px; }
+.list-empty .btn { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .sidebar-foot { padding: 8px 16px 10px; color: var(--faint); font-size: 11px; border-top: 1px solid var(--divider); }
 .hide-wide { display: none; }
 
@@ -917,10 +918,18 @@ html[data-hover="strong"] .pane:not(.active):hover .pane-head .icon-btn { opacit
 
 .app.narrow .goto { width: auto; flex: 1; }
 .app.narrow .goto kbd { display: none; }
+/* Phones have no keyboard for the shortcut hints. */
+@media (hover: none) and (pointer: coarse) {
+  .app.narrow :is(.sidebar-foot, .switcher-foot, .pane-empty-hint) { display: none; }
+}
 /* Small phones: Settings is in the top bar too, so there's no room for the words. The search icon alone opens Go to. */
 @media (max-width: 440px) {
   .app.narrow .goto { flex: none; padding: 0 9px; }
   .app.narrow .goto-text { display: none; }
+  /* A small window on a computer has the viewer modes and the minimap too: the text size (Ctrl + and −, Appearance)
+     gives way to them, or Settings would be off the side. */
+  .app.narrow .topbar:has(> .images-btn:not([hidden])) .zoom,
+  html[data-ide="on"] .app.narrow .zoom { display: none; }
 }
 .app.narrow .appearance-anchor { position: static; }
 .app.narrow .appearance-panel { position: fixed; top: 48px; left: 8px; right: 8px; width: auto; max-height: calc(100dvh - 64px); }
@@ -1189,6 +1198,11 @@ html[data-image-viewer="on"] .cm-image img { cursor: zoom-in; }
 .note-item:hover .note-pin, .note-item:focus-visible .note-pin { opacity: 1; }
 .note-pin.on { opacity: 1; color: var(--accent); }
 .note-pin:hover { color: var(--accent); }
+/* No pointer to hover with: an unseen pin would catch taps meant for the note, so only the open note offers one. */
+@media (hover: none) {
+  .note-pin:not(.on) { display: none; }
+  .note-item.active .note-pin { display: inline-flex; opacity: 1; }
+}
 .note-item.drop-before { box-shadow: inset 0 2px 0 var(--accent); }
 .note-item.drop-after { box-shadow: inset 0 -2px 0 var(--accent); }
 

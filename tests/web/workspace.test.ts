@@ -123,3 +123,20 @@ test("split: divider positions are kept, clamped, and survive a reload", () => {
   store.set("notes-app:workspace:v1", JSON.stringify({ ...JSON.parse(store.get("notes-app:workspace:v1")!), split: { col: "x" } }));
   assert.deepEqual(new Workspace(storage).state.split, { col: 0.5, row: 0.5 });
 });
+
+test("reopenTab: the last closed first, where it was; ones open or gone are passed over", () => {
+  const ws = new Workspace(null);
+  ws.tabsEnabled = true;
+  for (const p of ["Work/a.c", "Work/b.c", "Work/c.c", "Work/d.c"]) ws.open(p);
+  const pane = ws.active.id;
+  ws.saveView(pane, { anchor: 7, head: 7 }, 0);
+  ws.closeTab(pane, "Work/d.c");
+  ws.closeTabs(pane, ["Work/a.c", "Work/b.c"]);
+  assert.deepEqual(ws.active.tabs, ["Work/c.c"]);
+  ws.renamed("Work/b.c", "Work/b2.c"); // closed: followed all the same
+  assert.equal(ws.reopenTab((p) => p !== "Work/b2.c"), true);
+  assert.equal(ws.active.notePath, "Work/a.c", "b is gone: the one before it");
+  assert.equal(ws.reopenTab(() => true), true);
+  assert.deepEqual([ws.active.notePath, ws.active.cursor.head], ["Work/d.c", 7], "back where the cursor was");
+  assert.equal(ws.reopenTab(() => true), false, "none left");
+});

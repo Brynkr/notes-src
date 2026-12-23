@@ -2,7 +2,8 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { EditorSelection, EditorState, type TransactionSpec } from "@codemirror/state";
 import { formatSequence, normalizeSequence, normalizeStroke, strokeOf } from "../../web/keys/keys.ts";
-import { duplicate, editorCommands, insertLineBefore, joinLines, skipAndSelectNext, splitSelectionByLine, upperCase } from "../../web/editor/commands.ts";
+import { duplicate, editorCommands, insertLineBefore, joinLines, splitSelectionByLine, upperCase } from "../../web/editor/commands.ts";
+import { searchCommands } from "../../web/editor/searchkit.ts";
 
 test("strokes normalise: Mod per platform, fixed modifier order, lower-case letters", () => {
   assert.equal(normalizeStroke("Mod-Shift-D", false), "Ctrl-Shift-d");
@@ -89,7 +90,7 @@ test("upper case works on the word under the cursor", () => {
 
 test("skip and select next drops the current match", () => {
   const v = fakeView("foo foo foo", EditorSelection.create([EditorSelection.range(0, 3)]));
-  run(skipAndSelectNext, v);
+  run(searchCommands.skipAndSelectNext, v);
   assert.deepEqual(v.state.selection.ranges.map((r) => [r.from, r.to]), [[4, 7]]);
 });
 

@@ -26,12 +26,13 @@ import {
   transposeChars,
 } from "@codemirror/commands";
 import { foldAll, foldCode, unfoldAll, unfoldCode } from "@codemirror/language";
-import { findNext, findPrevious, gotoLine, openSearchPanel, selectNextOccurrence, selectSelectionMatches } from "@codemirror/search";
 import { EditorSelection, type SelectionRange } from "@codemirror/state";
 import type { Command, EditorView } from "@codemirror/view";
 import type { KeyCommand } from "../keys/keys.ts";
 import { loadTableEdit, noteTables } from "./tables.ts";
 import { runPro } from "./prohooks.ts";
+import { searchCommand } from "./searchlazy.ts";
+import { toggleTask } from "./tasks.ts";
 
 /** Ctrl+Shift+L: each selected line gets its own cursor at its end. */
 export const splitSelectionByLine: Command = (view) => {
@@ -143,18 +144,6 @@ function sortLinesBy(caseSensitive: boolean): Command {
   };
 }
 
-/** Ctrl+K, Ctrl+D: skip this match and select the next one instead. */
-export const skipAndSelectNext: Command = (view) => {
-  const before = view.state.selection;
-  if (before.ranges.length < 1 || before.main.empty) return selectNextOccurrence(view);
-  if (!selectNextOccurrence(view)) return false;
-  const after = view.state.selection;
-  const keep = after.ranges.filter((r) => !(r.from === before.main.from && r.to === before.main.to));
-  if (keep.length === after.ranges.length) return true;
-  view.dispatch({ selection: EditorSelection.create(keep, keep.length - 1), scrollIntoView: true });
-  return true;
-};
-
 /** Wrap the selection (or word) in a Markdown marker, or unwrap it if it is already wrapped. */
 function toggleWrap(mark: string): Command {
   return (view) => {
@@ -207,9 +196,9 @@ const ed = (id: string, label: string, group: string, keys: string[], run: Comma
 /** Sublime Text 3 defaults (Windows/Linux; macOS where it differs). */
 export const editorCommands: KeyCommand[] = [
   // Selection and multiple cursors
-  ed("selectNextOccurrence", "Add next match to selection", "Selection and cursors", ["Mod-d"], selectNextOccurrence),
-  ed("skipAndSelectNext", "Skip this match, select the next", "Selection and cursors", ["Mod-k Mod-d"], skipAndSelectNext),
-  ed("selectAllOccurrences", "Select all matches", "Selection and cursors", ["Alt-F3"], selectSelectionMatches, { mac: ["Ctrl-Meta-g"] }),
+  ed("selectNextOccurrence", "Add next match to selection", "Selection and cursors", ["Mod-d"], searchCommand("selectNextOccurrence")),
+  ed("skipAndSelectNext", "Skip this match, select the next", "Selection and cursors", ["Mod-k Mod-d"], searchCommand("skipAndSelectNext")),
+  ed("selectAllOccurrences", "Select all matches", "Selection and cursors", ["Alt-F3"], searchCommand("selectSelectionMatches"), { mac: ["Ctrl-Meta-g"] }),
   ed("splitSelectionByLine", "Split selection into lines", "Selection and cursors", ["Mod-Shift-l"], splitSelectionByLine),
   ed("addCursorAbove", "Add cursor on the line above", "Selection and cursors", ["Ctrl-Alt-ArrowUp", "Alt-Shift-ArrowUp"], addCursorAbove, { mac: ["Ctrl-Shift-ArrowUp"] }),
   ed("addCursorBelow", "Add cursor on the line below", "Selection and cursors", ["Ctrl-Alt-ArrowDown", "Alt-Shift-ArrowDown"], addCursorBelow, { mac: ["Ctrl-Shift-ArrowDown"] }),
@@ -245,16 +234,17 @@ export const editorCommands: KeyCommand[] = [
   ed("bold", "Bold (Markdown)", "Text", ["Mod-b"], toggleWrap("**")),
   ed("italic", "Italic (Markdown)", "Text", ["Mod-i"], toggleWrap("*")),
   ed("inlineCode", "Inline code (Markdown)", "Text", ["Mod-Shift-`"], toggleWrap("`")),
+  ed("toggleTask", "Task: add a checkbox, tick it, untick it", "Text", ["Alt-x"], toggleTask),
   ed("insertTable", "Insert table (Markdown)", "Text", [], tableCommand("insertTable")),
   ed("formatTable", "Format table (line up the columns)", "Text", [], tableCommand("formatTableAt")),
   ed("undo", "Undo", "Text", ["Mod-z"], undo),
   ed("redo", "Redo", "Text", ["Mod-y", "Mod-Shift-z"], redo, { mac: ["Meta-Shift-z", "Meta-y"] }),
 
   // Find and navigation
-  ed("find", "Find / replace in this file", "Find and go to", ["Mod-f", "Mod-h"], openSearchPanel, { mac: ["Meta-f", "Meta-Alt-f"] }),
-  ed("findNext", "Find next", "Find and go to", ["F3"], findNext, { inPanel: true, mac: ["Meta-g"] }),
-  ed("findPrevious", "Find previous", "Find and go to", ["Shift-F3"], findPrevious, { inPanel: true, mac: ["Meta-Shift-g"] }),
-  ed("goToLine", "Go to line", "Find and go to", ["Ctrl-g"], gotoLine),
+  ed("find", "Find / replace in this file", "Find and go to", ["Mod-f", "Mod-h"], searchCommand("openSearchPanel"), { mac: ["Meta-f", "Meta-Alt-f"] }),
+  ed("findNext", "Find next", "Find and go to", ["F3"], searchCommand("findNext"), { inPanel: true, mac: ["Meta-g"] }),
+  ed("findPrevious", "Find previous", "Find and go to", ["Shift-F3"], searchCommand("findPrevious"), { inPanel: true, mac: ["Meta-Shift-g"] }),
+  ed("goToLine", "Go to line", "Find and go to", ["Ctrl-g"], searchCommand("gotoLine")),
   ed("goToSymbol", "Go to symbol in file (functions, classes, headings)", "Find and go to", ["Mod-r", "Mod-Shift-o"], (view) => {
     void import("../ui/palette.ts").then((m) => m.showSymbols(view));
     return true;
@@ -283,8 +273,8 @@ export const editorCommands: KeyCommand[] = [
 
 /** CodeMirror functions the table owns: their built-in keys are dropped so a rebind really moves them. */
 export const ownedRuns = new Set<unknown>([
-  selectNextOccurrence, selectSelectionMatches, addCursorAbove, addCursorBelow, selectLine, selectParentSyntax, selectAll,
+  addCursorAbove, addCursorBelow, selectLine, selectParentSyntax, selectAll,
   undoSelection, redoSelection, cursorMatchingBracket, copyLineDown, deleteLine, moveLineUp, moveLineDown, insertBlankLine,
   indentMore, indentLess, deleteToLineEnd, deleteToLineStart, toggleComment, toggleBlockComment, transposeChars, undo, redo,
-  openSearchPanel, findNext, findPrevious, gotoLine, foldCode, unfoldCode, foldAll, unfoldAll,
+  foldCode, unfoldCode, foldAll, unfoldAll,
 ]);
